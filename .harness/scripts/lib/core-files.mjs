@@ -10,7 +10,6 @@ export const CORE_PATHS = [
   'AGENTS.md', 'CLAUDE.md', 'GEMINI.md',
   '.github/workflows/harness.yml',   // 서버 쪽 게이트 — 프로젝트의 다른 워크플로는 건드리지 않는다(파일 하나만)
   '.github/hooks/harness.json',   // VS Code·Copilot 채팅 입구(형식 어댑터) — 파일 하나만. VS Code Local 하네스는 거부를 무시해 기록만 남는다(ADR-261130-hook-standard)
-  '.kilo/plugin/harness-guard.js',   // Kilo Code 입구 — 거부를 지킨다(ADR-261130-hook-standard)
   // .claude/skills · .agents/skills · .gemini/commands 는 코어가 아니다 — 런북(코어·프로젝트·embedded 목업)에서 harness-build가 만드는 생성물. 정본인 .harness/runbooks 가 해시된다
 ];
 export const CORE_EXCLUDE = /(^|\/)(init-manifest\.json|tiers\/|node_modules\/|\.gitkeep$)/;

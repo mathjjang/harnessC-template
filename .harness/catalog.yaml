@@ -61,7 +61,7 @@ tools:
     command: (PreToolUse 훅 Write|Edit|NotebookEdit|Bash) node .claude/hooks/guard-reference.mjs
     enforcement: gate
     self_test: node .claude/hooks/guard-reference.mjs --self-test
-    rule: AGENTS.md 참조 저장소 · .harness/runbooks/collab.md — writable 밖·개발 ID·ask_words 판정. 런타임 입구: Claude Code(.claude/settings.json) · Kilo Code·VS Code(hook-adapter.mjs)
+    rule: AGENTS.md 참조 저장소 · .harness/runbooks/collab.md — writable 밖·개발 ID·ask_words 판정. 런타임 입구: Claude Code(.claude/settings.json) · VS Code(hook-adapter.mjs — 기록만)
     backstop: lint ㉑(읽기 전용 참조 저장소 오염 — pre-commit · CI) · none(사유: trust external 협업 저장소의 writable·내용 판정은 그 저장소의 git이라 개발 저장소 게이트 밖 — 협업 저장소 게이트는 다음 REP)
   - name: guard-search.mjs
     status: active
@@ -72,10 +72,10 @@ tools:
     backstop: none(사유: 강제 규칙이 아니라 검색 편의 — 재작성만 한다)
   - name: hook-adapter.mjs
     status: active
-    command: (런타임 입구) node .harness/scripts/hook-adapter.mjs --runtime kilo|vscode|copilot|claude — .kilo/plugin/harness-guard.js · .github/hooks/harness.json 이 부른다
+    command: (런타임 입구) node .harness/scripts/hook-adapter.mjs --runtime vscode|copilot|claude — .github/hooks/harness.json 이 부른다
     enforcement: gate
     self_test: node .harness/scripts/hook-adapter.mjs --self-test
-    rule: ADR-261130-hook-standard — 런타임별 도구 호출을 표준 판정 입력(Claude PreToolUse)으로 바꿔 코어 훅(guard-scratch·guard-reference·guard-search)에 묻는다. Kilo Code는 거부를 지킨다(쓰기 전 차단) · VS Code 내장 채팅 Local은 거부를 무시해 기록(.scratch/harness-hook.jsonl)만 남는다 · 판정 불가는 거부
+    rule: ADR-261130-hook-standard — 런타임별 도구 호출을 표준 판정 입력(Claude PreToolUse)으로 바꿔 코어 훅(guard-scratch·guard-reference·guard-search)에 묻는다. 입구는 거부 준수를 실측한 런타임에만(원칙 16 — Kilo Code 입구는 ADR-261130-remove-kilo-entry로 뺐다) · VS Code 내장 채팅 Local은 거부를 무시해 기록(.scratch/harness-hook.jsonl)만 남는다 · 판정 불가는 거부
     backstop: 코어 훅과 같다(guard-scratch · guard-reference의 backstop)
   - name: guard-role-write.mjs
     status: active
