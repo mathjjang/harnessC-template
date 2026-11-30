@@ -24,6 +24,9 @@ import { RECORD_DIRS, recordDir, recordRel, ownerOf, withOwner } from './lib/rec
 import { LOCAL_INDEXES, TRACKED_INDEXES } from './lib/generated-index.mjs';
 import { reviewProblems, commitHistory, highSignoffOfYaml } from './ci.mjs';   // ff 병합 전 리뷰 조건 — PR 모드의 CI와 같은 판정(⑦·⑧)
 import { parseWork, nonProductOfYaml } from './check-branch-record.mjs';
+import { findMissing } from './check-session-log.mjs';   // finish의 session-log 보고 — Stop 훅과 같은 판정(훅 없는 런타임도 받는다)
+
+import { hooksPathNote } from './lib/gates.mjs';   // G0 — 세션 카드와 같은 판정
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
@@ -121,7 +124,7 @@ export function start(root, id, { base, claim = true, takeover = false } = {}) {
   } else if (remote) { try { git(root, `branch -q --set-upstream-to="origin/${branch}" "${branch}"`, { quiet: true }); } catch { /* */ } }
   linkMaterials(root, wt, c.link);
   if (c.setup) execSync(c.setup, { cwd: wt, stdio: 'inherit' });
-  return { id, branch, path: wt, claimed };
+  return { id, branch, path: wt, claimed, notes: [hooksPathNote(root)].filter(Boolean) };
 }
 
 /** PR 본문 — FDR에서 만든다(정본은 FDR · 본문은 요약과 링크). scope · AC · 시험(RUN) · 목업 대조 · 리뷰 판정 */
@@ -255,6 +258,10 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
   if (!clean(wt)) throw new Error(`worktree에 미커밋 변경이 있다 — 커밋하거나 버린 뒤 finish`);
   if (git(root, 'branch --show-current') !== c.base) throw new Error(`본 트리가 ${c.base}가 아니다: ${git(root, 'branch --show-current')}`);
   if (!clean(root)) throw new Error(`본 트리에 미커밋 변경이 있다 — 병합 전에 정리`);
+  // R11 — 이 브랜치가 고친 기록에 오늘 세션 로그 행이 없으면 보고(막지 않는다 · 강제 등급 report). Stop 훅이 없는 런타임도 여기서 받는다
+  let logMissing = [];
+  try { logMissing = findMissing(wt, git(root, `diff --name-only "${c.base}...${branchOf(id)}"`, { quiet: true }).split('\n').filter(Boolean)); } catch { /* base가 없음 등 — 보고만이라 넘어간다 */ }
+  const notes = [hooksPathNote(root), logMissing.length ? `세션 로그 미기록: ${logMissing.join(', ')} — 오늘 행(완료·가설·미결·재개점)을 남기면 다음 세션이 이어받는다` : ''].filter(Boolean);
   const env = { HARNESS_WORK_FINISH: '1' };
   let merged = 'none';
   if (draft) {   // 상태를 바꾸지 않는다 — rebase · lint · push · 초안 PR
@@ -262,7 +269,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
     if (gates) execSync('node .harness/scripts/lint.mjs', { cwd: wt, stdio: 'inherit' });
     git(root, `push -u --force-with-lease origin "${branch}"`, { quiet: true });
     const pr = openPr(root, id, { branch, base: c.base, gh, draft: true });
-    return { id, branch, merged: 'draft', note: `${pr.note} · 상태 그대로(${pre || r.status}) — 구현·시험을 마친 뒤 --draft 없이 finish` };
+    return { id, branch, merged: 'draft', notes, note: `${pr.note} · 상태 그대로(${pre || r.status}) — 구현·시험을 마친 뒤 --draft 없이 finish` };
   }
   if (['FDR', 'PLAN'].includes(r.type)) {
     markShipped(wt, id, root);   // 병합되면 main에서 이 기록은 shipped — 활성 FDR로 남아 scope 겹침(lint ⑭)·카드에 걸리지 않게. ff면 곧바로, pr이면 병합될 때 main에 닿는다
@@ -274,7 +281,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
     if (c.merge === 'pr') {
       git(root, `push -u --force-with-lease origin "${branch}"`, { quiet: true });   // 자기 기록 브랜치만 — rebase 뒤 재push
       const pr = openPr(root, id, { branch, base: c.base, gh });
-      return { id, branch, merged: 'pr', note: `${pr.note} · CI(harness)가 리뷰 판정까지 묻는다 — 리뷰어가 판정을 쓰면 커밋 후 다시 finish(PR 본문 갱신) · 병합 뒤 node .harness/scripts/work.mjs gc --apply` };
+      return { id, branch, merged: 'pr', notes, note: `${pr.note} · CI(harness)가 리뷰 판정까지 묻는다 — 리뷰어가 판정을 쓰면 커밋 후 다시 finish(PR 본문 갱신) · 병합 뒤 node .harness/scripts/work.mjs gc --apply` };
     }
     git(root, `merge --ff-only "${branch}"`, { env, quiet: true });
     merged = 'ff';
@@ -288,7 +295,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
   git(root, `branch -D "${branch}"`, { quiet: true });
   // start가 올린 원격 점유 브랜치 — 여기(ff 병합·기록만 반입)는 PR이 없어 아무도 지우지 않는다. 남으면 다음 start가 「이미 착수」로 읽는다
   try { if (hasOrigin(root) && git(root, `ls-remote --heads origin "${branch}"`, { quiet: true })) git(root, `push -q origin --delete "${branch}"`, { quiet: true }); } catch { /* 원격에 닿지 못함 — 손으로 */ }
-  return { id, branch, merged };
+  return { id, branch, merged, notes };
 }
 
 export async function promote(root, rfcId, slug, title, { agent = '(모델 미확인)' } = {}) {
@@ -379,6 +386,7 @@ if (process.argv.includes('--self-test')) {
     if (!existsSync(join(tmp, FDR_DIR, p.fdr))) fails.push('promote: FDR 자리(docs/features) 아님');
     if (g('log --oneline main..HEAD', p.path).split('\n').length !== 1) fails.push('promote: squash 1커밋 아님');
     const f1 = finish(tmp, 'RFC-260101-spike', { gates: false });
+    if (!(f1.notes || []).some((x) => /세션 로그 미기록: docs\/research\/RFC-260101-spike/.test(x))) fails.push('finish: 세션 로그 없는 기록을 보고하지 않음(R11) ' + JSON.stringify(f1.notes));
     if (f1.merged !== 'records-only' || existsSync(join(tmp, 'src', 'spike.ts')) || !/Concluded/.test(rd(join(tmp, RFC_DIR, 'RFC-260101-spike', 'rfc.md')))) fails.push(`finish(rfc): 기록만 반입이어야 함 (${f1.merged})`);
     if (g('branch --list rfc/RFC-260101-spike')) fails.push('finish: rfc 브랜치 잔존');
     // r3 R3-4 — config는 parseWork와 같은 해석: CRLF·절 안 빈 줄에서도 base·merge를 읽는다(옛 정규식은 main·ff로 떨어졌다)
@@ -527,15 +535,15 @@ if (process.argv.includes('--self-test')) {
   } catch (e) { fails.push('예외: ' + e.message); }
   try { for (const w of (g('worktree list --porcelain').match(/^worktree (.+)$/gm) || []).slice(1)) g(`worktree remove --force "${w.slice(9)}"`); } catch { /* */ }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (start·링크·도구 ignore·promote squash·finish rfc 기록만·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
   process.exit(fails.length ? 1 : 0);
 }
 
 const [cmd, a, b, c] = process.argv.slice(2);
 const opt = (f) => (process.argv.includes(f) ? process.argv[process.argv.indexOf(f) + 1] : undefined);
 try {
-  if (cmd === 'start') { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); console.log(`${r.id} → ${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}  (cd 해서 작업 · 끝나면 work.mjs finish ${r.id})${r.claimed === 'pushed' ? ' · origin에 브랜치를 올려 점유했다 — 커밋할 때마다 push' : r.claimed === 'remote' ? ' · origin 브랜치를 이어 연다' : ''}`); }
-  else if (cmd === 'finish') { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(`${r.id}: ${r.merged}${r.note ? ' — ' + r.note : ''} · worktree·브랜치 ${r.merged === 'pr' ? '유지' : '제거'}`); }
+  if (cmd === 'start') { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); for (const x of r.notes || []) console.log(x); console.log(`${r.id} → ${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}  (cd 해서 작업 · 끝나면 work.mjs finish ${r.id})${r.claimed === 'pushed' ? ' · origin에 브랜치를 올려 점유했다 — 커밋할 때마다 push' : r.claimed === 'remote' ? ' · origin 브랜치를 이어 연다' : ''}`); }
+  else if (cmd === 'finish') { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(`${r.id}: ${r.merged}${r.note ? ' — ' + r.note : ''} · worktree·브랜치 ${r.merged === 'pr' ? '유지' : '제거'}`); for (const x of r.notes || []) console.log(x); }
   else if (cmd === 'promote') { const r = await promote(DEFAULT_ROOT, a, b, c, { agent: withOwner(opt('--agent') || process.env.HARNESS_AGENT || '(모델 미확인)', ownerOf(DEFAULT_ROOT, opt('--owner'))) }); console.log(`${r.from} → ${r.fdr} (${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}) — spike 커밋 1개로 재기반. 스펙 델타·테스트를 붙여 finish`); }
   else if (cmd === 'list') { const l = list(DEFAULT_ROOT); console.log(l.length ? l.map((w) => `${w.id}  ${w.status}${w.dirty ? '  (미커밋)' : ''}${w.closed ? '  ← 닫힘: gc 대상' : ''}`).join('\n') : '열린 worktree 없음'); }
   else if (cmd === 'protect') { const n = process.argv.includes('--reviews') ? Number(opt('--reviews')) : undefined; const r = protect(DEFAULT_ROOT, { reviews: n, dryRun: process.argv.includes('--dry-run') }); console.log(`${r.applied ? '보호 적용' : '[dry-run] 보호 규칙'} ${r.base}: 필수 검사 harness · 필수 승인 ${r.rule.required_pull_request_reviews ? r.rule.required_pull_request_reviews.required_approving_review_count : 0} · 직접 push·force-push·삭제 금지`); }

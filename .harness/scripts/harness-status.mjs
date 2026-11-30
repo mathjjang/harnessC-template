@@ -8,8 +8,9 @@ import { execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseReferences, refPath } from './lib/refs.mjs';
+import { parseReferences, refPath, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { listRecords, recordDir } from './lib/records.mjs';
+import { hooksPathNote } from './lib/gates.mjs';
 
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
@@ -72,6 +73,16 @@ function alwaysOnKb(root) {
   return Math.round(bytes / 1024);
 }
 
+/** 런타임과 무관한 하한의 상태(ADR-261130-runtime-neutral-gates) — 문제가 있을 때만 줄을 낸다.
+ *  G0 pre-commit이 꺼져 있으면(core.hooksPath 미설정) 게이트 없이 일하게 된다 · R3 읽기 전용 참조 저장소가 더럽다(lint ㉑과 같은 판정) */
+export function gateLines(root, hy) {
+  const out = [];
+  const g0 = hooksPathNote(root); if (g0) out.push(g0);
+  const dirty = dirtyReadOnlyRefs(root, hy);
+  if (dirty.length) out.push(`⚠ 읽기 전용 참조 저장소에 고친 흔적: ${dirty.map((d) => `${d.path} ${d.count}건`).join(' · ')} — 커밋 전에 lint ㉑이 막는다. 되돌리거나 그 저장소 담당에게`);
+  return out;
+}
+
 function card(root) {
   const hy = rd(join(root, 'harness.yaml'));
   const budget = Number(yamlScalar(hy, 'always_on_kb') || 25);
@@ -88,6 +99,7 @@ function card(root) {
   const wts = existsSync(join(root, wtDir)) ? readdirSync(join(root, wtDir)).filter((n) => existsSync(join(root, wtDir, n, '.git'))) : [];
   if (wts.length) { const stale = wts.filter((n) => { const h = rd(join(root, recordDir(n), n, 'manifest.yaml')) || rd(join(root, recordDir(n), n, 'fdr.md')) || rd(join(root, recordDir(n), n, 'rfc.md')); return /^(closed|abandoned|concluded)$/i.test(yamlScalar(h, 'status') || (h.match(/^- 상태:\s*(\S+)/m) || [])[1] || ''); }); lines.push(`worktree ${wts.length}: ${wts.join(' · ')}${stale.length ? ` ⚠ 닫힌 기록 ${stale.length} → work.mjs gc --apply` : ''}`); }
   try { lines.push(execSync('node .harness/scripts/check-clutter.mjs --report', { cwd: root, encoding: 'utf8' }).trim()); } catch { lines.push('잡동사니: (check-clutter 없음)'); }
+  lines.push(...gateLines(root, hy));
   lines.push(`새 ID <TYPE>-${today}-<slug> (node .harness/scripts/new-doc.mjs) · 기록 docs/{decisions,research,features,handoffs,records} · 스펙 docs/specs/index.md · 규칙 .harness/HARNESS.md`);
   return lines.join('\n');
 }
@@ -138,6 +150,12 @@ if (process.argv.includes('--self-test')) {
       x(`init -q --bare "${o}"`, w); x(`clone -q "${o}" me`, w); writeFileSync(join(me, 'harness.yaml'), 'work:\n  base: main\n'); x('add harness.yaml', me); x('commit -q -m init', me); x('push -q origin main', me); x(`clone -q "${o}" you`, w);
       const was = process.env.HARNESS_NO_FETCH; delete process.env.HARNESS_NO_FETCH;
       if (syncBase(me) !== '') sfail.push('최신인데 줄을 냈다');
+      // G0 — pre-commit 파일이 있는데 core.hooksPath가 없으면 경고 · 켜면 조용 · pre-commit 파일이 없는 저장소는 대상 아님
+      if (gateLines(me, '').length) sfail.push('G0: 게이트 파일 없는 저장소에 경고');
+      mkdirSync(join(me, '.harness', 'scripts', 'git-hooks'), { recursive: true }); writeFileSync(join(me, '.harness', 'scripts', 'git-hooks', 'pre-commit'), '#!/bin/sh\n');
+      if (!/pre-commit 꺼짐/.test(gateLines(me, '').join(''))) sfail.push('G0: 꺼짐을 못 봄');
+      x('config core.hooksPath .harness/scripts/git-hooks', me); if (gateLines(me, '').length) sfail.push('G0: 켜졌는데 경고');
+      rmSync(join(me, '.harness'), { recursive: true, force: true }); x('config --unset core.hooksPath', me);
       commit(you, 'a.md', 'a\n'); x('push -q origin main', you);
       writeFileSync(join(me, 'loose.txt'), '안 겹치는 미추적\n');
       const r1 = syncBase(me); if (!/1개 받음/.test(r1) || !existsSync(join(me, 'a.md')) || !existsSync(join(me, 'loose.txt'))) sfail.push('ff 받기: ' + r1);
@@ -153,7 +171,7 @@ if (process.argv.includes('--self-test')) {
     } catch (e) { sfail.push('예외: ' + e.message.split('\n')[0]); }
     rmSync(w, { recursive: true, force: true }); }
   if (sfail.length) ok = false;
-  console.log(ok ? `self-test OK (카드 ${n}줄 · 로컬 인덱스 생성·추적 생성물 그대로 · base 받기 7(최신·ff·앞섬·갈라짐·겹침·다른 브랜치·origin 없음·끔))` : 'self-test FAIL\n' + out + (made ? '' : '\n로컬 인덱스 미생성 또는 추적 생성물을 고침') + (sfail.length ? '\nbase 받기: ' + sfail.join(' · ') : ''));
+  console.log(ok ? `self-test OK (카드 ${n}줄 · 로컬 인덱스 생성·추적 생성물 그대로 · G0 3 · base 받기 7(최신·ff·앞섬·갈라짐·겹침·다른 브랜치·origin 없음·끔))` : 'self-test FAIL\n' + out + (made ? '' : '\n로컬 인덱스 미생성 또는 추적 생성물을 고침') + (sfail.length ? '\nbase 받기: ' + sfail.join(' · ') : ''));
   process.exit(ok ? 0 : 1);
 }
 // base를 먼저 받는다(카드가 받은 뒤 상태를 보이게). 로컬 전용 생성 인덱스(docs/INDEX.generated.md 등 — git에 없다)를 세션마다 새로 만든다. 실패해도 카드는 낸다

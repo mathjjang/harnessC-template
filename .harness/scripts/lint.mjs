@@ -9,6 +9,8 @@
 //       ⑬ docs/·rules/ 아래 폴더가 고정 목록 밖으로 늘지 않았는가
 //       ⑭ 활성 FDR끼리 scope(제품 경로)가 겹치지 않는가 ⑮ 닫힌 기록에 브랜치·worktree가 남지 않았는가 ⑱ FDR risk가 low|medium|high(소문자)인가 ⑲ harness.yaml work.root_files가 루트 파일 이름만이고 work.product가 저장소 안 소스 경로만인가
 //       ⑳ 로컬 생성 인덱스(lib/generated-index.mjs LOCAL)가 .gitignore에 있고 추적되지 않는가 — 추적하면 병합마다 같은 줄이 충돌한다
+//       ㉒ 템플릿 저장소(init.mjs + .harness/tiers)의 기록 폴더에는 README.md만 — 템플릿 docs/는 새 프로젝트로 복사된다(방법론 기록의 정본은 HarnessC)
+//       ㉑ 읽기 전용 참조 저장소(references · mode가 read-write가 아님 · embedded 아님)의 작업 트리가 깨끗한가 — 어느 런타임이 고쳤든 커밋 전에 걸린다(lib/refs.mjs dirtyReadOnlyRefs)
 //       ⑯ 확정 목업(mockup/)이 있는 FDR — 승격 사본 정책·css 지문 불변 · 스펙이 정책(rev N)을 인용 · shipped·closed면 같은 rev의 대조 기록·상태 전수·초과 등재·캡처 해시 · 원본 재확정·reopen이면 거부 (mockup-diff.mjs checkMockup)
 //       ⑰ 개발 저장소 안에 둔 목업 저장소(references role: mockup, embedded: true)의 자체 게이트(scripts/validate.mjs)가 통과하는가 — embedded는 ⑧(gitignore) 대상이 아니다
 // 검사하지 않는 것: 증거의 내용이 맞는지, 리뷰 판정이 타당한지 — 형식·존재·연결만 본다. "lint OK"는 그 범위의 통과다.
@@ -17,7 +19,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execSync } from 'node:child_process';
-import { parseReferences } from './lib/refs.mjs';
+import { parseReferences, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { hashCore } from './lib/core-files.mjs';
 import { localIndexProblems } from './lib/generated-index.mjs';
 import { DOCS_DIRS, listRecords, OWNER_FROM, OWNER_RE } from './lib/records.mjs';
@@ -25,6 +27,19 @@ import { checkMockup } from './mockup-diff.mjs';
 import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry } from './check-branch-record.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+/** ㉒ 템플릿 저장소의 기록 폴더(decisions·research·features·handoffs·records)에 README.md 말고 무엇이 있으면 위반. 템플릿이 아니면 [] */
+export function templateRecordProblems(root) {
+  if (!existsSync(join(root, 'init.mjs')) || !existsSync(join(root, '.harness', 'tiers'))) return [];
+  const out = [];
+  for (const d of ['decisions', 'research', 'features', 'handoffs', 'records']) {
+    const p = join(root, 'docs', d);
+    if (!existsSync(p)) continue;
+    const extra = readdirSync(p).filter((n) => n !== 'README.md' && !n.startsWith('.'));
+    if (extra.length) out.push(`템플릿 docs/${d}/에 기록이 있다(${extra.slice(0, 3).join(' · ')}${extra.length > 3 ? ` 외 ${extra.length - 3}` : ''}) — 새 프로젝트로 복사된다. 방법론 기록은 방법론 개발 저장소(HarnessC) docs/에 두고 여기서는 지운다`);
+  }
+  return out;
+}
 const RULE_FILES = ['.harness/HARNESS.md', 'rules/product.md', 'AGENTS.md', 'CLAUDE.md'];
 const DOCS_ALLOW = [...DOCS_DIRS];
 const RULES_ALLOW = ['product.md', 'human-only.yaml', 'runbooks', 'domain', 'README.md'];
@@ -109,6 +124,10 @@ export function lint(root) {
     try { git(`check-ignore -q -- "${rel}"`); } catch { problems.push(`참조 저장소 ${r.path}가 .gitignore에 없다 — 중첩 체크아웃은 개발 저장소가 추적하면 안 된다`); }
     try { if (git(`ls-files -- "${rel}"`).trim()) problems.push(`참조 저장소 ${r.path}의 파일이 개발 저장소에 추적되고 있다 — git rm --cached`); } catch { /* */ }
   }
+  // ㉑ 읽기 전용 참조 저장소의 오염 — 별도 git이라 개발 저장소 게이트가 못 보고, 훅은 런타임마다 있거나 없고 셸 문자열(node -e 등)을 놓친다. 상태 자체가 런타임과 무관한 하한(ADR-261130-runtime-neutral-gates)
+  for (const d of dirtyReadOnlyRefs(root, rd(join(root, 'harness.yaml')))) problems.push(`참조 저장소 ${d.path}에 고친 흔적 ${d.count}건(${d.sample.join(' · ')}) — 읽기 전용이다. 확인 git -C "${d.path}" status · 되돌리기 git -C "${d.path}" restore . && git -C "${d.path}" clean -fd · 고칠 게 있으면 그 저장소 담당에게`);
+  // ㉒ 템플릿 저장소(init.mjs + .harness/tiers — check-branch-record templateRep과 같은 판별)의 기록 폴더에는 README.md만 — 템플릿 docs/는 새 프로젝트로 그대로 복사된다. 방법론 기록의 정본은 방법론 개발 저장소(HarnessC)
+  for (const x of templateRecordProblems(root)) problems.push(x);
   // ⑳ 로컬 생성 인덱스 — 추적·미등재면 위반(옮기는 명령을 같이 보인다). 검사 본체는 build-index --self-test가 임시 git 저장소로 시험한다(이 self-test 표본은 git 밖)
   for (const x of localIndexProblems(root)) problems.push(x);
   // ⑨ human-run 큐(HR-)의 axis
@@ -204,7 +223,10 @@ if (process.argv.includes('--self-test')) {
   for (const d of ['.harness', 'rules', 'docs/decisions', 'docs/features', 'docs/handoffs', 'docs/records', 'docs/queue', 'docs/specs/cap', 'docs/extra', 'rules/packs']) mkdirSync(join(tmp, d), { recursive: true });
   // ⑲ 부정: work.root_files에 하위 경로(src/x.ts)·역슬래시·폴더(srcd)·와일드카드·..·전각 구분자, 목록 아닌 값(해석 실패) / 양성: pyproject.toml
   mkdirSync(join(tmp, 'srcd'));
-  writeFileSync(join(tmp, 'harness.yaml'), 'budgets:\n  always_on_kb: 1\nreferences:\n  - { path: mockups, role: mockup, mode: read-write, embedded: true }\nwork:\n  root_files: [pyproject.toml, src/x.ts, "lib\\\\y.ts", srcd, "*", "..", "a\uFF0Fb", " sp.toml"]\n\n  root_files: oops.toml\n');
+  writeFileSync(join(tmp, 'harness.yaml'), 'budgets:\n  always_on_kb: 1\nreferences:\n  - { path: mockups, role: mockup, mode: read-write, embedded: true }\n  - { path: refro, mode: read-only }\n  - { path: refclean, mode: read-only }\nwork:\n  root_files: [pyproject.toml, src/x.ts, "lib\\\\y.ts", srcd, "*", "..", "a\uFF0Fb", " sp.toml"]\n\n  root_files: oops.toml\n');
+  // ㉑ 부정: 읽기 전용 참조(refro)에 미추적 파일 · 양성: 깨끗한 읽기 전용 참조(refclean)는 걸리지 않는다
+  for (const n of ['refro', 'refclean']) { execSync(`git init -q ${n}`, { cwd: tmp, stdio: 'ignore' }); writeFileSync(join(tmp, n, 'r'), 'r'); execSync('git add -A', { cwd: join(tmp, n), stdio: 'ignore' }); execSync('git -c user.email=t@t -c user.name=t commit -q -m i', { cwd: join(tmp, n), stdio: 'ignore' }); }
+  writeFileSync(join(tmp, 'refro', 'spike.txt'), 'x');
   // ⑰ 부정: embedded 목업 게이트가 실패(exit 1) — ⑧은 embedded를 건너뛴다(gitignore 요구 없음)
   mkdirSync(join(tmp, 'mockups', 'scripts'), { recursive: true }); writeFileSync(join(tmp, 'mockups', 'scripts', 'validate.mjs'), 'console.log("목업 검사 위반 1건: m/x: 확정본과 다르다"); process.exit(1);\n');
   writeFileSync(join(tmp, '.harness', 'HARNESS.md'), '﻿규칙 본문. node .harness/scripts/ghost.mjs 를 돌린다.\n이 문장은 두 파일에 똑같이 들어가 중복이 된다 예시\n' + 'x'.repeat(1500));
@@ -252,9 +274,18 @@ if (process.argv.includes('--self-test')) {
     mkdirSync(join(t2, '받은 자료'), { recursive: true }); writeFileSync(join(t2, '.gitignore'), '/받은 자료/\n'); writeFileSync(join(t2, '받은 자료', 'ignored-bom.md'), '﻿# 받은 자료\n'); writeFileSync(join(t2, 'docs', 'tracked-bom.md'), '﻿# 추적\n');
     try { execSync('git init -q -b main', { cwd: t2, stdio: 'ignore' }); execSync('git add -A', { cwd: t2, stdio: 'ignore' }); p.push(...lint(t2).filter((x) => x.startsWith('로컬 생성 인덱스 docs/INDEX.generated.md') || /^BOM: /.test(x))); } catch { /* 아래 미검출로 드러난다 */ }
     rmSync(t2, { recursive: true, force: true }); }
-  const want = ['로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다'];
+  const want = ['로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
+  // ㉒ 템플릿 판별(init.mjs + .harness/tiers)일 때만 — 위 표본은 템플릿이 아니므로 0건이어야 하고, 템플릿 모형에서는 기록 1건 검출 · README만이면 0
+  { const t2 = join(HERE, '..', '.lint-selftest-tpl'); rmSync(t2, { recursive: true, force: true });
+    for (const d of ['.harness/tiers', 'docs/decisions', 'docs/research']) mkdirSync(join(t2, d), { recursive: true });
+    writeFileSync(join(t2, 'init.mjs'), ''); writeFileSync(join(t2, 'docs', 'decisions', 'README.md'), 'x'); writeFileSync(join(t2, 'docs', 'research', 'README.md'), 'x');
+    const none = templateRecordProblems(t2).length + templateRecordProblems(tmp).length;
+    writeFileSync(join(t2, 'docs', 'decisions', 'ADR-000000-x.md'), 'x'); const one = templateRecordProblems(t2);
+    rmSync(t2, { recursive: true, force: true });
+    if (none === 0 && one.length === 1 && /템플릿 docs\/decisions\/에 기록이 있다\(ADR-000000-x\.md\)/.test(one[0])) p.push('㉒ 템플릿 기록 검출 정상'); else console.error('㉒', none, one); }
+  want.push('㉒ 템플릿 기록 검출 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
-  const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cd]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x));
+  const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cd]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
   process.exit(miss.length || falsePos.length ? 1 : 0);
 }
