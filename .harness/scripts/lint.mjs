@@ -9,6 +9,7 @@
 //       ⑬ docs/·rules/ 아래 폴더가 고정 목록 밖으로 늘지 않았는가
 //       ⑭ 활성 FDR끼리 scope(제품 경로)가 겹치지 않는가 ⑮ 닫힌 기록에 브랜치·worktree가 남지 않았는가 ⑱ FDR risk가 low|medium|high(소문자)인가 ⑲ harness.yaml work.root_files가 루트 파일 이름만이고 work.product가 저장소 안 소스 경로만인가
 //       ⑳ 로컬 생성 인덱스(lib/generated-index.mjs LOCAL)가 .gitignore에 있고 추적되지 않는가 — 추적하면 병합마다 같은 줄이 충돌한다
+//       ㉓ 훅·런타임 입구로 집행되는 카탈로그 항목은 backstop:(런타임 무관 게이트 또는 none(사유))을 적는다
 //       ㉒ 템플릿 저장소(init.mjs + .harness/tiers)의 기록 폴더에는 README.md만 — 템플릿 docs/는 새 프로젝트로 복사된다(방법론 기록의 정본은 HarnessC)
 //       ㉑ 읽기 전용 참조 저장소(references · mode가 read-write가 아님 · embedded 아님)의 작업 트리가 깨끗한가 — 어느 런타임이 고쳤든 커밋 전에 걸린다(lib/refs.mjs dirtyReadOnlyRefs)
 //       ⑯ 확정 목업(mockup/)이 있는 FDR — 승격 사본 정책·css 지문 불변 · 스펙이 정책(rev N)을 인용 · shipped·closed면 같은 rev의 대조 기록·상태 전수·초과 등재·캡처 해시 · 원본 재확정·reopen이면 거부 (mockup-diff.mjs checkMockup)
@@ -27,6 +28,21 @@ import { checkMockup } from './mockup-diff.mjs';
 import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry } from './check-branch-record.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+/** ㉓ 훅·런타임 입구로 집행되는 카탈로그 항목(command에 「훅」 또는 「입구」)은 backstop:을 적는다 — 그 규칙을 받쳐 주는 런타임 무관 게이트, 없으면 none(사유: …).
+ *  훅은 런타임마다 있거나 없고 거부를 무시하는 런타임도 있다(ADR-261130-hook-standard) — 「훅만으로 집행되는 강제 규칙」을 드러낸다 */
+export function catalogHookProblems(catalog) {
+  const out = [];
+  for (const m of String(catalog).matchAll(/^[ \t]*-[ \t]*name:[ \t]*(\S+)[^\n]*\n((?:[ \t]+(?![ \t]*-[ \t]*name:)[^\n]*\n?)*)/gm)) {
+    const body = m[2];
+    const command = (body.match(/^\s*command:\s*(.*)$/m) || [])[1] || '';
+    if (!/훅|입구/.test(command) || /^\s*status:\s*(planned|retired)/m.test(body)) continue;
+    const back = ((body.match(/^\s*backstop:\s*(.*)$/m) || [])[1] || '').trim();
+    if (!back) out.push(`카탈로그 ${m[1]}: 훅으로 집행되는데 backstop:이 없다 — 받쳐 주는 게이트(lint·pre-commit·CI 번호) 또는 none(사유: …)`);
+    else if (/^none\b/.test(back) && !/none\s*\(\s*사유\s*:/.test(back)) out.push(`카탈로그 ${m[1]}: backstop none에 사유가 없다 — none(사유: …)`);
+  }
+  return out;
+}
 
 /** ㉒ 템플릿 저장소의 기록 폴더(decisions·research·features·handoffs·records)에 README.md 말고 무엇이 있으면 위반. 템플릿이 아니면 [] */
 export function templateRecordProblems(root) {
@@ -133,6 +149,8 @@ export function lint(root) {
   for (const d of dirtyReadOnlyRefs(root, rd(join(root, 'harness.yaml')))) problems.push(`참조 저장소 ${d.path}에 고친 흔적 ${d.count}건(${d.sample.join(' · ')}) — 읽기 전용이다. 확인 git -C "${d.path}" status · 되돌리기 git -C "${d.path}" restore . && git -C "${d.path}" clean -fd · 고칠 게 있으면 그 저장소 담당에게`);
   // ㉒ 템플릿 저장소(init.mjs + .harness/tiers — check-branch-record templateRep과 같은 판별)의 기록 폴더에는 README.md만 — 템플릿 docs/는 새 프로젝트로 그대로 복사된다. 방법론 기록의 정본은 방법론 개발 저장소(HarnessC)
   for (const x of templateRecordProblems(root)) problems.push(x);
+  // ㉓ 훅으로 집행되는 카탈로그 항목은 backstop을 적는다(ADR-261130-hook-standard)
+  for (const x of catalogHookProblems(catalog)) problems.push(x);
   // ⑳ 로컬 생성 인덱스 — 추적·미등재면 위반(옮기는 명령을 같이 보인다). 검사 본체는 build-index --self-test가 임시 git 저장소로 시험한다(이 self-test 표본은 git 밖)
   for (const x of localIndexProblems(root)) problems.push(x);
   // ⑨ human-run 큐(HR-)의 axis
@@ -289,6 +307,16 @@ if (process.argv.includes('--self-test')) {
     rmSync(t2, { recursive: true, force: true });
     if (none === 0 && one.length === 1 && /템플릿 docs\/decisions\/에 기록이 있다\(ADR-000000-x\.md\)/.test(one[0])) p.push('㉒ 템플릿 기록 검출 정상'); else console.error('㉒', none, one); }
   want.push('㉒ 템플릿 기록 검출 정상');
+  // ㉓ 부정: 훅 항목 backstop 없음 · none 사유 없음 / 양성: 게이트 적음 · none(사유) · 훅 아닌 항목 · planned 훅
+  { const cat = ['tools:', '  - name: h1.mjs', '    status: active', '    command: (PreToolUse 훅) node h1.mjs', '    rule: r',
+      '  - name: h2.mjs', '    status: active', '    command: (런타임 입구) node h2.mjs', '    backstop: none',
+      '  - name: h3.mjs', '    status: active', '    command: (PreToolUse 훅) node h3.mjs', '    backstop: lint ㉑',
+      '  - name: h4.mjs', '    status: active', '    command: (PreToolUse 훅) node h4.mjs', '    backstop: none(사유: 편의)',
+      '  - name: t5.mjs', '    status: active', '    command: node t5.mjs',
+      '  - name: h6.mjs', '    status: planned', '    command: (훅) node h6.mjs', ''].join('\n');
+    const c = catalogHookProblems(cat);
+    if (c.length === 2 && /h1\.mjs: 훅으로 집행되는데 backstop/.test(c[0]) && /h2\.mjs: backstop none에 사유/.test(c[1])) p.push('㉓ 훅 backstop 검출 정상'); else console.error('㉓', c); }
+  want.push('㉓ 훅 backstop 검출 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cd]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);

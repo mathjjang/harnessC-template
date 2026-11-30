@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "type": "command", "command": "node .harness/scripts/hook-adapter.mjs --runtime vscode", "timeoutSec": 15 }
+    ]
+  }
+}
