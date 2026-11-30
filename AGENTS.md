@@ -1,6 +1,6 @@
 # AGENTS.md — {{PROJECT_NAME}} 에이전트 운영 규칙
 
-> 하네스C 코어 v0.4.17 · 모든 에이전트(Claude Code·Codex·Gemini·Cursor 등) 공통. 모든 프로젝트에서 동일(프로젝트명만 — lint ⑫). 충돌 시 `rules/product.md` → `.harness/HARNESS.md` → 이 파일 순. **법은 게이트(pre-commit·CI)** — 어느 런타임이든 같다. 쓰기 전 훅은 조기 경보: Claude Code·Kilo Code는 막고, VS Code 채팅은 기록만 한다(`hook-adapter.mjs`). 그 밖의 런타임은 아래 규칙을 커밋 전 스스로 점검한다.
+> 하네스C 코어 v0.4.18 · 모든 에이전트(Claude Code·Codex·Gemini·Cursor 등) 공통. 모든 프로젝트에서 동일(프로젝트명만 — lint ⑫). 충돌 시 `rules/product.md` → `.harness/HARNESS.md` → 이 파일 순. **법은 게이트(pre-commit·CI)** — 어느 런타임이든 같다. 쓰기 전 훅은 조기 경보: Claude Code·Kilo Code는 막고, VS Code 채팅은 기록만 한다(`hook-adapter.mjs`). 그 밖의 런타임은 아래 규칙을 커밋 전 스스로 점검한다.
 
 ## 가장 먼저
 
