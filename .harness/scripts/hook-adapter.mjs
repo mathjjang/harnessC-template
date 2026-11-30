@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // hook-adapter.mjs — 런타임 훅 형식 어댑터 (ADR-261130-hook-standard). 판정은 코어 훅(.claude/hooks/guard-*.mjs)이 한다 — 이 파일은 형식만 바꾼다.
 //   표준 판정 입력 = Claude PreToolUse JSON { tool_name: Write|Edit|Bash, tool_input: { file_path | command }, cwd }.
-//   사용: node .harness/scripts/hook-adapter.mjs --runtime kilo|vscode|copilot|claude   (stdin = 그 런타임의 도구 호출 JSON)
+//   사용: node .harness/scripts/hook-adapter.mjs --runtime vscode|copilot|claude|<이름>   (stdin = 그 런타임의 도구 호출 JSON)
 //   출력: 한 JSON 객체 { decision: allow|deny, reason, updatedInput?, permissionDecision, permissionDecisionReason, hookSpecificOutput } — 런타임마다 읽는 칸이 달라 함께 담는다
 //         거부 = 종료 코드 2(+ stderr 사유) · 허용 = 0. 판정을 못 하면(입력이 JSON 아님 · 코어 훅 없음 · 코어 훅 오류) 거부(fail-closed)
-//   받는 입력: snake_case(tool_name·tool_input — Claude · VS Code · Kilo 플러그인) · camelCase(toolName·toolArgs — Copilot) · toolArgs가 JSON 문자열이어도
+//   받는 입력: snake_case(tool_name·tool_input — Claude · VS Code · 소문자 도구 이름 런타임) · camelCase(toolName·toolArgs — Copilot) · toolArgs가 JSON 문자열이어도
 //   도구 이름: 읽기(read·view·grep…)는 판정하지 않는다 · 셸(Bash·bash·powershell·run_in_terminal) · 쓰기(Write·Edit·write·edit·create_file·replace_string_in_file·apply_patch …)
 //              이름을 모르면 인자 모양으로(경로 + 내용 = 쓰기 · 명령만 = 셸). apply_patch는 본문의 *** Add/Update/Delete File · Move to 경로를 모두 판정
 //   기록(끄기 HARNESS_HOOK_NOLOG=1): 거부·판정 실패는 <저장소>/.scratch/harness-hook.jsonl 한 줄(런타임 · 도구 · 사유) — 거부를 따르지 않는 런타임(VS Code Local 하네스)에서는 이것이 경보다
-//   런타임별 실측(RFC-261130-runtime-neutral-enforcement §2 G · HarnessC): Kilo Code = 거부를 지킨다(쓰기 전 차단) · VS Code 내장 채팅 Local = 불리지만 거부 무시(기록만)
+//   런타임별 실측(RFC-261130-runtime-neutral-enforcement §2 G · HarnessC): 입구는 거부를 지키는 것이 실측된 런타임에만 둔다(원칙 16 — Kilo Code는 거부는 지켰으나 Windows 확장의 콘솔 창 문제로 입구를 두지 않는다 · ADR-261130-remove-kilo-entry) · VS Code 내장 채팅 Local = 불리지만 거부 무시(기록만)
 // 자기 검사: node .harness/scripts/hook-adapter.mjs --self-test
 import { execSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -84,9 +84,9 @@ if (process.argv.includes('--self-test')) {
     ['vscode run_in_terminal 리다이렉션 임시 이름', { tool_name: 'run_in_terminal', tool_input: { command: 'echo x > .tmp-q.log' } }, 'deny'],
     ['copilot camel create (toolArgs 문자열)', { toolName: 'create', toolArgs: JSON.stringify({ path: '.tmp-c.log', file_text: 'x' }) }, 'deny'],
     ['copilot camel bash 허용', { toolName: 'bash', toolArgs: { command: 'git status' } }, 'allow'],
-    ['kilo write .scratch 허용', { tool_name: 'write', tool_input: { filePath: A('.scratch/261130-t/k.md'), content: 'x' } }, 'allow'],
-    ['kilo edit docs 새 폴더', { tool_name: 'edit', tool_input: { filePath: A('docs/notes/k.md'), oldString: 'a', newString: 'b' } }, 'deny'],
-    ['kilo bash grep -r 재작성', { tool_name: 'bash', tool_input: { command: 'grep -rn foo .' } }, 'allow+rewrite'],
+    ['소문자 write .scratch 허용', { tool_name: 'write', tool_input: { filePath: A('.scratch/261130-t/k.md'), content: 'x' } }, 'allow'],
+    ['소문자 edit docs 새 폴더', { tool_name: 'edit', tool_input: { filePath: A('docs/notes/k.md'), oldString: 'a', newString: 'b' } }, 'deny'],
+    ['소문자 bash grep -r 재작성', { tool_name: 'bash', tool_input: { command: 'grep -rn foo .' } }, 'allow+rewrite'],
     ['모르는 도구 · 경로+내용 = 쓰기', { tool_name: 'mystery', tool_input: { filePath: '.tmp-m.log', content: 'x' } }, 'deny'],
     ['모르는 도구 · 경로만 = 판정 안 함', { tool_name: 'mystery', tool_input: { filePath: '.tmp-m.log' } }, 'allow'],
   ];
@@ -101,11 +101,11 @@ if (process.argv.includes('--self-test')) {
   const env = { ...process.env, HARNESS_HOOK_NOLOG: '1' };
   const bad = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input: 'not json', encoding: 'utf8', env });
   if (bad.status !== 2 || !/fail-closed/.test(bad.stdout)) { fail++; console.error('FAIL 깨진 입력이 거부되지 않음', bad.status, bad.stdout); }
-  const ok = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'kilo'], { cwd: R, input: JSON.stringify({ tool_name: 'bash', tool_input: { command: 'git status' }, cwd: R }), encoding: 'utf8', env });
+  const ok = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'claude'], { cwd: R, input: JSON.stringify({ tool_name: 'bash', tool_input: { command: 'git status' }, cwd: R }), encoding: 'utf8', env });
   if (ok.status !== 0) { fail++; console.error('FAIL 허용 종료 코드', ok.status, ok.stdout, ok.stderr); }
   const missing = judge([{ claudeTool: 'Write', input: { file_path: '.scratch/a.md' } }], R); GUARDS.write.push('guard-없음.mjs'); const m2 = judge([{ claudeTool: 'Write', input: { file_path: '.scratch/a.md' } }], R); GUARDS.write.pop();
   if (missing.deny || !m2.deny || !/판정 훅이 없다/.test(m2.reason)) { fail++; console.error('FAIL 코어 훅 없음 → 거부'); }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (형식 ${cases.length} — claude·vscode(절대 경로·apply_patch 다중)·copilot(camel·문자열 인자)·kilo · 읽기 무판정 · 모르는 도구 · 깨진 입력·코어 훅 없음 fail-closed · 종료 코드)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (형식 ${cases.length} — claude·vscode(절대 경로·apply_patch 다중)·copilot(camel·문자열 인자)·소문자 도구 이름 · 읽기 무판정 · 모르는 도구 · 깨진 입력·코어 훅 없음 fail-closed · 종료 코드)`);
   process.exit(fail ? 1 : 0);
 }
 
