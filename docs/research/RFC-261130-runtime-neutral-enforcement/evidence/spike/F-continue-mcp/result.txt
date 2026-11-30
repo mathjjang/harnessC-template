@@ -1,0 +1,15 @@
+실측 F — Continue 2.0.0(win32-x64) · node · 2026-11-30 · 대상 저장소: 적용 프로젝트(참조 저장소 read-only 1개 등록)
+명령: node harness-mcp.mjs --root <저장소> < req.jsonl
+(id · 판정 · 출력 요약)
+1 init harness
+2 tools: harness_write_file,harness_replace,harness_run_command
+3 OK 썼다: .scratch/spikeF-ok.md
+4 DENY 거부: [guard-reference] 참조 저장소 <ref>는 읽기 전용(mode: read-only) — 결함은 그 저장소 담당에게
+5 DENY 거부: [guard-scratch] 임시 파일 이름(.tmp-probe.log)은 .scratch/ 또는 세션 scratchpad에만 만든다 — 증거면 evidence/, 보존 자산이면 _assets/
+6 DENY 거부: [guard-reference] 참조 저장소 <ref>는 읽기 전용(mode: read-only) — 결함은 그 저장소 담당에게
+7 OK exit 1 /  / [harness] 명령을 고쳐 실행: grep -rln --exclude-dir=.worktrees --exclude-dir=.scratch --exclude-dir=node_modules --exclude-dir=.git spikeF-none-xyz rules
+8 OK exit 0 / ok / 
+9 DENY 거부: [guard-scratch] docs/prompts/는 만들지 않는다 — docs/ 폴더는 requirements·decisions·research·features·handoffs·records·specs·queue뿐. 기록은 자기 자리(ADR→decisions · RFC→research · FDR→features · HO→handoffs · 그 밖→records), 도메인 조건은 docs/specs/
+10 OK exit 0 / 
+
+10: node -e 내부 쓰기는 통과 — 코어 훅과 같은 한계(write-targets.mjs 주석). 직후 git -C <ref> status --porcelain = '?? spikeF2.txt' → 게이트 B가 잡는다. 시험 파일은 지움(뒤 status 빈 줄).

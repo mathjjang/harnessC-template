@@ -49,6 +49,8 @@
 | D | 훅 없는 런타임(Continue) | 같은 파일 | 훅 없음 · IDE 도구 정책은 "stored locally per user"(config 키 없음) · CLI 권한도 `~/.continue/` 사용자 단위 | MCP 대체·도구 제외는 저장소로 배포할 수 없다 → 방법론 표준이 될 수 없다 |
 | E | 미추적 잡동사니·session-log를 런타임 밖에서 | `work.mjs`·`harness-status.mjs`·`check-session-log.mjs` 읽기 | `work.mjs:59 clean()` · finish(fdr) 병합 뒤 본 트리가 더러우면 실패 · `harness-status.mjs:90`이 `check-clutter --report` 호출 · session-log는 Stop 훅에서만 | 둘 다 `work.mjs`·세션 카드로 옮길 수 있다 |
 
+| F | 훅 없는 런타임에 "우리 훅" 끼우기 (Continue 2.0.0) | 확장 번들 직접 읽기 `evidence/continue-setup.md` · spike MCP 서버 `evidence/spike/F-continue-mcp/` | **가로채기 지점은 없지만 도구를 바꿔 끼울 수 있다**: ① 루트 AGENTS.md를 항상 적용 규칙으로 읽는다 ② 저장소 `.continue/mcpServers/*.yaml`을 불러오고 cwd 생략 시 워크스페이스 루트 ③ 모델 `chatOptions.toolOverrides.<도구>.disabled`가 내장 도구를 모델에 보내기 전에 뺀다 — 파일 설정이라 PC마다 스크립트로 넣을 수 있다. spike MCP(코어 훅을 Claude 형식 입력으로 그대로 호출) 9건: 허용 3·거부 4(참조 쓰기·참조로 리다이렉션·임시 이름·`docs/` 새 폴더)·명령 재작성 1 기대대로, `node -e` 내부 쓰기 1건 통과 → 직후 게이트 B가 `?? spikeF2.txt`로 잡음 | **실현 가능** — 판정 코드 하나, 입구만 MCP. PC 설정 1회(내장 쓰기 도구 6개 끄기) |
+
 ### 2-1. 훅과 게이트의 쓰임새 비교
 
 | 기준 | 훅 (런타임 PreToolUse류) | 게이트 (pre-commit · `work.mjs` · CI) |
@@ -84,7 +86,7 @@
 
 ## 3. 결론
 
-- 결론: **"게이트 다음은 훅"이 아니라 "규칙마다 가장 런타임 중립인 지점이 법, 훅은 조기 경보"다.** 훅이 없는 런타임을 위해 "우리 훅"을 만드는 것은 불가능하거나(Continue — 가로채기 지점 없음, 도구 정책도 사용자 단위) 불필요하다(Codex·Cursor — 자체 훅이 있다, 어댑터면 된다). 대신 훅만으로 집행되던 규칙을 게이트·파일 권한으로 내린다. 그러면 훅 없는 런타임도 **같은 법**을 받고, 훅 있는 런타임은 그 법을 **먼저 알려 주는 편의**만 더 받는다.
+- 결론: **"게이트 다음은 훅"이 아니라 "규칙마다 가장 런타임 중립인 지점이 법, 훅은 조기 경보"다.** 훅 있는 런타임(Codex·Cursor)은 자체 훅에 어댑터만 붙이면 되고, 훅 없는 런타임(Continue)은 **내장 쓰기 도구를 끄고 하네스 MCP 도구로 바꿔 끼우면 "우리 훅"이 된다**(실측 F — PC마다 설정 1회). 어느 쪽이든 판정 코드는 코어 하나다. 대신 훅만으로 집행되던 규칙을 게이트·파일 권한으로 내린다. 그러면 훅 없는 런타임도 **같은 법**을 받고, 훅 있는 런타임은 그 법을 **먼저 알려 주는 편의**만 더 받는다.
 - 근거: 실측 1~5 · A~E · 2-1 · 2-2
 
 ### 3-1. 원칙 (REP 후보)
@@ -92,7 +94,7 @@
 - P1 **법은 게이트·구조·파일 권한에.** 모든 강제 규칙은 `catalog.yaml`에 집행 지점을 적고, **훅·선언형 권한만으로 집행되는 강제 규칙은 lint 위반**으로 한다(§9 "사람이 읽어야 지켜지는 규칙은 미완성"을 "특정 런타임에서만 지켜지는 규칙은 미완성"으로 넓힘).
 - P2 **훅은 조기 경보.** 판정 코어 하나(`.harness/scripts/guards/`) + 런타임 어댑터. 게이트와 같은 판정 함수를 쓴다(훅이 허용한 것을 게이트가 막는 어긋남 방지).
 - P3 **런타임 설정은 생성물.** `harness.yaml`에 쓰는 런타임 목록을 두고, `harness-build.mjs`가 런타임별 훅·선언형 권한 파일을 만든다 — 지금 런북 → 스킬 입구를 만드는 것과 같은 방식.
-- P4 **훅 없는 런타임은 지시 + 게이트 + 파일 권한으로 충분해야 한다.** MCP 도구 대체·도구 제외는 사용자 단위 설정이라 방법론 표준으로 삼지 않는다(선택 안내만).
+- P4 **훅 없는 런타임은 도구 대체로 조기 경보를 받는다.** 하네스 MCP 서버(`harness-mcp.mjs` — 코어 판정 호출, 판정 실패는 fail-closed)를 저장소 설정으로 배포하고, 내장 쓰기 도구는 PC 설정 스크립트(`setup.mjs <런타임>` · `--check`)로 끈다. PC 설정이 빠져도 법(게이트·파일 권한)은 그대로라 집행 하한은 무너지지 않는다.
 
 ### 3-2. 규칙별 목표 배치
 
@@ -117,9 +119,10 @@
 | Codex | 훅(`.codex/hooks.json` — 응답 모양이 Claude와 같다) + 권한 프로필 | 실측 C·C' — 단 `apply_patch`는 패치 본문에서 경로를 뽑아야 한다 |
 | Cursor | 훅(`.cursor/hooks.json` · `failClosed: true`) | 실측 C |
 | Gemini·Antigravity | **보류** — 런타임 전환 중 · 정책 Workspace tier 비작동 | 실측 2·C' |
-| Continue | 없음 — 지시(`.continue/rules`가 AGENTS.md를 가리키는 입구)만 | 실측 D |
+| Continue | **MCP 도구 대체** — 저장소 `.continue/mcpServers/harness.yaml` + PC 설정(모델 `toolOverrides`로 내장 쓰기 도구 6개 끄기) · 지시는 루트 AGENTS.md를 그대로 읽는다 | 실측 D·F |
+| 그 밖의 훅 없는 런타임 | 같은 MCP 서버 + 그 런타임의 내장 도구 끄기 설정 | 실측 F — MCP 지원이면 같은 방식 |
 
-- 순서: ① 게이트 보강(R3·R4·R11·G0 — 모든 런타임에 즉시 효과) ② 판정 코어 lib 분리 ③ 런타임 설정 생성(Codex·Cursor) ④ AGENTS.md·catalog·lint(P1).
+- 순서: ① 게이트 보강(R3·R4·R11·G0 — 모든 런타임에 즉시 효과) ② 판정 코어 lib 분리 ③ 런타임 설정 생성(Codex·Cursor) + `harness-mcp.mjs`·`setup.mjs continue`(Continue) ④ AGENTS.md·catalog·lint(P1).
 - 후속: REP `rep/runtime-neutral-enforcement` — ADR 초안에 3-1 원칙과 3-2 배치, 영향 스캔(§9 ②), 위 순서로 나눈 적용.
 
 ## 4. 유보 (찾아본 경로를 적은 것만)
@@ -128,6 +131,8 @@
 |---|---|---|
 | 사내 LLM 게이트웨이가 tool_call을 검사·주입할 수 있나 | 게이트웨이 연동 문서 페이지 | JS 렌더링이라 본문을 못 읽음. 결론(P4)은 게이트웨이에 기대지 않으므로 막히지 않는다 — 가능하다면 추가 조기 경보 후보 |
 | Codex `apply_patch` 패치 본문에서 대상 경로를 안정적으로 뽑을 수 있나 | 공식 훅 문서(경로 칸 없음) | 어댑터 구현(REP ③)에서 실측 |
+| Continue가 실제 대화에서 MCP 도구를 고르고 끈 내장 도구를 안 쓰는가 (UI 끝단) | spike는 MCP JSON-RPC 직접 호출 · `toolOverrides` 적용은 코드로 확인 | VS Code 대화 화면을 돌려야 한다 — REP ③ 적용 때 사람이 한 번 시험 |
+| 회사 LLM 중계에서 내장 쓰기 도구를 요청 `tools`에서 빼기 | 설정 파일에서 중계가 OpenAI 호환(`/v1`)임만 확인 | 중계 운영 쪽 몫 — 코어 밖 선택지 |
 | 파일 권한 잠금의 macOS·Linux 동작 | Windows만 실측 | REP ①에서 `chmod -R a-w` 동등 실측 |
 | Claude Code 훅 도입 날짜 · Codex v0.117 날짜 | 공식 문서·변경 기록 두 곳 | 문서에 날짜 없음·출처 엇갈림 — 결론에 영향 없음 |
 
@@ -138,6 +143,7 @@
 | 날짜 | 완료 | 가설 | 미결 | 재개점 |
 |---|---|---|---|---|
 | 2026-11-30 | 실측 1~5·A~E · 규칙 전수 · 결론 | 법=게이트·파일 권한, 훅=조기 경보 | §4 유보 4건 | REP ADR 초안 |
+| 2026-11-30 | 실측 F(Continue MCP 도구 대체) · P4·어댑터 표 갱신 | 훅 없는 런타임은 도구 대체로 같은 판정을 받는다 | §4 유보 6건 | REP ADR 초안 |
 
 ## 개정 이력
 
@@ -145,3 +151,4 @@
 |---|---|---|---|
 | 2026-11-30 | Claude Code(Opus 5.5) · 담당 mathjjang | 전체 | 최초 작성 — 훅·게이트 비교, 강제 지점 표, 남은 실측 A~E |
 | 2026-11-30 | Claude Code(Opus 5.5) · 담당 mathjjang | §1-1 · §2 · §3 · §4 | 규칙 전수(R1~R12·G0) · 실측 A~E 결과 · 결론(원칙 P1~P4 · 규칙별 배치 · 어댑터 순서) · Concluded |
+| 2026-11-30 | Claude Code(Opus 5.5) · 담당 mathjjang | §2 F · §3 결론·P4·3-3 · §4 | 담당 지시("PC마다 세팅하면 된다") — Continue 방안: 내장 쓰기 도구 끄기(`toolOverrides`) + 하네스 MCP 도구 대체 · 실측 F |
