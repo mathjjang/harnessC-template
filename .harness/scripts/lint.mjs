@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // lint.mjs — 하네스 린트 (.harness/HARNESS.md §1·§3·§8·§9·§11). pre-commit·세션 시작·CI에서 부른다. 종료코드 1 = 위반.
-// 검사: ① UTF-8 BOM ② 규칙 파일이 참조하는 스크립트가 .harness/catalog.yaml에 active인가 ③ 상시 규칙 예산
+// 검사: ① UTF-8 BOM ② 규칙 파일이 참조하는 스크립트가 .harness/catalog.yaml에 active인가 ③ 상시 규칙 예산(템플릿은 S 티어 예산으로도)
 //       ④ 규칙 파일 간 중복 문장(정규화 후 16자 이상 동일) ⑤ 기록 머리 귀속(작성: · ID 날짜가 ids.owner_from(기본 lib/records.mjs OWNER_FROM)부터인 기록은 담당까지) ⑥ 생성물 수동 편집 표식
 //       ⑦ .harness/scripts/*.mjs 카탈로그 등재 ⑧ 중첩 참조 저장소(references)는 gitignore·미추적
 //       ⑨ human-run 큐(HR-)의 axis가 rules/human-only.yaml에 등록돼 있는가 ⑩ closed FDR에 스펙 병합 흔적·RUN 증거가 있는가
@@ -85,6 +85,11 @@ export function lint(root) {
   const budget = Number(yamlScalar(rd(join(root, 'harness.yaml')), 'always_on_kb') || 25);
   const kb = RULE_FILES.reduce((s, f) => s + (existsSync(join(root, f)) ? statSync(join(root, f)).size : 0), 0) / 1024;
   if (kb > budget) problems.push(`상시 규칙 ${kb.toFixed(1)}KB > 예산 ${budget}KB`);
+  // ③-템플릿: 템플릿 저장소(init.mjs + .harness/tiers)는 가장 작은 티어(S) 예산으로도 잰다 — 템플릿 자신은 M이라 코어가 S 예산을 넘어도 몰랐다(v0.4.16에서 코어 19.2KB > S 18KB)
+  if (existsSync(join(root, 'init.mjs')) && existsSync(join(root, '.harness', 'tiers', 'S', 'harness.yaml'))) {
+    const sBudget = Number(yamlScalar(rd(join(root, '.harness', 'tiers', 'S', 'harness.yaml')), 'always_on_kb') || 0);
+    if (sBudget && kb > sBudget) problems.push(`상시 규칙 ${kb.toFixed(1)}KB > S 티어 예산 ${sBudget}KB — 새 S 프로젝트가 첫 커밋부터 막힌다. 코어 문장을 줄이거나 S 예산을 REP로 올린다`);
+  }
   // ④ 중복 문장
   const seen = new Map();
   for (const f of RULE_FILES) for (const line of rd(join(root, f)).split('\n')) {
