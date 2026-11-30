@@ -1,0 +1,24 @@
+실측 A — Windows 10 Pro 19045 · Git for Windows · node · 2026-11-30
+대상: 로컬 bare 아닌 원본(up) → clone(ref). 쓰기 시도는 node fs.writeFileSync · bash 리다이렉션.
+
+A1 attrib +R (파일 속성만)
+  기존 파일 수정: BLOCKED EPERM
+  새 파일 생성:   ALLOWED
+  git pull:       exit 0, 내용 v2로 갱신
+  pull 뒤 속성:   "A" (읽기 전용 속성 사라짐 — pull마다 다시 걸어야)
+
+A2 icacls ref /deny %USERNAME%:(OI)(CI)(W,D,DC)
+  기존 파일 수정: BLOCKED EPERM
+  새 파일 생성:   BLOCKED EPERM
+  bash 리다이렉션: Permission denied
+  git pull:       exit 128 — "unable to open loose object … Permission denied" (pull도 막힘)
+  icacls /remove:d 뒤 git pull: 정상(v3) · status --porcelain 비어 있음
+
+판정: 파일 권한은 런타임과 무관하게 쓰기 전에 막는다(ACL은 생성·셸까지). 대가는 갱신 — 풀고·pull·다시 잠그는 스크립트가 있어야 한다.
+
+실측 B — 실제 중첩 참조 저장소에서 git -C <ref> status --porcelain : 0줄 · 0.165s → 게이트·세션 카드에 넣어도 비용 무시 가능.
+
+실측 E — work.mjs: clean() = status --porcelain --untracked-files=all (worktree) · finish(fdr) 병합 뒤 본 트리가 깨끗하지 않으면 fails.
+  → 본 트리 미추적 파일은 지금도 "남의 finish"에서 걸린다(만든 사람이 아니라 다음 사람이 비용을 낸다).
+  check-session-log.mjs 머리: "차단하지 않는다(exit 0 + systemMessage). 강제 등급: report." — Stop 훅에서만 불린다.
+  harness-status.mjs:90 이 check-clutter --report 를 이미 부른다(루트·.harness/scripts/ 범위).
