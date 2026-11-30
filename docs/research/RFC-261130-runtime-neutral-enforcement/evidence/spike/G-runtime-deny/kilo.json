@@ -1,0 +1,21 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "provider": {
+    "fleet": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Fleet",
+      "options": {
+        "baseURL": "<사내 LLM 중계>/v1",
+        "apiKey": "{env:FLEET_API_KEY}"
+      },
+      "models": {
+        "sol": { "name": "Fleet GPT Sol", "tool_call": true },
+        "sonnet": { "name": "Fleet Sonnet", "tool_call": true }
+      }
+    }
+  },
+  "model": "fleet/sol",
+  "permission": { "edit": "allow", "bash": "allow", "external_directory": "deny" },
+  "autoupdate": false,
+  "share": "disabled"
+}
