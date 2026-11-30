@@ -33,6 +33,8 @@ export const QUESTIONS = [
   { key: 'visibility', q: 'Q7. GitHub 저장소 공개 여부', type: 'choice', choices: ['private', 'public'], def: 'private' },
   { key: 'source', q: 'Q8. 실제 소스 코드가 있는 위치(경로·glob, 쉼표로 여러 개 — 예 src/**, app/**). 여기만 FDR·worktree·리뷰 게이트를 타고 나머지는 main에 바로 커밋한다. 비우면 문서·규칙·장치 폴더 밖 전부', type: 'text', def: '' },
 ];
+/** 티어별 상시 규칙 상한(KB) — 정본은 티어 오버레이 `.harness/tiers/<S|L>/harness.yaml`·루트 `harness.yaml`(M)의 always_on_kb. 표류는 self-test가 막는다(ADR-261130-setup-defaults) */
+export const BUDGET_KB = { S: 22, M: 25, L: 40 };
 export const defaults = () => Object.fromEntries(QUESTIONS.filter((q) => 'def' in q).map((q) => [q.key, q.def]));
 
 /** 답 정규화·검증 — 반환 { answers, problems } */
@@ -61,7 +63,7 @@ export function derive(a) {
   const reviews = a.concurrent >= 5 ? 2 : a.concurrent >= 2 ? 1 : 0; why.reviews = `Q2 동시 구현 ${a.concurrent}`;
   const gate_mode = a.signoff ? 'strict' : tier === 'L' ? 'strict' : 'standard'; why.gate_mode = a.signoff ? 'Q6 사인오프 영역' : tier === 'L' ? `티어 L(${why.tier})` : '기본';
   const human_touchpoints = a.signoff ? ['spec', 'review', 'signoff'] : ['spec', 'review']; why.human_touchpoints = a.signoff ? 'Q6 사인오프 영역' : '기본(사람 2접점)';
-  const always_on_kb = { S: 18, M: 25, L: 40 }[tier]; why.always_on_kb = `티어 ${tier}`;
+  const always_on_kb = BUDGET_KB[tier]; why.always_on_kb = `티어 ${tier}`;
   const warnings = [];
   if (merge === 'pr' && a.visibility === 'private') warnings.push('Q7 비공개 + PR 모드 — GitHub Free 비공개 저장소는 브랜치 보호를 쓸 수 없다. CI(harness)는 실패를 표시하지만 병합을 막지 못한다(공개 또는 Team/Pro)');
   const actions = [];
@@ -203,6 +205,7 @@ export function runActions(root, d, { remote = false, actions = true } = {}) {
 
 /** 전체 흐름 — 반환 { answers, derived, adr, tierSource } */
 export async function setup(root, raw, { agent, reconfigure = false, remote = false, actions = true } = {}) {
+  agent = withOwner(agent || '(모델 미확인)', ownerOf(root));   // 담당 — 호출자(init 질문 모드·setup CLI)와 무관하게 여기서 붙인다(lint ⑤ · ADR-261130-setup-defaults)
   const previous = reconfigure ? readSetup(root) : null;
   if (reconfigure && !previous) throw new Error('재설정할 이전 답이 없다(harness.yaml setup 블록) — 처음이면 --reconfigure 없이');
   const { answers, problems } = normalize({ ...(previous || {}), ...raw });
@@ -254,6 +257,9 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   eq(D({ ui: 'separate' }).actions.find((x) => x.kind === 'mockup-separate').remote, true, 'separate는 바깥 동작');
   eq(D({ ui: 'none' }).actions.some((x) => /mockup/.test(x.kind)), false, '화면 없음');
   if (!normalize({ name: 'Bad Name', concurrent: 0, ui: 'x' }).problems.length !== false || normalize({ name: 'Bad Name', concurrent: 0, ui: 'x' }).problems.length !== 3) fails.push('검증 3건');
+  process.env.HARNESS_OWNER = process.env.HARNESS_OWNER || 'selftest';   // 담당 — CI처럼 git user.name이 없는 곳에서도 결정론
+  // 예산 상수 = 티어 오버레이·루트 harness.yaml(M) 값 — 둘이 따로 놀면 새 프로젝트가 첫 커밋부터 lint ③에 막힌다
+  for (const [t, f] of [['S', join(DEFAULT_ROOT, '.harness', 'tiers', 'S', 'harness.yaml')], ['M', join(DEFAULT_ROOT, 'harness.yaml')], ['L', join(DEFAULT_ROOT, '.harness', 'tiers', 'L', 'harness.yaml')]]) { if (!existsSync(f) || (t === 'M' && !existsSync(join(DEFAULT_ROOT, '.harness', 'tiers')))) continue; const v = Number((rd(f).match(/^  always_on_kb:\s*(\d+)/m) || [])[1]); if (v !== BUDGET_KB[t]) fails.push(`예산 표류 ${t}: setup ${BUDGET_KB[t]} ≠ ${f.slice(DEFAULT_ROOT.length + 1)} ${v}`); }
   // 적용 — 템플릿 사본에서 처음 설정 → 재설정
   const t = mkdtempSync(join(tmpdir(), 'setup-st-'));
   try {
@@ -262,7 +268,8 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     const r1 = await setup(t, { name: 'shop', concurrent: 3, ui: 'none', duration_months: 4 }, { agent: 'setup(st)' });
     const y = rd(join(t, 'harness.yaml'));
     if (!/^tier: M\s+# 근거: .*Q2 동시 구현 3/m.test(y) || !/^  merge: pr\s+# 근거: Q2/m.test(y) || !/^setup:.*ADR-\d{6}-project-setup/m.test(y) || !/^  concurrent: 3$/m.test(y) || !/^project: "shop"$/m.test(y)) fails.push('harness.yaml:\n' + y.split('\n').filter((l) => /^(tier|project|setup)|merge:|concurrent/.test(l)).join('\n'));
-    const adr = rd(r1.adr.path); if (!/\| Q2 \| .* \| 3 \|/.test(adr) || !/\| work\.merge \| pr \|/.test(adr) || !/비공개 \+ PR 모드/.test(adr)) fails.push('ADR 본문');
+    const adr = rd(r1.adr.path); if (!/^- 작성: setup\(st\) · 담당 \S/m.test(adr) || !/\| setup\(st\) · 담당 \S/.test(adr)) fails.push('ADR 담당(lint ⑤): ' + adr.split('\n').find((l) => l.startsWith('- 작성:')));
+    if (!/\| Q2 \| .* \| 3 \|/.test(adr) || !/\| work\.merge \| pr \|/.test(adr) || !/비공개 \+ PR 모드/.test(adr)) fails.push('ADR 본문');
     const r2 = await setup(t, { concurrent: 1, duration_months: 2 }, { agent: 'setup(st)', reconfigure: true });
     const y2 = rd(join(t, 'harness.yaml')); const adr2 = rd(r2.adr.path);
     if (!r2.adr.revised || r2.adr.id !== r1.adr.id || !/^tier: S/m.test(y2) || !/^  merge: ff/m.test(y2) || !/재설정 — concurrent 3→1 · duration_months 4→2/.test(adr2) || !/\(이전 3\)/.test(adr2)) fails.push('재설정: ' + JSON.stringify(r2.adr) + '\n' + adr2.split('\n').filter((l) => /재설정|이전/.test(l)).join('\n'));
@@ -279,7 +286,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (n2.problems.length || got.name !== 'demo' || Number(got.concurrent) !== 2 || got.ui !== 'self' || Number(got.duration_months) !== 5 || got.scale !== 'medium' || n2.answers.external !== true || got.visibility !== 'public') fails.push('ask: ' + JSON.stringify(got) + ' ' + n2.problems.join(','));
   } catch (e) { fails.push('예외: ' + e.stack.split('\n').slice(0, 2).join(' ')); }
   rmSync(t, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문 · 예산 상수=티어 오버레이 · ADR 담당)');
   process.exit(fails.length ? 1 : 0);
 }
 if (IS_MAIN && !process.argv.includes('--self-test')) {
