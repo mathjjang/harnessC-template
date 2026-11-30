@@ -25,7 +25,8 @@ export function findMissing(root, changedPaths, date = today, exists = existsSyn
   return missing;
 }
 
-if (process.argv.includes('--self-test')) {
+const DIRECT = !!process.argv[1] && /check-session-log\.mjs$/.test(process.argv[1]);   // 직접 실행일 때만 self-test·훅 본체 — 가져다 쓰는 쪽(work.mjs)의 인자에 반응하지 않게
+if (DIRECT && process.argv.includes('--self-test')) {
   const fake = {
     'docs/features/FDR-260101-x/session-log.md': '| 2025-12-31 | a |',
     'docs/features/FDR-260101-lite/fdr.md': '# x\n## 4. Test\n| 2026-01-01 | 아님 |\n## 세션 로그\n| 2025-12-31 | a |',
@@ -40,8 +41,11 @@ if (process.argv.includes('--self-test')) {
   process.exit(ok ? 0 : 1);
 }
 
-let changed = [];
-try { changed = execSync('git -c core.quotepath=false status --porcelain --untracked-files=all', { cwd: ROOT, encoding: 'utf8' }).split('\n').map((l) => l.slice(3).trim()).filter(Boolean); } catch { /* git 없음 */ }
-const missing = findMissing(ROOT, changed);
-if (missing.length) console.log(JSON.stringify({ systemMessage: `세션 로그 미기록: ${missing.join(', ')} — session-log.md에 오늘 행(완료·가설·미결·재개점)을 남기라 (.harness/HARNESS.md §8)` }));
-process.exit(0);
+// Stop 훅 본체 — 직접 실행할 때만(work.mjs finish가 findMissing을 가져다 쓴다)
+if (DIRECT && !process.argv.includes('--self-test')) {
+  let changed = [];
+  try { changed = execSync('git -c core.quotepath=false status --porcelain --untracked-files=all', { cwd: ROOT, encoding: 'utf8' }).split('\n').map((l) => l.slice(3).trim()).filter(Boolean); } catch { /* git 없음 */ }
+  const missing = findMissing(ROOT, changed);
+  if (missing.length) console.log(JSON.stringify({ systemMessage: `세션 로그 미기록: ${missing.join(', ')} — session-log.md에 오늘 행(완료·가설·미결·재개점)을 남기라 (.harness/HARNESS.md §8)` }));
+  process.exit(0);
+}
