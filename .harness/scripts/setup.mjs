@@ -78,7 +78,7 @@ export function applyConfig(root, a, d, { adrId = '' } = {}) {
   const set = (re, line, label) => { if (!re.test(t)) throw new Error(`harness.yaml에 ${label} 줄이 없다 — 양식이 바뀌었으면 setup.mjs를 고친다`); t = t.replace(re, line); };
   const pad = (s, n) => s + ' '.repeat(Math.max(1, n - s.length));
   set(/^project:.*$/m, `project: "${a.name}"`, 'project');
-  set(/^tier:.*$/m, pad(`tier: ${d.tier}`, 29) + `# 근거: ${d.why.tier} (setup.mjs · S 18KB lite · M 25KB standard · L 40KB full)`, 'tier');
+  set(/^tier:.*$/m, pad(`tier: ${d.tier}`, 29) + `# 근거: ${d.why.tier} (setup.mjs · S 22KB lite · M 25KB standard · L 40KB full)`, 'tier');
   set(/^gate_mode:.*$/m, pad(`gate_mode: ${d.gate_mode}`, 29) + `# 근거: ${d.why.gate_mode} (fast | standard | strict)`, 'gate_mode');
   set(/^human_touchpoints:.*$/m, pad(`human_touchpoints: [${d.human_touchpoints.join(', ')}]`, 29) + `# 근거: ${d.why.human_touchpoints}`, 'human_touchpoints');
   set(/^  always_on_kb:.*$/m, pad(`  always_on_kb: ${d.always_on_kb}`, 29) + `# 근거: ${d.why.always_on_kb} — 규칙 파일 합계 상한`, 'always_on_kb');
