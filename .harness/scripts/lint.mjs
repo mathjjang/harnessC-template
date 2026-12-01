@@ -29,7 +29,8 @@ import { checkMockup } from './mockup-diff.mjs';
 import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry } from './check-branch-record.mjs';
 import { checkShape } from './lib/json-contract.mjs';
 // 직접 실행일 때만 본체(lint · self-test · 종료)가 돈다 — scopeOverlap 등을 import한 도구의 프로세스가 끝나지 않게(리뷰 #22 P2)
-const IS_MAIN = Boolean(process.argv[1]) && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+//   경로 문자열을 비교하지 않는다 — 정션 · 대소문자 · 8.3 짧은 이름으로 연 저장소에서 다르게 보여 본체가 돌지 않았다(lint 게이트 fail-open · 리뷰 #22 P1). ci.mjs처럼 파일 이름으로
+const IS_MAIN = Boolean(process.argv[1]) && /(^|[\\/])lint\.mjs$/i.test(process.argv[1]);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -372,10 +373,19 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${r0}" --json`, { encoding: 'utf8' }).trim()); } catch (e) { code = e.status; try { j = JSON.parse(String(e.stdout).trim()); } catch { j = null; } }
     if (j && !checkShape(j, 'harnessc.lint/1').length && j.ok === !v.length && Array.isArray(j.violations) && j.violations.join('\n') === v.join('\n') && code === (v.length ? 1 : 0)) p.push('--json 계약 harnessc.lint/1 정상'); else console.error('--json', j, code); }
   want.push('--json 계약 harnessc.lint/1 정상');
-  // import만 하면 본체가 돌지 않는다(출력 · 종료 없음)
-  { let o = ''; try { o = execSync(`"${process.execPath}" --input-type=module -e "const m = await import(process.argv[1]); console.log(typeof m.scopeOverlap)" "${pathToFileURL(fileURLToPath(import.meta.url)).href}"`, { encoding: 'utf8' }).trim(); } catch (e) { o = 'ERR ' + String(e.stdout || e.message).slice(0, 80); }
+  // import만 하면 본체가 돌지 않는다(출력 · 종료 없음) — URL은 환경 변수로 넘긴다(argv로 넘기면 argv[1]이 …lint.mjs라 직접 실행으로 보인다)
+  { let o = ''; try { o = execSync(`"${process.execPath}" --input-type=module -e "const m = await import(process.env.LINT_URL); console.log(typeof m.scopeOverlap)"`, { encoding: 'utf8', env: { ...process.env, LINT_URL: pathToFileURL(fileURLToPath(import.meta.url)).href } }).trim(); } catch (e) { o = 'ERR ' + String(e.stdout || e.message).slice(0, 80); }
     if (o === 'function') p.push('import 가드 정상'); else console.error('import 가드', JSON.stringify(o)); }
   want.push('import 가드 정상');
+  // 다른 철자(정션 · Linux는 심볼릭 링크)로 연 경로에서 직접 실행해도 본체가 돈다 — 위반이 있으면 종료 1(fail-open 아님)
+  { const { mkdtempSync, symlinkSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const lt = mkdtempSync(join(tmpdir(), 'lint-junction-')); const link = join(lt, 'J'); let out = ''; let code = 0;
+    try { symlinkSync(join(HERE, '..'), link, 'junction');
+      try { out = execSync(`"${process.execPath}" "${join(link, 'scripts', 'lint.mjs')}" --root "${tmp}" --json`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { out = String(e.stdout || ''); code = e.status; }
+      const want0 = lint(tmp); if (code === (want0.length ? 1 : 0) && /"schema":"harnessc\.lint\/1"/.test(out) && out.includes(`"ok":${!want0.length}`) && out.includes(`"violations":${JSON.stringify(want0)}`)) p.push('다른 철자 경로 실행 정상'); else console.error('다른 철자 경로', code, out.slice(0, 120));
+    } catch (e) { console.error('다른 철자 경로 준비', e.message.split('\n')[0]); }
+    try { rmSync(link, { force: true }); } catch { /* */ } rmSync(lt, { recursive: true, force: true }); }
+  want.push('다른 철자 경로 실행 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
