@@ -125,6 +125,12 @@ tools:
     enforcement: none
     self_test: node .harness/scripts/lib/records.mjs --self-test
     rule: .harness/HARNESS.md §1 기록 자리(ADR→docs/decisions · RFC→research · FDR→features · HO→handoffs · 그 밖→records) — new-doc·lint·build-index·harness-status·work·check-branch-record·check-session-log·guard-scratch·guard-role-write 공유 (사유 — 판정은 호출자가 한다)
+  - name: run.mjs
+    status: active
+    command: (라이브러리) .harness/scripts/lib/run.mjs
+    enforcement: gate
+    self_test: node .harness/scripts/lib/run.mjs --self-test
+    rule: 외부 명령(git · node · gh)을 셸 없이 인자 배열로 부른다 · 설정 값(work.base · work.dir · references ref) 거르기(SAFE_REF · SAFE_DIR — 인자 주입 · 메타 문자 · 상위 폴더 거부). 경로 · 브랜치 · 설정 · 커밋 메시지가 셸 문자열에 들어가 명령이 되던 길을 막는다(harnessC-template #29 · #30 보안 리뷰). 집행 lint ㉔(코어 스크립트의 셸 문자열 명령 — execSync · sh 템플릿의 ${…} · 문자열 잇기 · child_process.exec · shell 옵션 — 면제는 줄 끝 // shell-ok: <이유>만)
   - name: json-contract.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/json-contract.mjs

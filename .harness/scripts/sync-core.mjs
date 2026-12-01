@@ -6,6 +6,7 @@
 //   프로젝트 고유 파일(rules/ · docs/ · harness.yaml · README.md)은 건드리지 않는다. --self-test: 임시 모형에서 복사·치환·해시 갱신 확인.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
+import { node as runNode } from './lib/run.mjs';   // 셸 없는 호출(lint ㉔)
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { corePathsOf, hashCore, sha } from './lib/core-files.mjs';
@@ -51,7 +52,7 @@ export function sync(root, from, { dryRun = false, source = null } = {}) {
     writeFileSync(mp, JSON.stringify(m, null, 2) + '\n');
     // 런타임 입구(.claude/skills 등)는 코어가 아니라 생성물 — 내려받은 런북으로 다시 만든다
     const hb = join(root, '.harness', 'scripts', 'harness-build.mjs');
-    if (existsSync(hb)) { try { execSync(`"${process.execPath}" "${hb}"`, { cwd: root, stdio: 'ignore' }); } catch { /* pre-commit --check가 알린다 */ } }
+    if (existsSync(hb)) { try { runNode(root, [hb], { quiet: true }); } catch { /* pre-commit --check가 알린다 */ } }
   }
   return { changed, vars };
 }

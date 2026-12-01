@@ -133,7 +133,7 @@ async function selfTest() {
     writeFileSync(join(tmp2, '.scratch-answers.json'), JSON.stringify({ name: 'qa-proj', concurrent: 3, ui: 'none', duration_months: 4 }));
     try {
       const { execSync } = await import('node:child_process'); const { checkShape } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'json-contract.mjs')).href);
-      const out = execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest --owner st --json`, { cwd: tmp2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const out = execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest --owner st --json`, { cwd: tmp2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });   // shell-ok: self-test 임시 저장소 · 고정 값
       let j = null; try { j = JSON.parse(out.trim()); } catch { fails.push('--json 출력이 JSON 한 줄이 아님'); }
       if (j) { const e = checkShape(j, 'harnessc.init/1'); if (e.length || j.name !== 'qa-proj' || j.tier !== 'M' || j.merge !== 'pr' || !/^ADR-\d{6}-project-setup$/.test(j.adr) || !j.files.length || j.lint.ok !== true) fails.push('--json 계약 harnessc.init/1: ' + e.join(' · ') + ' ' + JSON.stringify({ name: j.name, tier: j.tier, merge: j.merge, adr: j.adr, files: j.files.length, lint: j.lint.ok })); }
       const y = readFileSync(join(tmp2, 'harness.yaml'), 'utf8');

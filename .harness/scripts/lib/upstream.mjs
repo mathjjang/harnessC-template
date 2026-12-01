@@ -2,6 +2,7 @@
 // 출처 표기: <로컬 경로> | <git 주소>[@<태그·브랜치>] | <owner>/<repo>[@<ref>] (GitHub) | gh:<owner>/<repo>[@<ref>]
 // harness.yaml `upstream:` — repo · ref(릴리스 태그) · mockup_repo · mockup_ref. 인자 없는 sync-core가 repo@ref를 받는다.
 import { execSync } from 'node:child_process';
+import { git as runGit, SAFE_REF } from './run.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -31,7 +32,8 @@ export function fetchSource(spec, opts = {}) {
   const src = parseSource(spec, opts);
   if (src.kind === 'path') { let sha = ''; try { sha = execSync('git rev-parse HEAD', { cwd: src.path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* git 아님 */ } return { dir: src.path, label: src.path, sha, cleanup() {} }; }
   const dir = mkdtempSync(join(tmpdir(), 'harness-upstream-'));
-  try { execSync(`git clone -q --depth 1 ${src.ref ? `--branch "${src.ref}" ` : ''}"${src.url}" "${dir}"`, { stdio: ['ignore', 'ignore', 'pipe'] }); }
+  if (/^-/.test(src.url) || (src.ref && !SAFE_REF.test(src.ref))) { rmSync(dir, { recursive: true, force: true }); throw new Error(`출처 값이 이상하다(url은 -로 시작하지 않고 ref는 브랜치 · 태그 이름 꼴): ${src.url}${src.ref ? '@' + src.ref : ''}`); }
+  try { runGit(process.cwd(), ['clone', '-q', '--depth', '1', ...(src.ref ? ['--branch', src.ref] : []), '--', src.url, dir], { quiet: false }); }   // 인자 배열(셸 없음)
   catch (e) { rmSync(dir, { recursive: true, force: true }); throw new Error(`clone 실패: ${src.url}${src.ref ? '@' + src.ref : ''} — ${String(e.stderr || e.message).trim().split('\n').pop()}`); }
   const sha = execSync('git rev-parse HEAD', { cwd: dir, encoding: 'utf8' }).trim();
   return { dir, label: `${src.url}@${src.ref || 'HEAD'}`, sha, cleanup() { rmSync(dir, { recursive: true, force: true }); } };
@@ -40,7 +42,8 @@ export function fetchSource(spec, opts = {}) {
 /** 원격의 릴리스 태그(vX.Y.Z) 중 가장 높은 것 — 없거나 원격이 아니면 '' */
 export function latestTag(spec, opts = {}) {
   const src = parseSource(spec, opts); const url = src.kind === 'path' ? src.path : src.url;
-  let out = ''; try { out = execSync(`git ls-remote --tags --refs "${url}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+  if (/^-/.test(String(url))) return '';
+  let out = ''; try { out = runGit(process.cwd(), ['ls-remote', '--tags', '--refs', url], { quiet: true, raw: true }); } catch { return ''; }
   const tags = [...out.matchAll(/refs\/tags\/(v\d+\.\d+\.\d+)$/gm)].map((m) => m[1]);
   return tags.sort((a, b) => cmpVer(a, b)).pop() || '';
 }
@@ -60,7 +63,7 @@ if (process.argv[1] && /upstream\.mjs$/.test(process.argv[1]) && process.argv.in
     try { parseSource('no-such-thing', { cwd: t }); fails.push('해석 불가 통과'); } catch { /* 기대 */ }
     if (cmpVer('v0.10.0', 'v0.9.9') <= 0 || cmpVer('v1.0.0', 'v1.0.0') !== 0) fails.push('cmpVer');
     // 로컬 "원격"(file://) — 태그 둘, fetch는 지정 태그를 받고 latestTag는 높은 쪽
-    const g = (c, cwd) => execSync(`git -c user.email=t@t -c user.name=t ${c}`, { cwd, stdio: 'ignore' });
+    const g = (c, cwd) => execSync(`git -c user.email=t@t -c user.name=t ${c}`, { cwd, stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
     const r = join(t, 'remote'); mkdirSync(r); g('init -q -b main', r);
     writeFileSync(join(r, 'f'), 'one'); g('add -A', r); g('commit -q -m 1', r); g('tag v0.9.0', r);
     writeFileSync(join(r, 'f'), 'two'); g('commit -qam 2', r); g('tag v0.10.0', r);

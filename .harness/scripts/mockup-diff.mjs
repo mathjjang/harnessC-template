@@ -21,6 +21,8 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { node as runNode } from './lib/run.mjs';   // 셸 없는 호출(lint ㉔)
 import { RECORD_DIRS, recordDir } from './lib/records.mjs';
 import { findReference, refPath } from './lib/refs.mjs';
 import { fetchSource, readUpstream } from './lib/upstream.mjs';
@@ -119,7 +121,7 @@ export function promote(root, fdrId, srcDir, { by = '(모델 미확인)' } = {})
   if (policyFiles.length) { lines.push('policy:'); for (const f of policyFiles) lines.push(`  ${f}: ${sha(readFileSync(join(dst, f)))}`); }
   writeFileSync(join(dst, 'rev.yaml'), lines.join('\n') + '\n');
   if (!existsSync(join(dst, 'diff-scenarios.json'))) writeFileSync(join(dst, 'diff-scenarios.json'), JSON.stringify([{ _comment: '상태 파일 전수를 적는다(rev.yaml files와 1:1). path는 구현 화면 경로(오리진 제외). 도달 불가는 excluded + 사유. 대조 범위는 selectors(화면이 소유한 영역).' }, ...files.map((f) => ({ state: f, path: '/' }))], null, 2) + '\n');
-  const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) { try { execSync(`"${process.execPath}" "${bi}"`, { cwd: root, stdio: 'ignore' }); } catch { /* */ } }
+  const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) { try { runNode(root, [bi], { quiet: true }); } catch { /* */ } }
   return { id: fdrId, rev, files, path: dst, source: srcRev ? { screen: srcRev.screen, rev: srcRev.rev, confirmed_by: srcRev.confirmed_by } : null };
 }
 
@@ -217,7 +219,7 @@ export function installEngine(dir = TOOLS_DIR) {
   if (!existsSync(join(dir, 'package.json'))) writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'harness-tools', private: true, description: '하네스C 공용 엔진 — 프로젝트가 아니라 PC에 한 번 (mockup-diff.mjs engine --install)' }, null, 2) + '\n');
   execSync('npm install backstopjs', { cwd: dir, stdio: 'inherit' });
   const req = createRequire(join(dir, 'package.json'));
-  execSync(`"${process.execPath}" "${join(dirname(req.resolve('playwright/package.json')), 'cli.js')}" install chromium`, { stdio: 'inherit' });
+  execFileSync(process.execPath, [join(dirname(req.resolve('playwright/package.json')), 'cli.js'), 'install', 'chromium'], { stdio: 'inherit', windowsHide: true });
   return dir;
 }
 export async function run(root, fdrId, { states = [], agent = '(모델 미확인)', backstop } = {}) {
@@ -242,7 +244,7 @@ export async function run(root, fdrId, { states = [], agent = '(모델 미확인
   const report = existsSync(rp) ? JSON.parse(rd(rp)) : { tests: [] };
   const results = record(root, fdrId, { report, built, agent, cfg, fontsDir });
   const bi = join(root, '.harness', 'scripts', 'build-index.mjs');   // 증거가 늘었다 — 생성 인덱스를 다시 만든다(증거 절은 로컬 인덱스 · 추적 생성물은 pre-commit build-index --check가 본다)
-  if (existsSync(bi)) { try { execSync(`"${process.execPath}" "${bi}"`, { cwd: root, stdio: 'ignore' }); } catch { /* 인덱스는 pre-commit이 다시 묻는다 */ } }
+  if (existsSync(bi)) { try { runNode(root, [bi], { quiet: true }); } catch { /* 인덱스는 pre-commit이 다시 묻는다 */ } }
   for (const e of results.scenarios) console.log(`  ${e.status.padEnd(8)} ${e.state}${e.mismatchPct !== undefined ? `  ${Number(e.mismatchPct).toFixed(4)}%` : ''}${e.error ? '  ' + e.error : ''}${e.warning ? '  ⚠ ' + e.warning : ''}`);
   return results;
 }
@@ -279,10 +281,10 @@ export function initMockup(root, mode, { name, from, gh = true, owner } = {}) {
   if (existsSync(dst)) throw new Error(`이미 있다: ${rel}`);
   let created = 'copy';
   if (mode === 'separate' && !from && gh) {
-    try { execSync('gh auth status', { stdio: 'ignore' }); const repo = `${owner || execSync('gh api user -q .login', { encoding: 'utf8' }).trim()}/${name}-mockups`; execSync(`gh repo create ${repo} --template mathjjang/harnessC-mockup-template --private --clone`, { cwd: dirname(dst), stdio: 'inherit' }); created = `gh:${repo}`; } catch { /* gh 없음·실패 → clone 경로 */ }
+    try { execSync('gh auth status', { stdio: 'ignore' }); const repo = `${owner || execSync('gh api user -q .login', { encoding: 'utf8' }).trim()}/${name}-mockups`; execFileSync('gh', ['repo', 'create', repo, '--template', 'mathjjang/harnessC-mockup-template', '--private', '--clone'], { cwd: dirname(dst), stdio: 'inherit', windowsHide: true }); created = `gh:${repo}`; } catch { /* gh 없음·실패 → clone 경로 */ }
   }
   if (!existsSync(dst)) { mkdirSync(dirname(dst), { recursive: true }); const label = fetchTemplate(root, dst, from); if (mode === 'separate') { execSync('git init -q -b main', { cwd: dst }); created = `clone ${label} (원격 없음 — GitHub에 비공개 저장소를 만들어 push)`; } else created = `copy ${label}`; }
-  if (existsSync(join(dst, 'init.mjs'))) execSync(`"${process.execPath}" init.mjs --name "${name}"`, { cwd: dst, stdio: 'ignore' });
+  if (existsSync(join(dst, 'init.mjs'))) runNode(dst, ['init.mjs', '--name', name], { quiet: true });
   if (mode === 'embedded') { for (const d of ['.claude', '.agents', '.gemini', 'CLAUDE.md', 'GEMINI.md', '.gitignore', '.gitattributes']) rmSync(join(dst, d), { recursive: true, force: true }); }
   else execSync('git config core.hooksPath scripts/git-hooks', { cwd: dst, stdio: 'ignore' });
   // separate도 read-write지만 writable: [qa/]뿐 — 개발은 검수 건의 resolution.md만 쓴다(guard-reference). 목업·정책은 그 저장소에서만

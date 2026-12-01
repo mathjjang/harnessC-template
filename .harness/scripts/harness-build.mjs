@@ -94,14 +94,14 @@ if (process.argv.includes('--self-test')) {
     if (build(tmp, { check: true }).changed.length) fails.push('check: 갱신 직후 변경 있음');
     // --list --json 계약(harnessc.runbooks/1): 정확한 키 집합 · 값 · 파일을 쓰지 않음
     { const before = JSON.stringify(readdirSync(join(tmp, '.claude', 'skills')).sort());
-      let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }).trim()); } catch (e) { fails.push('--list --json 실행: ' + e.message.split(/\r?\n/)[0]); }
+      let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }).trim()); } catch (e) { fails.push('--list --json 실행: ' + e.message.split(/\r?\n/)[0]); }   // shell-ok: self-test 임시 저장소 · 고정 값
       const a = j && j.runbooks.find((x) => x.entry === 'do-a'); const shape = j ? checkShape(j, 'harnessc.runbooks/1') : ['없음'];
       if (shape.length || !a || a.id !== 'RB-a' || a.trigger !== 't' || a.path !== '.harness/runbooks/a.md' || a.args !== '<x>' || j.runbooks.length !== 3) fails.push('--list --json 형식: ' + shape.join(' · ') + ' ' + JSON.stringify(a));
       if (JSON.stringify(readdirSync(join(tmp, '.claude', 'skills')).sort()) !== before) fails.push('--list가 입구 파일을 바꿨다');
       // 입구를 낡게 만든 뒤 --list — 파일을 쓰지 않으면 입구는 여전히 낡았다(build를 부르면 최신이 되어 이 단언이 실패 · 리뷰 지적)
       writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: 낡게\nargs: "<x>"\n---\n# A\n');
       const skillBefore = rd(join(tmp, '.claude', 'skills', 'do-a', 'SKILL.md'));
-      try { execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }); } catch { /* 위에서 잡음 */ }
+      try { execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }); } catch { /* 위에서 잡음 */ }   // shell-ok: self-test 임시 저장소 · 고정 값
       if (rd(join(tmp, '.claude', 'skills', 'do-a', 'SKILL.md')) !== skillBefore || !build(tmp, { check: true }).changed.length) fails.push('--list가 입구를 다시 만들었다(파일을 쓰면 안 됨)'); }
     writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: 바뀜\n---\n# A\n'); if (!build(tmp, { check: true }).changed.length) fails.push('check: 변경 미검출');
     build(tmp);
