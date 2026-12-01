@@ -20,7 +20,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execSync } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import { parseReferences, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { hashCore } from './lib/core-files.mjs';
 import { localIndexProblems } from './lib/generated-index.mjs';
@@ -97,15 +97,16 @@ export function recordHead(text) {
 const scopeOf = (head) => { const m = String(head).match(/^scope:\s*\[([^\]]*)\]/m); return m ? m[1].split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean) : []; };
 /** ⑭ O43 — fdr/* 브랜치 쪽 기록의 scope [{ id, scope, from, closed }]. root가 git 최상위가 아니면(하위 폴더 · git 밖) [] */
 export function fdrBranchScopes(root) {
-  const run = (c) => { try { return execSync(`git -c core.quotepath=false ${c}`, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
-  const top = run('rev-parse --show-toplevel'); if (!top || resolve(top.trim()).toLowerCase() !== resolve(root).toLowerCase()) return [];
-  const cur = (run('branch --show-current') || '').trim();
-  const refs = (run('for-each-ref --format=%(refname) refs/heads/fdr/ refs/remotes/origin/fdr/') || '').split('\n').filter(Boolean);
+  // git은 인자 배열로(셸 없음) — 브랜치 이름은 남이 push한 값이다. `fdr/$(…)/fdr/FDR-…` 같은 ref가 셸로 들어가 명령이 되던 길(리뷰 #30 보안 P1)
+  const run = (...args) => { try { return execFileSync('git', ['-c', 'core.quotepath=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); } catch { return null; } };
+  const top = run('rev-parse', '--show-toplevel'); if (!top || resolve(top.trim()).toLowerCase() !== resolve(root).toLowerCase()) return [];
+  const cur = (run('branch', '--show-current') || '').trim();
+  const refs = (run('for-each-ref', '--format=%(refname)', 'refs/heads/fdr/', 'refs/remotes/origin/fdr/') || '').split('\n').filter(Boolean);
   const out = new Map();
   for (const ref of refs) {
-    const id = (ref.match(/\/fdr\/(FDR-\d{6}-[a-z0-9-]+)$/) || [])[1]; if (!id || `fdr/${id}` === cur) continue;
+    const id = (ref.match(/^refs\/(?:heads|remotes\/origin)\/fdr\/(FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*)$/) || [])[1]; if (!id || `fdr/${id}` === cur) continue;   // ref 이름 전체를 엄격히 — 끝만 맞는 이상한 ref는 버린다
     const local = ref.startsWith('refs/heads/'); if (out.has(id) && !local) continue;   // 로컬 브랜치가 원격보다 앞선다
-    const show = (p) => run(`show "${ref}:docs/features/${id}/${p}"`);
+    const show = (p) => run('show', `${ref}:docs/features/${id}/${p}`);
     const head = show('manifest.yaml') ?? (show('fdr.md') || '').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
     if (head == null) continue;
     out.set(id, { id, scope: scopeOf(head), from: `브랜치 ${local ? '' : 'origin/'}fdr/${id}`, closed: /^status:\s*(shipped|closed|abandoned)\s*$/m.test(head) });
@@ -405,11 +406,21 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       const has = (a, b) => ov.some((x) => x.includes(a) && x.includes(b));
       if (has('FDR-000000-main', 'FDR-000000-only') && has('FDR-000000-main', 'FDR-000000-mv(src/x/z/** · 브랜치 fdr/FDR-000000-mv)') && !ov.some((x) => x.includes('FDR-000000-done')) && !ov.some((x) => x.includes('src/q/**'))) p.push('⑭ 브랜치 쪽 scope(O43) 정상');
       else console.error('⑭ O43', ov);
+      // 보안 P1 — 끝만 맞는 이상한 ref(셸 메타 문자)는 버리고 실행되지 않는다(실행되면 표식 폴더 pwn5 — 무해한 mkdir · R21)
+      execFileSync('git', ['update-ref', 'refs/heads/fdr/$(mkdir${IFS}pwn5)/fdr/FDR-000000-main', 'HEAD'], { cwd: t3, stdio: 'ignore' });   // 만들 때도 셸을 거치지 않는다
+      const ovx = lint(t3).filter((x) => x.startsWith('scope 겹침'));
+      if (existsSync(join(t3, 'pwn5')) || existsSync(join(HERE, '..', '..', 'pwn5')) || ovx.some((x) => /FDR-000000-main\([^)]*· 브랜치/.test(x))) console.error('⑭ 보안 이상한 ref', ovx); else p.push('⑭ 이상한 브랜치 이름 무시');
+      // P2 — 로컬 브랜치가 origin보다 앞선다 · origin만 있으면 origin
+      G('switch -q main'); G('switch -q -c fdr/FDR-000000-rem'); fdr('FDR-000000-rem', 'in-progress', 'src/x/r/**'); G('add -A'); G('commit -q -m rem-remote');
+      G('update-ref refs/remotes/origin/fdr/FDR-000000-rem HEAD'); fdr('FDR-000000-rem', 'in-progress', 'src/zz/**'); G('add -A'); G('commit -q -m rem-local'); G('switch -q main');
+      const lo = lint(t3).filter((x) => x.startsWith('scope 겹침'));
+      G('branch -q -D fdr/FDR-000000-rem'); const ro = lint(t3).filter((x) => x.startsWith('scope 겹침'));
+      if (!lo.some((x) => x.includes('FDR-000000-rem')) && ro.some((x) => x.includes('FDR-000000-rem(src/x/r/** · 브랜치 origin/fdr/FDR-000000-rem)'))) p.push('⑭ 로컬 우선 · 원격만이면 원격'); else console.error('⑭ 로컬/원격', lo, ro);
       G('switch -q fdr/FDR-000000-mv'); fdr('FDR-000000-mv', 'in-progress', 'src/w/**');   // 체크아웃한 브랜치는 작업 트리(미커밋)가 앞선다
       if (lint(t3).some((x) => x.startsWith('scope 겹침') && x.includes('src/x/z/**'))) console.error('⑭ O43 체크아웃한 브랜치를 커밋 판으로 읽음'); else p.push('⑭ 체크아웃 브랜치는 작업 트리');
     } catch (e) { console.error('⑭ O43 예외', e.message.split('\n')[0]); }
     rmSync(t3, { recursive: true, force: true }); }
-  want.push('⑭ 브랜치 쪽 scope(O43) 정상', '⑭ 체크아웃 브랜치는 작업 트리');
+  want.push('⑭ 브랜치 쪽 scope(O43) 정상', '⑭ 체크아웃 브랜치는 작업 트리', '⑭ 이상한 브랜치 이름 무시', '⑭ 로컬 우선 · 원격만이면 원격');
   // --json 계약(harnessc.lint/1): 첫 키 schema · ok · violations(글 출력과 같은 문장) · 종료 코드가 글 출력과 같다
   { const r0 = join(HERE, '..', '..'); const v = lint(r0); let j, code = 0;
     try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${r0}" --json`, { encoding: 'utf8' }).trim()); } catch (e) { code = e.status; try { j = JSON.parse(String(e.stdout).trim()); } catch { j = null; } }
