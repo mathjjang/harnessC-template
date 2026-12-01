@@ -167,7 +167,7 @@ tools:
     command: node .harness/scripts/setup.mjs --interactive | --answers <answers.json> [--reconfigure] [--no-actions] [--remote] | --show
     enforcement: generate
     self_test: node .harness/scripts/setup.mjs --self-test
-    rule: runbooks/init.md — 프로젝트 조건(동시 구현자·화면·기간·규모·외부·사인오프·공개)을 물어 티어·병합·게이트를 정하고 harness.yaml 근거 주석·setup 블록·ADR project-setup을 남긴다. 처음은 init.mjs --interactive|--answers
+    rule: runbooks/init.md — 프로젝트 조건(동시 구현자·화면·기간·규모·외부·사인오프·공개)을 물어 티어·병합·게이트를 정하고(Q6 사인오프 → review.high_signoff · gate_mode · human_touchpoints) harness.yaml 근거 주석·setup 블록·ADR project-setup을 남긴다. 처음은 init.mjs --interactive|--answers
   - name: harness-build.mjs
     status: active
     command: node .harness/scripts/harness-build.mjs [--check]
