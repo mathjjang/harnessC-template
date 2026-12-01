@@ -133,8 +133,16 @@ export function judge({ branch, base = 'main', staged, scope = [], finishing = f
 }
 
 /** 스테이징된 경로 — 삭제·이동 전 경로까지(--no-renames: 이동은 삭제+추가). 제품 파일을 지우거나 docs/로 옮기는 것도 제품 변경이다(ci.mjs changedFiles와 같은 기준) */
-export function stagedPaths(cwd) {
-  return execSync('git -c core.quotepath=false diff --cached --name-only --no-renames', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n').filter(Boolean);
+export function stagedPaths(cwd, base = 'main') {
+  const list = (args) => execSync(`git -c core.quotepath=false diff --cached --name-only --no-renames${args}`, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n').filter(Boolean);
+  const all = list('');
+  // 병합 커밋(MERGE_HEAD) 중이고 들어오는 쪽이 기준 브랜치(base · origin/base)면, 그 판과 같은 파일(main에서 그대로 들어온 남의 기록 · 코드)은
+  // 이 브랜치의 변경이 아니다 — 들어오는 판 대비로 달라진 것(이 브랜치 몫 · 충돌 해소 · 들어온 것을 되돌리거나 뺀 것)을 판정한다(실증 O27: 쌓은 브랜치가 main을 merge로 받는 길이 막혔다).
+  // HEAD 대비와 교집합을 내면 「들어온 남의 기록을 되돌림 · 인덱스에서 뺌」이 HEAD와 같아져 빠졌다(리뷰 P2) — 들어온 판 대비 전부를 본다
+  let mh = ''; try { mh = execSync('git rev-parse -q --verify MERGE_HEAD', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return all; }
+  const fromBase = [base, `origin/${base}`].some((b) => { try { execSync(`git merge-base --is-ancestor ${mh} ${b}`, { cwd, stdio: 'ignore' }); return true; } catch { return false; } });
+  if (!fromBase) return all;   // 기준 브랜치가 아닌 것을 병합 — 들어오는 변경 전부가 이 브랜치 몫(지금처럼)
+  return list(` ${mh}`);
 }
 
 /** pre-commit 판정 — 반환 [거부 사유]. root의 harness.yaml(work.base·work.root_files)과 FDR scope를 읽는다 */
@@ -253,13 +261,40 @@ if (process.argv.includes('--self-test')) {
     if (!P('rep/Bad_Slug', ['.harness/HARNESS.md'])) { fail++; console.error('FAIL rep/ 슬러그 형식 밖 미차단'); }
     rmSync(join(t, 'init.mjs')); if (!P('rep/x', ['.harness/HARNESS.md'])) { fail++; console.error('FAIL tiers만 있는 저장소의 rep/ 커밋 미차단'); }
   } catch (e) { fail++; console.error('FAIL 예외', e.message); } finally { rmSync(t, { recursive: true, force: true }); }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (브랜치·경로 ${cases.length}건 · glob · 삭제·이동 스테이징 2 · pre-commit 루트 파일 확장 5(하위 경로 버림 2·CRLF 블록 목록 1) · work 절 해석 23(해석 실패 16) · 블록 스칼라 1 · values·lists 1 · work.base 1 · rep/ 면제 6)`);
+  // 실증 O27 — 쌓은 fdr 브랜치가 main을 merge로 받을 때: main에서 그대로 들어온 남의 파일은 판정하지 않고(통과), 다른 브랜치를 병합하면 지금처럼 그 변경도 판정
+  { const { mkdtempSync, rmSync: rm, writeFileSync: wf, mkdirSync: md } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const t = mkdtempSync(join(tmpdir(), 'cbr-merge-')); const G = (c) => execSync(`git ${c}`, { cwd: t, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const put = (p, b) => { md(dirname(join(t, p)), { recursive: true }); wf(join(t, p), b); };
+    try {
+      G('init -q -b main'); G('config user.email t@t'); G('config user.name t'); G('config core.autocrlf false');
+      put('src/base.ts', 'b'); G('add -A'); G('commit -q -m base');
+      G('switch -q -c fdr/FDR-260101-mine'); put('src/mine/a.ts', 'm'); G('add -A'); G('commit -q -m mine');
+      G('switch -q main'); put('src/other/x.ts', 'o'); put('docs/features/FDR-260101-other/fdr.md', '# o'); G('add -A'); G('commit -q -m other');
+      G('switch -q -c fdr/FDR-260101-side main~1'); put('src/side/s.ts', 's'); G('add -A'); G('commit -q -m side');
+      G('switch -q fdr/FDR-260101-mine'); try { G('merge --no-ff --no-commit main'); } catch { /* 충돌 없음 기대 */ }
+      const J = () => judge({ branch: 'fdr/FDR-260101-mine', base: 'main', staged: stagedPaths(t, 'main'), scope: ['src/mine/**'] });
+      const sm = stagedPaths(t, 'main'); const pm = J();
+      if (sm.some((p) => /other/.test(p)) || pm.length) { fail++; console.error('FAIL O27 main을 merge로 받기 — 들어온 남의 파일이 판정됨', sm, pm); }
+      // 받으며 남의 기록을 고침 · 들어온 남의 변경을 되돌림(HEAD 판) · 들어온 남의 파일을 인덱스에서 뺌 — 셋 다 여전히 거부(리뷰 P2 · P3)
+      put('docs/features/FDR-260101-other/fdr.md', '# 고침'); G('add -A'); if (!J().some((x) => /다른 기록|FDR-260101-other/.test(x))) { fail++; console.error('FAIL O27 받으며 남의 기록 고침이 통과'); }
+      G('rm -q -f docs/features/FDR-260101-other/fdr.md');   // HEAD 판으로 되돌림 = 이 브랜치엔 없던 남의 기록을 뺌
+      if (!J().length) { fail++; console.error('FAIL O27 들어온 남의 기록을 되돌리거나 뺀 병합이 통과'); }
+      G('merge --abort'); try { G('merge --no-ff --no-commit main'); } catch { /* */ }
+      G('rm -q -f src/other/x.ts');
+      if (!J().length) { fail++; console.error('FAIL O27 들어온 남의 코드를 인덱스에서 뺀 병합이 통과'); }
+      G('merge --abort'); try { G('merge --no-ff --no-commit fdr/FDR-260101-side'); } catch { /* */ }
+      const ss = stagedPaths(t, 'main');
+      if (!ss.includes('src/side/s.ts')) { fail++; console.error('FAIL O27 기준 아닌 브랜치 병합은 그 변경도 판정해야', ss); }
+      G('merge --abort');
+    } catch (e) { fail++; console.error('FAIL O27 예외', e.message.split(String.fromCharCode(10))[0]); }
+    rm(t, { recursive: true, force: true }); }
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (브랜치·경로 ${cases.length}건 · glob · 삭제·이동 스테이징 2 · 병합 커밋(main 받기 · 다른 브랜치) 2 · pre-commit 루트 파일 확장 5(하위 경로 버림 2·CRLF 블록 목록 1) · work 절 해석 23(해석 실패 16) · 블록 스칼라 1 · values·lists 1 · work.base 1 · rep/ 면제 6)`);
   process.exit(fail ? 1 : 0);
 }
 
 const g = (c) => execSync(`git ${c}`, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 let branch = ''; try { branch = g('branch --show-current'); } catch { process.exit(0); }
 if (!branch) process.exit(0);   // detached — 병합·리베이스 중간 상태는 판정하지 않는다
-const problems = precommit(ROOT, { branch, staged: stagedPaths(ROOT), finishing: process.env.HARNESS_WORK_FINISH === '1' });
+const problems = precommit(ROOT, { branch, staged: stagedPaths(ROOT, workOf(ROOT).base || 'main'), finishing: process.env.HARNESS_WORK_FINISH === '1' });
 if (problems.length) { console.log('[check-branch-record] ' + problems.join('\n[check-branch-record] ')); process.exit(1); }
 }
