@@ -8,6 +8,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execSync } from 'node:child_process';
 import { findReference, refPath } from './lib/refs.mjs';
 import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner } from './lib/records.mjs';
 import { checkShape } from './lib/json-contract.mjs';
@@ -118,6 +119,8 @@ export function reply(root, hoId, { agent = '(모델 미확인)', result = false
 /** --json 기계 출력(계약 harnessc.new-doc/1 — ADR-261201-script-json). path는 저장소 기준 상대(/ 구분) */
 export function jsonOut(r, root) { return { schema: 'harnessc.new-doc/1', id: r.id, path: relative(root, r.path).split(sep).join('/'), collided: Boolean(r.collided) }; }
 const IS_MAIN = Boolean(process.argv[1]) && /new-doc\.mjs$/.test(process.argv[1]);
+/** Git Bash(MSYS)가 `/`로 시작하는 인자를 설치 경로로 바꾼 흔적 — 「/init 정리」가 「C:/Program Files/Git/init 정리」가 된다(실증 O51). 보이면 그 조각, 없으면 null */
+export function msysMangled(s) { const m = String(s ?? '').match(/[A-Za-z]:[\\/](?:[^"'`\n]*?[\\/])?Git[\\/](?:usr[\\/]|mingw64[\\/]|bin[\\/])?[^\s"'`]*/i); return m ? m[0] : null; }
 if (IS_MAIN && process.argv.includes('--self-test')) {
   const tmp = join(HERE, '..', '.newdoc-selftest');
   rmSync(tmp, { recursive: true, force: true });
@@ -163,6 +166,9 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     const top = readdirSync(join(tmp, 'docs')).filter((d) => !DOCS_DIRS.includes(d));
     if (top.length) fails.push(`docs/ 폴더가 늘었다: ${top.join(',')}`);
   } catch (e) { fails.push('예외: ' + e.message); }
+  // O51 — Git Bash 경로 변환 흔적
+  for (const [s, want] of [['C:/Program Files/Git/init 정리', true], ['D:\\Tools\\Git\\usr\\bin\\x 정리', true], ['C:/Program Files/Git/mingw64/x', true], ['/init 정리', false], ['GitHub 연동 · C:/work 경로', false], ['init-setup', false]]) if (Boolean(msysMangled(s)) !== want) fails.push(`O51 msysMangled 「${s}」 기대 ${want}`);
+  { let code = 0; try { execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" adr x "C:/Program Files/Git/init 정리" --owner t`, { stdio: 'ignore' }); } catch (e) { code = e.status; } if (code !== 2) fails.push('O51 CLI가 바뀐 제목을 거부하지 않음(' + code + ')'); }
   rmSync(tmp, { recursive: true, force: true });
   { const k = kindsJson(); const e = checkShape(k, 'harnessc.new-doc-kinds/1'); const names = k.kinds.map((x) => x.kind);
     if (e.length || !Object.keys(KINDS).every((n) => names.includes(n)) || !names.includes('reply') || !k.kinds.find((x) => x.kind === 'fdr').options.includes('--profile') || !k.kinds.find((x) => x.kind === 'mtg').requiresRef) fails.push('--kinds --json: ' + e.join(' · ')); }
@@ -189,6 +195,8 @@ if (IS_MAIN && !process.argv.includes('--self-test') && process.argv.includes('-
 if (IS_MAIN && !process.argv.includes('--self-test')) {
   const argv = process.argv.slice(2);
   const [kind, slug, title] = argv;
+  // O51 — Git Bash가 바꾼 인자로 기록을 만들지 않는다(제목 · slug · 옵션 값 모두)
+  { const bad = argv.map(msysMangled).find(Boolean); if (bad) { console.error(`인자에 Git Bash가 바꾼 경로가 있다(${bad}) — \`/\`로 시작하는 낱말을 MSYS가 설치 경로로 바꿨다. MSYS_NO_PATHCONV=1 node .harness/scripts/new-doc.mjs … 로 다시 부르거나 제목에서 앞의 /를 빼거나 //로 쓴다 (O51)`); process.exit(2); } }
   const opt = (f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : undefined);
   const bare = opt('--agent') || process.env.HARNESS_AGENT || '(모델 미확인)';
   // 담당 — 개발 저장소 기록 전부. 협업 저장소(다른 조직이 본다)에 만드는 종류는 붙이지 않는다
