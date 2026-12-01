@@ -418,12 +418,13 @@ if (process.argv.includes('--self-test')) {
     // ⑧ 판정 뒤 제품 코드가 바뀌면 판정 무효(ff도 PR과 같은 하한) · 다시 판정하면 통과
     writeFileSync(join(p.path, 'src', 'spike.ts'), 'export const x = 2;\n'); g('add -A', p.path); g('commit -q -m "after verdict"', p.path);
     try { reviewGuard(p.path, p.fdr, "main"); fails.push('ff: 판정 뒤 코드 변경 통과'); } catch (e) { if (!/판정 뒤에 제품 코드/.test(e.message)) fails.push('ff ⑧ 거부 사유: ' + e.message); }
-    writeFileSync(fdrMd, rd(fdrMd).replace('- 판정: 통과\n', '- 판정: 통과 (재판정 2026-01-02 · spike.ts 재확인)\n')); g('add -A', p.path); g('commit -q -m review2', p.path);   // 재판정은 판정 줄 자체를 다시 쓴다 — 메모만 덧붙이면 판정이 바뀐 것이 아니다
+    const rawR = (n, body) => { const ev = join(p.path, FDR_DIR, p.fdr, 'evidence', 'review'); mkdirSync(ev, { recursive: true }); writeFileSync(join(ev, n), body); };   // 재판정 원문(판정 줄 포함 — ci ⑧ #29 P2)
+    writeFileSync(fdrMd, rd(fdrMd).replace('- 판정: 통과\n', '- 판정: 통과 (재판정 2026-01-02 · spike.ts 재확인)\n')); rawR('re-2.md', '# 재리뷰\n- 통과 — spike.ts 재확인\n'); g('add -A', p.path); g('commit -q -m review2', p.path);   // 재판정은 판정 줄 자체를 다시 쓴다 — 메모만 덧붙이면 판정이 바뀐 것이 아니다
     try { reviewGuard(p.path, p.fdr, "main"); } catch (e) { fails.push('ff: 재판정 뒤에도 거부 — ' + e.message); }
     // r3 R3-5 — 브랜치가 스스로 root_files에 등재한 루트 파일도 판정 뒤에 바꾸면 무효(base 쪽 root_files로 판정 — CI와 같다) · 다시 판정하면 통과
     writeFileSync(join(p.path, 'harness.yaml'), rd(join(p.path, 'harness.yaml')).replace('  link: [.env.local]\n', '  link: [.env.local]\n  root_files: [pyproject.toml]\n')); writeFileSync(join(p.path, 'pyproject.toml'), 'x\n'); g('add -A', p.path); g('commit -q -m "self-registered root file"', p.path);
     try { reviewGuard(p.path, p.fdr, "main"); fails.push('ff: 스스로 등재한 루트 파일의 판정 뒤 변경 통과'); } catch (e) { if (!/판정 뒤에 제품 코드/.test(e.message)) fails.push('ff ⑧(스스로 등재) 거부 사유: ' + e.message); }
-    writeFileSync(fdrMd, rd(fdrMd).replace(/- 판정: 통과 \(재판정[^\n]*\n/, '- 판정: 통과 (재판정 2026-01-03 · pyproject.toml 재확인)\n')); g('add -A', p.path); g('commit -q -m review3', p.path);
+    writeFileSync(fdrMd, rd(fdrMd).replace(/- 판정: 통과 \(재판정[^\n]*\n/, '- 판정: 통과 (재판정 2026-01-03 · pyproject.toml 재확인)\n')); rawR('re-3.md', '# 재리뷰\n- 통과 — pyproject.toml 재확인\n'); g('add -A', p.path); g('commit -q -m review3', p.path);
     try { reviewGuard(p.path, p.fdr, "main"); } catch (e) { fails.push('ff: 세 번째 판정 뒤에도 거부 — ' + e.message); }
     // r4 R4-2 — base에서 harness.yaml을 못 읽으면 코어 기본만(작업 트리가 등재한 pyproject.toml도 제품) · 읽으면 base 것
     if (baseNp(p.path, 'no-such-ref').test('pyproject.toml') || !baseNp(p.path, 'no-such-ref').test('README.md')) fails.push('baseNp: base를 못 읽을 때 작업 트리 root_files를 씀');
