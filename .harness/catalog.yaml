@@ -130,7 +130,7 @@ tools:
     command: (라이브러리) .harness/scripts/lib/dates.mjs
     enforcement: none
     self_test: node .harness/scripts/lib/dates.mjs --self-test
-    rule: 하네스가 쓰는 날짜(기록 ID YYMMDD · updated · 작성 줄 · 세션 로그 판정)는 로컬 날짜 한 곳에서 — UTC(toISOString)와 섞이면 아침 9시 전 같은 날 작업이 어제가 되어 「세션 로그 미기록」이 거짓으로 남는다(실증 O53 · 사유 — 판정은 호출자가 한다)
+    rule: 하네스가 쓰는 날짜(기록 ID YYMMDD · updated · 작성 줄 · 세션 로그 판정)는 로컬 날짜 한 곳에서 — UTC(toISOString)와 섞이면 아침 9시 전 같은 날 작업이 어제가 되어 「세션 로그 미기록」이 거짓으로 남는다(실증 O53 · 사유 — 판정은 호출자가 한다). 집행 lint ㉕ — toISOString() 바로 뒤 자르기(slice · substring · substr · split · match · replace …)만 본다. 한계: 변수에 담은 뒤 자르는 꼴 · getUTC* 조립은 못 잡는다 — 리뷰가 하한
   - name: run.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/run.mjs
