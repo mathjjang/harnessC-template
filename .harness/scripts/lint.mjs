@@ -62,6 +62,7 @@ export function templateRecordProblems(root) {
   return out;
 }
 const RULE_FILES = ['.harness/HARNESS.md', 'rules/product.md', 'AGENTS.md', 'CLAUDE.md'];
+const TEMPLATE_HEADROOM_KB = 2.5;   // 템플릿 상시 규칙이 S 예산 아래 남길 프로젝트 몫(O54 — 실제 프로젝트가 템플릿보다 ~2KB 더 씀)
 const DOCS_ALLOW = [...DOCS_DIRS];
 const RULES_ALLOW = ['product.md', 'human-only.yaml', 'runbooks', 'domain', 'README.md'];
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
@@ -161,11 +162,15 @@ export function lint(root) {
   // ③ 예산
   const budget = Number(yamlScalar(rd(join(root, 'harness.yaml')), 'always_on_kb') || 25);
   const kb = RULE_FILES.reduce((s, f) => s + (existsSync(join(root, f)) ? statSync(join(root, f)).size : 0), 0) / 1024;
-  if (kb > budget) problems.push(`상시 규칙 ${kb.toFixed(1)}KB > 예산 ${budget}KB`);
+  // 파일별로 — 코어(HARNESS.md · sync-core가 덮음)와 프로젝트 쪽(AGENTS · product · CLAUDE)을 나눠 보여야 어디를 줄일지 안다(실증 O54)
+  const parts = RULE_FILES.filter((f) => existsSync(join(root, f))).map((f) => `${f} ${(statSync(join(root, f)).size / 1024).toFixed(1)}`).join(' · ');
+  if (kb > budget) problems.push(`상시 규칙 ${kb.toFixed(1)}KB > 예산 ${budget}KB (${parts}) — 프로젝트 쪽(AGENTS.md · rules/product.md)을 줄이거나 런북 · 경로 범위 규칙(.claude/rules paths)으로 옮긴다. 코어가 커져서 넘었으면 템플릿 REP로`);
   // ③-템플릿: 템플릿 저장소(init.mjs + .harness/tiers)는 가장 작은 티어(S) 예산으로도 잰다 — 템플릿 자신은 M이라 코어가 S 예산을 넘어도 몰랐다(v0.4.16에서 코어 19.2KB > S 18KB)
   if (existsSync(join(root, 'init.mjs')) && existsSync(join(root, '.harness', 'tiers', 'S', 'harness.yaml'))) {
     const sBudget = Number(yamlScalar(rd(join(root, '.harness', 'tiers', 'S', 'harness.yaml')), 'always_on_kb') || 0);
     if (sBudget && kb > sBudget) problems.push(`상시 규칙 ${kb.toFixed(1)}KB > S 티어 예산 ${sBudget}KB — 새 S 프로젝트가 첫 커밋부터 막힌다. 코어 문장을 줄이거나 S 예산을 REP로 올린다`);
+    // 여유: 프로젝트는 AGENTS.md · product.md에 자기 규칙을 더한다 — 템플릿이 S 예산에 딱 맞으면 sync-core만으로 기존 프로젝트가 막힌다(실증 O54: 코어 0.2KB 증가로 22.1KB > 22KB)
+    else if (sBudget && kb > sBudget - TEMPLATE_HEADROOM_KB) problems.push(`상시 규칙 ${kb.toFixed(1)}KB — S 티어 예산 ${sBudget}KB에서 프로젝트 몫 여유 ${TEMPLATE_HEADROOM_KB}KB를 남기지 않는다(${parts}). 코어 문장을 런북으로 옮긴다`);
   }
   // ④ 중복 문장
   const seen = new Map();
