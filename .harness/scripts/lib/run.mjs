@@ -15,7 +15,21 @@ function guard(file, args, opts) {
   if (opts && Object.prototype.hasOwnProperty.call(opts, 'shell') && opts.shell) throw new Error(`run: shell 옵션은 받지 않는다(${file})`);
   if (SHELLS.test(basename(file))) throw new Error(`run: 셸 · 명령 대행 실행 파일은 부르지 않는다(${basename(file)}) — 그 명령의 실행 파일을 인자 배열로`);
   if (/\.(bat|cmd)$/i.test(file)) throw new Error(`run: .bat · .cmd는 cmd.exe가 해석한다 — 부르지 않는다(${file})`);
+  // git의 일회 설정(-c 키=값 · --config-env)은 명령을 실행하는 키가 많다(alias.* · core.sshCommand · core.fsmonitor · *.textconv · *.driver …) — 허용 키만(#32 리뷰 P2)
+  if (/^git(\.exe)?$/i.test(basename(file))) {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]; if (!a.startsWith('-')) break;   // 하위 명령 앞의 전역 옵션만 본다
+      if (a === '--config-env' || a.startsWith('--config-env=') || a === '--exec-path' || a.startsWith('--exec-path=')) throw new Error(`run: git ${a.split('=')[0]}는 받지 않는다`);
+      if (a === '-c') { const kv = String(args[++i] ?? ''); const key = kv.split('=')[0].toLowerCase(); if (!GIT_C_ALLOW.has(key)) throw new Error(`run: git -c ${key}는 허용 목록 밖이다(${[...GIT_C_ALLOW].join(' · ')})`); }
+      else if (a === '-C' || a === '--git-dir' || a === '--work-tree' || a === '--namespace') i++;
+    }
+  }
+  // 환경 변수로 들이는 git 설정 · 명령(값이 비면 끄는 뜻이라 허용)
+  // 부모 환경에서 그대로 물려받은 값은 보지 않는다(호출자가 더하거나 바꾼 것만) · 편집기는 무동작 값(true · :)만 허용
+  for (const [k, v] of Object.entries(opts.env || {})) if (v && v !== process.env[k] && GIT_ENV_DENY.test(k) && !(/^GIT_(SEQUENCE_)?EDITOR$/.test(k) && /^(true|:)$/.test(v))) throw new Error(`run: 환경 변수 ${k}는 받지 않는다(설정 · 명령 주입)`);
 }
+const GIT_C_ALLOW = new Set(['user.name', 'user.email', 'core.quotepath', 'init.defaultbranch', 'core.autocrlf', 'core.safecrlf', 'color.ui', 'advice.detachedhead', 'commit.gpgsign', 'tag.gpgsign', 'gc.auto', 'protocol.file.allow']);
+const GIT_ENV_DENY = /^(GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_SSH|GIT_SSH_COMMAND|GIT_EXTERNAL_DIFF|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PROXY_COMMAND|GIT_EXEC_PATH|GIT_ALTERNATE_OBJECT_DIRECTORIES)$/;
 const base = (cwd, opts) => ({ cwd, encoding: opts.encoding === null ? undefined : 'utf8', stdio: opts.stdio ?? [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', opts.quiet ? 'ignore' : 'pipe'], input: opts.input, env: opts.env ? { ...process.env, ...opts.env } : process.env, timeout: opts.timeout, maxBuffer: 256 * 1024 * 1024, windowsHide: true });
 /** <file> <args…> — 표준 출력. 실패하면 던진다(e.status · e.stdout · e.stderr) */
 export function run(file, args, opts = {}) { guard(file, args, opts); return execFileSync(file, args, base(opts.cwd, opts)); }
@@ -66,10 +80,31 @@ if (process.argv[1] && /(^|[\\/])run\.mjs$/i.test(process.argv[1]) && process.ar
   const sv = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'; if (!throws(() => run('git', ['status'], { shell: sv }))) fails.push('shell 변수를 받음');
   for (const f of ['sh', '/bin/bash', 'bash.exe', 'cmd', 'C:\\Windows\\System32\\cmd.exe', 'powershell', 'pwsh.exe', 'env', 'xargs', 'x.bat', 'y.CMD']) if (!throws(() => run(f, ['-c', 'echo x']))) fails.push(`셸 실행 파일을 받음: ${f}`);
   if (!throws(() => runResult('sh', ['-c', 'mkdir pwn9']))) fails.push('runResult가 sh -c를 받음');
+  for (const k of ['alias.st=!sh x', 'core.sshCommand=x', 'core.fsmonitor=x', 'diff.d.textconv=x', 'merge.m.driver=x', 'core.pager=x', 'credential.helper=x', 'core.hooksPath=x', 'include.path=x']) { let m = ''; try { git('.', ['-c', k, 'status'], { quiet: true }); } catch (e) { m = String(e.message); } if (!/허용 목록 밖/.test(m)) fails.push(`git -c ${k}를 받음`); }
+  // git 자체도 실패할 수 있으니 거부 문구로 본다(던짐만으로는 git이 돌았는지 모른다)
+  for (const a of [['--config-env=core.pager=X', 'status'], ['--config-env', 'core.pager=X', 'status'], ['--exec-path=/tmp', '--version']]) { let m = ''; try { git('.', a, { quiet: true }); } catch (e) { m = String(e.message); } if (!/받지 않는다/.test(m)) fails.push(`git ${a[0]}를 받음`); }
+  if (throws(() => git('.', ['-c', 'core.quotepath=false', 'rev-parse', '--git-dir'], { quiet: true }))) { /* git 밖이면 실패는 정상 — 거부(던짐)는 TypeError/Error 문구로 본다 */ }
+  try { git('.', ['-c', 'user.name=t', '-c', 'core.quotepath=false', '--version']); } catch (e) { if (/허용 목록 밖|받지 않는다/.test(e.message)) fails.push('허용 키 -c를 거부함'); }
+  // 시험 도우미 문지기(#32 리뷰 P1) — 직접 --self-test로 실행한 진입점만 쓴다
+  { const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path'); const { pathToFileURL, fileURLToPath } = await import('node:url');
+    const d = mkdtempSync(join(tmpdir(), 'stshell-')); const u = JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'selftest-' + 'shell.mjs')).href);
+    const probe = "try { m.execFileSync(process.execPath, ['-e', '1']); console.log('RAN'); } catch { console.log('BLOCKED'); }";
+    writeFileSync(join(d, 'a.mjs'), 'const m = await import(' + u + ');\n' + probe + '\n');
+    writeFileSync(join(d, 'b.mjs'), 'export async function go() { const m = await import(' + u + ');\n' + probe + '\n}\n'); writeFileSync(join(d, 'c.mjs'), "const { go } = await import('./b.mjs'); await go();\n");
+    const out = (args) => String(run(process.execPath, args, { cwd: d })).trim();
+    try {
+      if (out([join(d, 'a.mjs'), '--self-test']) !== 'RAN') fails.push('시험 도우미: 진입점 self-test에서 안 돎');
+      if (out([join(d, 'a.mjs')]) !== 'BLOCKED') fails.push('시험 도우미: --self-test 없이 돎');
+      if (out([join(d, 'c.mjs'), '--self-test']) !== 'BLOCKED') fails.push('시험 도우미: 진입점이 아닌 모듈이 부르는데 돎');
+      if (out(['--input-type=module', '-e', 'const m = await import(' + u + ');\n' + probe, '--', '--self-test']) !== 'BLOCKED') fails.push('시험 도우미: -e에서 돎');
+    } catch (e) { fails.push('시험 도우미 시험 예외 ' + String(e.message).split('\n')[0]); }
+    rmSync(d, { recursive: true, force: true }); }
+  for (const k of ['GIT_CONFIG_PARAMETERS', 'GIT_SSH_COMMAND', 'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'GIT_EDITOR']) if (!throws(() => git('.', ['--version'], { env: { [k]: 'x-' + Date.now() } }))) fails.push(`환경 변수 ${k}를 받음`);
+  try { git('.', ['--version'], { env: { ...process.env, GIT_ASKPASS: '', GIT_CONFIG_GLOBAL: 'x', GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' } }); } catch (e) { if (/받지 않는다/.test(e.message)) fails.push('허용 환경 변수를 거부함'); }
   if (existsSync(join(process.cwd(), 'pwn9'))) fails.push('sh -c가 실행됨');
   // 설정 값 거르기 — 인자 주입(-로 시작) · 셸 메타 문자 · 상위 폴더
   for (const [v, ok] of [['main', true], ['release/1.2', true], ['origin/main', true], ['--upload-pack=x', false], ['-x', false], ['a b', false], ['m$(x)', false], ['a;b', false], ['a..b', false], ['a/', false], ['x.lock', false], ['"main"', false], ['', false]]) if (SAFE_REF.test(v) !== ok) fails.push(`SAFE_REF ${JSON.stringify(v)} 기대 ${ok}`);
   for (const [v, ok] of [['.worktrees', true], ['work/trees', true], ['..', false], ['../x', false], ['a/../b', false], ['-x', false], ['a/-b', false], ['a b', false], ['/abs', false], ['a\\b', false], ['$(x)', false]]) if (SAFE_DIR.test(v) !== ok) fails.push(`SAFE_DIR ${JSON.stringify(v)} 기대 ${ok}`);
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (메타 문자 이름 · 커밋 메시지 그대로 · 셸 해석 없음 · 셸 거부(문자열 명령 · shell 값/변수 · 셸 실행 파일 11 · sh -c) · 설정 값 거르기 ref 13 · dir 11)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (메타 문자 이름 · 커밋 메시지 그대로 · 셸 해석 없음 · 셸 거부(문자열 명령 · shell 값/변수 · 셸 실행 파일 11 · sh -c) · git -c 거부 9 · --config-env/--exec-path · 환경 변수 거부 5(편집기는 true만) · 시험 도우미 문지기 4 · 설정 값 거르기 ref 13 · dir 11)');
   process.exit(fails.length ? 1 : 0);
 }

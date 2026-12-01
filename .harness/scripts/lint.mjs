@@ -41,6 +41,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
  *  주 판정: 예외 파일(카탈로그 run.mjs child_process_allow — 프로젝트 명령 · self-test 도우미) 밖에서 child_process 모듈 이름(따옴표 안)이 나오면 위반(import · require · 동적 import ·
  *  이름을 문자열로 넘기는 꼴 모두) · selftest-shell을 정적으로 들이면 위반(self-test 블록 안 await import만) · process.binding.
  *  보조: 줄 단위 — 셸 문자열(execSync · sh 템플릿의 ${…} · 잇기) · shell 옵션(false 말고 어떤 값이든) · run 계열에 셸 실행 파일 · 문자열 명령. 줄 끝 // shell-ok: <이유>는 보조만 면제한다 */
+const ST_RE = new RegExp('selftest' + '-shell'); const PC_RE = new RegExp('project' + '-command');   // 이 파일 자신이 ㉔에 걸리지 않게 이름을 나눠 쓴다
 const CP_RE = new RegExp('[\'"`](node:)?child' + '_process[\'"`]');
 export function shellStringProblems(text, file) {   // 보조 — 줄 단위
   const out = []; const lines = String(text).split(/\r?\n/);
@@ -56,12 +57,21 @@ export function shellStringProblems(text, file) {   // 보조 — 줄 단위
   });
   return out;
 }
+/** self-test 블록(0열 `if (…--self-test…) {` · `async function selfTest` ~ 0열 `}`)의 줄 범위 — 시험이 아닐 때 도는 CLI(`!…--self-test`)는 빼고 */
+export function selfTestRanges(lines) {
+  // 들여쓰기 그대로: 같은 들여쓰기의 닫는 } 까지 (안쪽 \`if (process.argv.includes('--self-test')) {\` 블록도)
+  const start = (l) => { const m = l.match(/^(\s*)(?:(?:async )?function selfTest|if \(.*(?:--self-test|selfTest).*\{\s*$)/); if (!m) return null; if (/!\s*process\.argv\.includes\(['"]--self-test/.test(l) || /!\s*(a|opts)\.selfTest/.test(l)) return null; return m[1]; };
+  const out = []; for (let i = 0; i < lines.length; i++) { const ind = start(lines[i]); if (ind == null) continue; let j = i + 1; while (j < lines.length && !new RegExp('^' + ind + '\}').test(lines[j])) j++; out.push([i, j]); i = j; } return out;
+}
 export function childProcessProblems(text, file, allow = []) {
   if (allow.includes(file)) return [];
-  const out = []; const lines = String(text).split(/\r?\n/);
+  const out = []; const lines = String(text).split(/\r?\n/); const R = selfTestRanges(lines); const inTest = (i) => R.some(([a, b]) => i > a && i < b);
   lines.forEach((l, i) => {
-    if (CP_RE.test(l)) out.push(`외부 명령 모듈 직접 사용(child_process): ${file}:${i + 1} — 외부 명령은 lib/run.mjs로(셸 없이 인자 배열). self-test는 블록 안에서 await import('…/lib/selftest-shell.mjs') (㉔)`);
-    if (/^\s*import\s[^;]*selftest-shell\.mjs/.test(l) || /require\([^)]*selftest-shell/.test(l)) out.push(`시험 도우미를 정적으로 들임: ${file}:${i + 1} — self-test 블록 안에서 await import로만(본체로 새지 않게) (㉔)`);
+    // 예외 파일이 우회 통로가 되지 않게(#32 리뷰 P1): 시험 도우미는 self-test 블록 안에서만 · 프로젝트 명령은 work.mjs만
+    if (ST_RE.test(l) && !/^\s*(\/\/|\*)/.test(l) && !inTest(i)) out.push(`시험 도우미를 self-test 블록 밖에서 언급: ${file}:${i + 1} — self-test 블록 안 await import로만 (㉔)`);
+    if (PC_RE.test(l) && !/^\s*(\/\/|\*)/.test(l) && file !== '.harness/scripts/work.mjs') out.push(`프로젝트 명령 모듈을 work.mjs 밖에서 언급: ${file}:${i + 1} — harness.yaml work.setup은 work.mjs만 돌린다 (㉔)`);
+    if (CP_RE.test(l)) out.push(`외부 명령 모듈 직접 사용(child_process): ${file}:${i + 1} — 외부 명령은 lib/run.mjs로(셸 없이 인자 배열). self-test는 블록 안에서 시험 도우미 모듈을 await import로 (㉔)`);
+    if ((/^\s*import\s/.test(l) || /require\(/.test(l)) && ST_RE.test(l)) out.push(`시험 도우미를 정적으로 들임: ${file}:${i + 1} — self-test 블록 안에서 await import로만(본체로 새지 않게) (㉔)`);
     if (/\bprocess\.(binding|_linkedBinding)\(/.test(l)) out.push(`내부 바인딩 사용: ${file}:${i + 1} (㉔)`);
   });
   return [...out, ...shellStringProblems(text, file)];
@@ -448,8 +458,10 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       ['git() 문자열 쪼갬', 'runGit(root, \`show \${x}\`)'],
       ['이름을 문자열로', "const m = 'node:child' + '_process'; const cp = await import(m);"],
       ['시험 도우미 정적 import', "import { execSync } from './lib/selftest-shell.mjs';"],
+      ['시험 도우미를 블록 밖 동적 import', "export async function f() { const { execSync } = await import('./lib/selftest-shell.mjs'); }"],
+      ['프로젝트 명령을 work.mjs 밖에서', "const { runProjectSetup } = await import('./lib/project-" + "command.mjs');"],
     ];
-    const good = [["runGit(root, ['show', x])", T], ["runNode(root, [f, '--json'])", T], ['const m = /x/.exec(s)', T], ["const { execSync } = await import('./lib/selftest-shell.mjs');", T], [`import { execFileSync } from ${CP};`, '.harness/scripts/lib/run.mjs'], ["spawnSync('git', ['a'], { shell: false })", T]];
+    const good = [["runGit(root, ['show', x])", T], ["runNode(root, [f, '--json'])", T], ['const m = /x/.exec(s)', T], ["if (process.argv.includes('--self-test')) {\n  const { execSync } = await import('./lib/selftest-shell.mjs');\n}", T], ["import { runProjectSetup } from './lib/project-" + "command.mjs';", '.harness/scripts/work.mjs'], [`import { execFileSync } from ${CP};`, '.harness/scripts/lib/run.mjs'], ["spawnSync('git', ['a'], { shell: false })", T]];
     const allow = ['.harness/scripts/lib/run.mjs'];
     // 「이름을 문자열로」는 따옴표 안 모듈 이름이 없어 주 판정을 비켜 간다 — 동적 import의 인자가 변수면 보조가 아니라 런타임(run.mjs 밖에 child_process 함수가 없음)이 하한. 여기서는 그 꼴을 알려진 한계로 둔다
     const missB = bad.filter(([n, t]) => n !== '이름을 문자열로' && !childProcessProblems(t, T, allow).length).map(([n]) => n);
