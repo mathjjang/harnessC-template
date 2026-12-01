@@ -154,6 +154,7 @@ if (process.argv.includes('--self-test')) {
     [{ branch: 'main', staged: ['src/a.ts'] }, 1],
     [{ branch: 'main', staged: ['.agents/skills/x/SKILL.md', '.gemini/commands/x.toml', '.claude/skills/x/SKILL.md', '.github/hooks/harness.json'] }, 0],
     [{ branch: 'main', staged: ['.harnessc/agents/developer.md'] }, 0],   // 익스텐션 장치 폴더 — 에이전트 정의(git 공유)는 제품 경로가 아니다
+    [{ branch: 'main', staged: ['.harnessc2/x'] }, 1], [{ branch: 'main', staged: ['.harnessd/x'] }, 1], [{ branch: 'main', staged: ['.harnessc'] }, 1],   // 이웃 이름 · 폴더 아닌 같은 이름은 제품 경로(리뷰 지적)
     [{ branch: 'main', staged: ['mockups/screens/ds/list/01-default.html', 'mockups/screens/ds/list/rev.yaml'] }, 0],
     [{ branch: 'main', staged: ['src/a.ts'], finishing: true }, 0],
     [{ branch: 'fdr/FDR-260101-x', staged: ['src/customs/api.ts', 'docs/features/FDR-260101-x/fdr.md'], scope: ['src/customs/**'] }, 0],

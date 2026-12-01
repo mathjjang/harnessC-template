@@ -74,7 +74,7 @@ if (process.argv.includes('--self-test')) {
   const cases = [
     ['mockup-template/qa/QA-1/.tmp-probe.log', null], ['mockup-template/docs/newdir/x.md', null],   // 중첩 저장소 안은 그 저장소 규칙
     ['src/a.ts', null], ['.tmp-probe.mjs', 'deny'], ['.harness/scripts/probe-x.mjs', 'deny'], ['.scratch/probe-x.mjs', null], ['docs/features/FDR-1/evidence/run.log', null], ['docs/prompts/x.md', 'deny'], ['docs/decisions/ADR-1.md', null], ['docs/research/RFC-1/rfc.md', null], ['docs/handoffs/HO-1/request.md', null], ['docs/records/INC-1.md', null], ['docs/README.md', null], ['rules/packs/x.md', 'deny'], ['rules/domain/x.md', null],
-    ['newfile.txt', 'deny'], ['.harnessc/agents/dev.md', null], ['.harnessc', null], ['Makefile', null], ['README.md', null], ['/tmp/sp/x.log', null], ['../outside/x.log', null], ['app/build.log', 'deny'], ['docs/x/_assets/a.log', null],
+    ['newfile.txt', 'deny'], ['.harnessc/agents/dev.md', null], ['.harnessc', null], ['.harnessc2', 'deny'], ['.harnessd', 'deny'], ['Makefile', null], ['README.md', null], ['/tmp/sp/x.log', null], ['../outside/x.log', null], ['app/build.log', 'deny'], ['docs/x/_assets/a.log', null],
   ];
   let fail = 0;
   for (const [p, want] of cases) { const got = judge(p, ctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL ${p}: want ${want} got ${got}`); } }
