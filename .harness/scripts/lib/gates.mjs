@@ -21,7 +21,7 @@ export function hooksPathNote(root) {
  * 원리상 못 본다. 세션 카드 · pre-commit이 매번 **결과**를 보고 경고한다(막지 않음 — 의도한 저장소별 설정일 수 있다).
  * 위험: user.name · user.email의 **유효값**(include · includeIf · config.worktree 포함 — 다음 커밋 작성자가 실제로 될 값)이 전역과 다름 ·
  *   저장소 쪽(local · worktree · 그 안에서 include한 파일)의 명령 실행 키 — core.fsmonitor · core.pager/editor/sshCommand/askPass/gitProxy ·
- *   alias.* · filter.*.clean/smudge/process · credential.helper · diff.external · gpg.program · sequence.editor · include.path · includeIf.*
+ *   alias.* · filter.*.clean/smudge/process · credential.helper · diff.external · diff.*.textconv · merge.*.driver · gpg.program · sequence.editor · include.path · includeIf.*
  * (core.hooksPath가 게이트 자리가 아닌 것은 hooksPathNote(G0)가 이미 알린다.) 반환: 경고 줄 배열 · git 밖이면 []
  * 범위 밖: 전역 user.name 자체를 바꾼 경우 — 기대 작성자 이름을 저장소에 적어 두지 않는다(사람 PC 설정 · 개인 정보 — ADR-261201-dogfood-gate-fixes 결정 6 한계)
  */
@@ -38,7 +38,7 @@ export function gitConfigRisks(root, env = process.env) {
     if (eff && eff !== g) { const from = (run(`config --includes --show-origin --show-scope --get ${k}`) || '').trim().split(/\s+/).slice(0, 2).join(' ');
       out.push(`⚠ 이 저장소의 유효 ${k}(${eff})가 전역(${g || '없음'})과 다르다(${from}) — 다음 커밋 작성자 · 새 기록 담당이 이 값이 된다. 의도가 아니면 사람이 그 자리에서 지운다 (O45)`); }
   }
-  const CMD = /^(core\.(fsmonitor|pager|editor|sshcommand|askpass|gitproxy)|alias\..+|filter\..+\.(clean|smudge|process)|credential\.(.+\.)?helper|diff\.(.+\.)?external|gpg\.(.+\.)?program|sequence\.editor|include\.path|includeif\..+\.path)$/;
+  const CMD = /^(core\.(fsmonitor|pager|editor|sshcommand|askpass|gitproxy)|alias\..+|filter\..+\.(clean|smudge|process)|credential\.(.+\.)?helper|diff\.(.+\.)?external|diff\..+\.textconv|merge\..+\.driver|gpg\.(.+\.)?program|sequence\.editor|include\.path|includeif\..+\.path)$/;
   const risky = repo.filter(({ key, value }) => CMD.test(key) && !(key === 'core.fsmonitor' && /^(false|0|no|off)$/i.test(value)));
   if (risky.length) out.push(`⚠ 이 저장소 git 설정에 명령을 실행하거나 다른 파일을 끌어오는 키: ${risky.map(({ scope, key, value }) => `${key}=${value.length > 40 ? value.slice(0, 40) + '…' : value}${scope === 'worktree' ? '(worktree)' : ''}`).join(' · ')} — 세션이 심었는지 사람이 확인(git config --list --show-origin --show-scope) (O45)`);
   return out;
@@ -70,7 +70,7 @@ if (process.argv[1] && /gates\.mjs$/.test(process.argv[1])) {
       if (gitConfigRisks(t, env).length) fails.push('되돌린 뒤에도 경고: ' + gitConfigRisks(t, env).join(' | '));
       git('config --local core.fsmonitor false'); if (gitConfigRisks(t, env).length) fails.push('fsmonitor=false인데 경고');
       const keys = [['core.fsmonitor', 'x'], ['alias.st', '!sh x'], ['filter.f.clean', 'x'], ['core.sshCommand', 'x'], ['core.pager', 'x'], ['core.editor', 'x'],
-        ['credential.helper', 'x'], ['core.askPass', 'x'], ['diff.external', 'x'], ['gpg.program', 'x'], ['sequence.editor', 'x'], ['core.gitProxy', 'x']];
+        ['diff.d.textconv', 'x'], ['merge.m.driver', 'x'], ['credential.helper', 'x'], ['core.askPass', 'x'], ['diff.external', 'x'], ['gpg.program', 'x'], ['sequence.editor', 'x'], ['core.gitProxy', 'x']];
       for (const [k, v] of keys) { git(`config --local ${k} "${v}"`); if (!gitConfigRisks(t, env).some((l) => l.includes(k.toLowerCase()))) fails.push(`${k} 못 봄`); git(`config --local --unset ${k}`); }
       writeFileSync(inc, '[alias]\n\tst = !sh x\n'); git(`config --local include.path "${inc}"`);
       if (!gitConfigRisks(t, env).some((l) => /alias\.st/.test(l) && /include\.path/.test(l))) fails.push('include한 파일의 명령 키 못 봄');
@@ -87,7 +87,7 @@ if (process.argv[1] && /gates\.mjs$/.test(process.argv[1])) {
       if (!/^node "\$ROOT\/\.harness\/scripts\/lib\/gates\.mjs" --git-config/m.test(existsSync(pc) ? readFileSync(pc, 'utf8') : '')) fails.push('pre-commit이 gates.mjs --git-config를 부르지 않음');
     } catch (e) { fails.push('예외 ' + String(e.message).split('\n')[0]); }
     rmSync(t, { recursive: true, force: true });
-    console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (G1 git 설정 위험 — 유효 이름 · 메일(로컬 · include · includeIf · worktree) · 명령 키 12 · include · worktree 안 명령 키 · 전역 제외 · git 밖 · CLI · pre-commit 연결)');
+    console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (G1 git 설정 위험 — 유효 이름 · 메일(로컬 · include · includeIf · worktree) · 명령 키 14 · include · worktree 안 명령 키 · 전역 제외 · git 밖 · CLI · pre-commit 연결)');
     process.exit(fails.length ? 1 : 0);
   }
 }
