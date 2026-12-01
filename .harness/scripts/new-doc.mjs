@@ -6,10 +6,11 @@
 //       node .harness/scripts/new-doc.mjs reply <HO-ID> --agent "<에이전트(모델)>" [--result]   핸드오프 응답(NN-<에이전트>.md) · 결과(result.md)
 // 폴더는 늘지 않는다 — 자리는 lib/records.mjs가 정한다. --self-test: 임시 루트에서 전 종류 생성 후 ID·치환·충돌(-2)·거부 확인.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findReference, refPath } from './lib/refs.mjs';
 import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner } from './lib/records.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
@@ -114,6 +115,8 @@ export function reply(root, hoId, { agent = '(모델 미확인)', result = false
 }
 
 // 라이브러리로 import될 때(work.mjs promote 등)는 CLI·self-test를 돌리지 않는다
+/** --json 기계 출력(계약 harnessc.new-doc/1 — ADR-261201-script-json). path는 저장소 기준 상대(/ 구분) */
+export function jsonOut(r, root) { return { schema: 'harnessc.new-doc/1', id: r.id, path: relative(root, r.path).split(sep).join('/'), collided: Boolean(r.collided) }; }
 const IS_MAIN = Boolean(process.argv[1]) && /new-doc\.mjs$/.test(process.argv[1]);
 if (IS_MAIN && process.argv.includes('--self-test')) {
   const tmp = join(HERE, '..', '.newdoc-selftest');
@@ -156,11 +159,12 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (!existsSync(reply(tmp, h.id, { agent: 'x', result: true }).path)) fails.push('result 미생성');
     try { reply(tmp, h.id, { result: true }); fails.push('result 중복 생성 통과'); } catch { /* 기대 */ }
     try { reply(tmp, 'HO-000000-none', {}); fails.push('없는 HO 통과'); } catch { /* 기대 */ }
+    { const j = jsonOut(h, tmp); if (checkShape(j, 'harnessc.new-doc/1').length || j.id !== h.id || j.path !== `docs/handoffs/${h.id}` || j.collided !== false) fails.push('--json 형식: ' + JSON.stringify(j)); }
     const top = readdirSync(join(tmp, 'docs')).filter((d) => !DOCS_DIRS.includes(d));
     if (top.length) fails.push(`docs/ 폴더가 늘었다: ${top.join(',')}`);
   } catch (e) { fails.push('예외: ' + e.message); }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : `self-test OK (${Object.keys(KINDS).length}종 생성·자리·치환·충돌·거부·핸드오프 응답·docs 폴더 불변)`);
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : `self-test OK (${Object.keys(KINDS).length}종 생성·자리·치환·충돌·거부·핸드오프 응답·docs 폴더 불변·--json 계약 harnessc.new-doc/1)`);
   process.exit(fails.length ? 1 : 0);
 }
 
@@ -174,10 +178,10 @@ if (IS_MAIN && !process.argv.includes('--self-test')) {
   const agent = external ? bare : withOwner(bare, ownerOf(DEFAULT_ROOT, opt('--owner')));
   if (!external && (kind === 'reply' || (kind && slug && title)) && !/·\s*담당\s+\S/.test(agent)) { console.error('담당을 알 수 없다 — git config user.name을 정하거나 --owner <담당>(또는 HARNESS_OWNER)을 준다. 기록 머리에 누가 한 일인지 남긴다(HARNESS §8)'); process.exit(2); }
   if (kind === 'reply') {
-    try { const r = reply(DEFAULT_ROOT, slug, { agent, result: argv.includes('--result') }); console.log(`${r.id} → ${r.path}`); } catch (e) { console.error(e.message); process.exit(2); }
+    try { const r = reply(DEFAULT_ROOT, slug, { agent, result: argv.includes('--result') }); console.log(argv.includes('--json') ? JSON.stringify(jsonOut(r, DEFAULT_ROOT)) : `${r.id} → ${r.path}`); } catch (e) { console.error(e.message); process.exit(2); }
     process.exit(0);
   }
-  if (!kind || !slug || !title) { console.error(`사용: node .harness/scripts/new-doc.mjs <${Object.keys(KINDS).join('|')}> <slug> "<제목>" [--agent "<에이전트(모델)>"] [--owner <담당>] [--profile lite|standard|full] [--ref <role>|--root <경로>]\n     node .harness/scripts/new-doc.mjs reply <HO-ID> --agent "<에이전트(모델)>" [--owner <담당>] [--result]`); process.exit(2); }
+  if (!kind || !slug || !title) { console.error(`사용: node .harness/scripts/new-doc.mjs <${Object.keys(KINDS).join('|')}> <slug> "<제목>" [--agent "<에이전트(모델)>"] [--owner <담당>] [--profile lite|standard|full] [--ref <role>|--root <경로>]\n     node .harness/scripts/new-doc.mjs reply <HO-ID> --agent "<에이전트(모델)>" [--owner <담당>] [--result] [--json]`); process.exit(2); }
   let target = opt('--root') ? resolve(DEFAULT_ROOT, opt('--root')) : undefined;
   if (opt('--ref')) {
     const ref = findReference(existsSync(join(DEFAULT_ROOT, 'harness.yaml')) ? readFileSync(join(DEFAULT_ROOT, 'harness.yaml'), 'utf8') : '', opt('--ref'));
@@ -186,5 +190,6 @@ if (IS_MAIN && !process.argv.includes('--self-test')) {
   }
   let r;
   try { r = create(DEFAULT_ROOT, kind, slug, title, { agent, profile: opt('--profile'), target }); } catch (e) { console.error(e.message); process.exit(2); }
+  if (argv.includes('--json')) { console.log(JSON.stringify(jsonOut(r, DEFAULT_ROOT))); process.exit(0); }
   console.log(`${r.id} → ${r.path}${r.collided ? '  ⚠ 같은 날 같은 슬러그가 있어 -2 부여 (같은 일을 둘이 시작했는지 확인)' : ''}`);
 }

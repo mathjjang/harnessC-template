@@ -24,24 +24,28 @@ tools:
     command: node .harness/scripts/harness-status.mjs
     enforcement: report
     self_test: node .harness/scripts/harness-status.mjs --self-test
+    json: harnessc.status/1 (--json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §1 라우터 — 세션 시작 카드 · §11 base(work.base)를 origin에서 ff로 받기(5초 · 갈라짐·겹침·다른 브랜치는 경고만 · HARNESS_NO_FETCH=1 끔)
   - name: new-doc.mjs
     status: active
     command: node .harness/scripts/new-doc.mjs <kind> <slug> "<제목>" [--owner <담당>] | reply <HO-ID> --agent "<에이전트(모델)>" [--result]
     enforcement: generate
     self_test: node .harness/scripts/new-doc.mjs --self-test
+    json: harnessc.new-doc/1 (--json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §3·§8 — ID 채번·귀속(에이전트 · 담당 = git user.name — 모르면 거부 · 협업 저장소 기록 제외)·manifest·세션 로그·evidence 생성. 폴더를 늘리지 않는다
   - name: lint.mjs
     status: active
     command: node .harness/scripts/lint.mjs
     enforcement: gate
     self_test: node .harness/scripts/lint.mjs --self-test
+    json: harnessc.lint/1 (--json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §1(도구 참조·예산·고정 폴더) §8(귀속 — 작성 줄 · 시작일 뒤 기록은 담당까지 · 중복·생성물) §5(HR axis) §4·§6(closed FDR·scope 겹침·risk 값 low|medium|high 소문자 — 비어 있으면 ci가 low로 읽는다) §11(HO 상태·잔존 브랜치·⑲ work.root_files는 루트 파일 이름만 — / \ 든 항목·폴더·와일드카드·. ..·구분자 닮은 글자·앞뒤 공백은 실패, work 절 해석 실패(목록 아님·닫히지 않음 등)도 실패) §3(⑳ 로컬 생성 인덱스 docs/INDEX.generated.md·docs/queue/INDEX.generated.md는 .gitignore에 있고 추적되지 않는다 — 목록·검사는 lib/generated-index.mjs) §9(코어 무결성) · ㉑ 읽기 전용 참조 저장소의 작업 트리가 깨끗한가(어느 런타임이 고쳤든 커밋 전에 — ADR-261130-runtime-neutral-gates) — 형식·존재·연결·상태만. 내용 타당성은 리뷰어
   - name: build-index.mjs
     status: active
     command: node .harness/scripts/build-index.mjs [--check]
     enforcement: generate
     self_test: node .harness/scripts/build-index.mjs --self-test
+    json: harnessc.index/1 (--json — 파일을 쓰지 않음) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §3·§7 — 기록(종류별)·스펙·큐·증거 생성 인덱스. 두 *.generated.md는 로컬 전용(gitignore · 세션 시작 카드가 다시 만든다), docs/specs/index.md만 커밋 — --check는 추적 생성물만 본다. 머리 줄에 날짜 없음
   - name: check-session-log.mjs
     status: active
@@ -120,11 +124,18 @@ tools:
     enforcement: none
     self_test: node .harness/scripts/lib/records.mjs --self-test
     rule: .harness/HARNESS.md §1 기록 자리(ADR→docs/decisions · RFC→research · FDR→features · HO→handoffs · 그 밖→records) — new-doc·lint·build-index·harness-status·work·check-branch-record·check-session-log·guard-scratch·guard-role-write 공유 (사유 — 판정은 호출자가 한다)
+  - name: json-contract.mjs
+    status: active
+    command: (라이브러리) .harness/scripts/lib/json-contract.mjs
+    enforcement: gate
+    self_test: node .harness/scripts/lib/json-contract.mjs --self-test
+    rule: ADR-261201-script-json --json 계약의 정본 모양(중첩 키 집합 · 형식 · null 허용) — harness-status · lint · work · new-doc · build-index의 --self-test가 checkShape로 「정확히 그 키 집합」을 단언(키 제거 · 이름 변경이면 self-test 실패 → pre-commit · CI). 실패 모양 공통: 종료 코드 ≠ 0 · stdout 비움 · 사유는 stderr
   - name: work.mjs
     status: active
     command: node .harness/scripts/work.mjs start <ID> [--takeover] [--no-claim] | finish <ID> [--draft] | promote <RFC-ID> <slug> "<제목>" | protect [--reviews N] [--dry-run] | pr-body <ID> | list | gc [--apply]
     enforcement: generate
     self_test: node .harness/scripts/work.mjs --self-test
+    json: harnessc.work-list/1 · work-start/1 · work-finish/1 (list · start · finish --json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §11 — 기록=브랜치=worktree(.worktrees/<ID>). 착수는 원격 브랜치로 점유(origin에 이미 있으면 멈춤 · 없으면 start가 push · ADR-261119-start-remote-claim). rfc/*는 기록만 반입·코드 병합 안 함. fdr/*는 게이트·리뷰 판정(ci reviewProblems와 같은 하한 — 제품 경로도 CI처럼 base 쪽 work.root_files로 본다) 후 ff(S) 또는 PR(M·L). promote는 spike squash 재기반. gc는 main 기록이 닫혔거나 PR이 병합된 worktree·브랜치만 지운다(기록이 브랜치에만 있으면 활성, 어디에도 없으면 skip — 지우기를 기본으로 두지 않는다). work 설정(config)은 parseWork로 읽고, 읽지 못한 줄이 있으면 멈춘다(기본값으로 조용히 떨어지지 않게). 고치지 않는 것(사유) — base 쪽 root_files 등재는 harness.yaml이 코어 기본(제품 경로 아님)이라 main 직접 커밋으로 넣을 수 있다. ff(S)에서는 그 직접 커밋이 "따로 병합"이 된다. 등재는 main 이력에 따로 남고 "등재는 ADR"은 리뷰 규범이다 — 게이트로 만들려면 ADR 존재 검사를 따로 RFC로
   - name: check-branch-record.mjs
     status: active
