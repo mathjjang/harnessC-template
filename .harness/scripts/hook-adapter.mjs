@@ -35,6 +35,9 @@ export function normalize(ev) {
   const command = pick('command', 'cmd', 'script');
   const n = name.toLowerCase();
   if (READ_RE.test(n)) return { name, args, calls: [] };
+  // 셸 · 쓰기 도구인데 판정할 대상(명령 문자열 · 경로)을 못 뽑으면 판정 불가 → throw(본체가 fail-closed 거부). 낯선 키 · 배열 명령 · 한 겹 더 중첩된 입력이 허용되던 것
+  if (SHELL_RE.test(n) && !command) throw new Error(`셸 도구(${name})인데 명령 문자열을 찾지 못함`);
+  if (WRITE_RE.test(n) && !filePath) throw new Error(`쓰기 도구(${name})인데 대상 경로를 찾지 못함`);
   if (SHELL_RE.test(n) || (!WRITE_RE.test(n) && !filePath && command)) return { name, args, calls: command ? [{ claudeTool: 'Bash', input: { command } }] : [] };
   if ((WRITE_RE.test(n) || CONTENT_KEYS.some((k) => k in args)) && filePath) {
     const tool = /create|write|add/.test(n) ? 'Write' : 'Edit';
@@ -102,7 +105,15 @@ if (process.argv.includes('--self-test')) {
   const bad = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input: 'not json', encoding: 'utf8', env });
   if (bad.status !== 2 || !/fail-closed/.test(bad.stdout)) { fail++; console.error('FAIL 깨진 입력이 거부되지 않음', bad.status, bad.stdout); }
   // 판정 불가 입력 — 빈 입력 · 공백 · {} · 도구 이름 없음 · 빈 도구 이름 · 배열 · null · 숫자(전에는 빈 입력과 {}가 허용 0이었다)
-  const undecidable = [['빈 입력', ''], ['공백만', '  \n'], ['{}', '{}'], ['도구 이름 없음', JSON.stringify({ tool_input: { file_path: '.tmp-x.log', content: 'x' } })], ['빈 도구 이름', JSON.stringify({ tool_name: ' ', tool_input: {} })], ['배열', '[]'], ['null', 'null'], ['숫자', '1']];
+  const undecidable = [['빈 입력', ''], ['공백만', '  \n'], ['{}', '{}'], ['도구 이름 없음', JSON.stringify({ tool_input: { file_path: '.tmp-x.log', content: 'x' } })], ['빈 도구 이름', JSON.stringify({ tool_name: ' ', tool_input: {} })], ['배열', '[]'], ['null', 'null'], ['숫자', '1'],
+    // 쓰기 · 셸 도구인데 대상을 못 뽑음(리뷰 P1 — 낯선 경로 키 · tool_input 없음 · 낯선 명령 키 · 명령 배열 · 한 겹 더 중첩) · 도구 이름 키 중복(P2)
+    ['Write 낯선 경로 키', JSON.stringify({ tool_name: 'Write', tool_input: { fsPath: '.tmp-x.log', content: 'x' } })], ['Write 입력 없음', JSON.stringify({ tool_name: 'Write' })],
+    ['Bash 낯선 명령 키', JSON.stringify({ tool_name: 'Bash', tool_input: { commandLine: 'echo x > .tmp-q.log' } })], ['Bash 명령 배열', JSON.stringify({ tool_name: 'Bash', tool_input: { command: ['echo', 'x'] } })],
+    ['한 겹 더 중첩', JSON.stringify({ tool_name: 'Write', tool_input: { tool_input: { file_path: '.tmp-x.log', content: 'x' } } })],
+    ['도구 이름 키 중복', '{"tool_name":"Write","tool_name":"Read","tool_input":{"file_path":".tmp-x.log","content":"x"}}']];
+  // BOM 하나 붙은 정상 입력은 내용대로 판정(셸이 BOM을 붙이는 런타임)
+  { const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input: '﻿' + JSON.stringify({ tool_name: 'bash', tool_input: { command: 'git status' } }), encoding: 'utf8', env });
+    if (r.status !== 0) { fail++; console.error('FAIL BOM 앞 정상 입력이 허용되지 않음', r.status, r.stdout); } }
   for (const [label, input] of undecidable) {
     const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input, encoding: 'utf8', env });
     let o = {}; try { o = JSON.parse(r.stdout); } catch { /* */ }
@@ -112,14 +123,16 @@ if (process.argv.includes('--self-test')) {
   if (ok.status !== 0) { fail++; console.error('FAIL 허용 종료 코드', ok.status, ok.stdout, ok.stderr); }
   const missing = judge([{ claudeTool: 'Write', input: { file_path: '.scratch/a.md' } }], R); GUARDS.write.push('guard-없음.mjs'); const m2 = judge([{ claudeTool: 'Write', input: { file_path: '.scratch/a.md' } }], R); GUARDS.write.pop();
   if (missing.deny || !m2.deny || !/판정 훅이 없다/.test(m2.reason)) { fail++; console.error('FAIL 코어 훅 없음 → 거부'); }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (형식 ${cases.length} — claude·vscode(절대 경로·apply_patch 다중)·copilot(camel·문자열 인자)·소문자 도구 이름 · 읽기 무판정 · 모르는 도구 · 깨진·빈 입력·{}·도구 이름 없음·코어 훅 없음 fail-closed · 종료 코드)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (형식 ${cases.length} — claude·vscode(절대 경로·apply_patch 다중)·copilot(camel·문자열 인자)·소문자 도구 이름 · 읽기 무판정 · 모르는 도구 · 깨진·빈 입력·{}·도구 이름 없음·대상 없는 쓰기·셸·도구 이름 중복·코어 훅 없음 fail-closed · BOM · 종료 코드)`);
   process.exit(fail ? 1 : 0);
 }
 
 // 본체
-let raw = ''; try { raw = readFileSync(0, 'utf8'); } catch { /* */ }
+let raw = ''; try { raw = readFileSync(0, 'utf8').replace(/^﻿/, ''); } catch { /* */ }   // 앞 BOM 하나만 벗긴다(BOM을 붙이는 셸 · 내용 판정은 그대로)
 const runtime = process.argv.includes('--runtime') ? process.argv[process.argv.indexOf('--runtime') + 1] : '?';
 let ev = null; try { ev = JSON.parse(raw); } catch { /* 아래에서 거부 */ }
+// 도구 이름 키가 두 번 이상이면 JSON.parse는 뒤를 고르지만 런타임은 앞을 고를 수 있다 — 판정과 실행이 다른 도구를 볼 수 있어 판정 불가
+const dupTool = ['tool_name', 'toolName'].some((k) => (raw.match(new RegExp(`(?<!\\\\)"${k}"\\s*:`, 'g')) || []).length > 1);
 const isObj = ev !== null && typeof ev === 'object' && !Array.isArray(ev);
 const cwd = (isObj && (ev.cwd || (Array.isArray(ev.workspace_roots) && ev.workspace_roots[0]))) || process.cwd();
 let verdict; let name = '';
@@ -127,6 +140,7 @@ let verdict; let name = '';
 if (!raw.trim()) verdict = { deny: true, reason: '[harness] 입력이 비었다 — 도구 호출을 알 수 없어 fail-closed' };
 else if (ev === null && raw.trim() !== 'null') verdict = { deny: true, reason: '[harness] 입력이 JSON이 아니다 — 형식이 바뀌었을 수 있어 fail-closed' };
 else if (!isObj) verdict = { deny: true, reason: '[harness] 입력이 JSON 객체가 아니다 — fail-closed' };
+else if (dupTool) verdict = { deny: true, reason: '[harness] 도구 이름 키가 두 번 이상 — 어느 도구인지 정할 수 없어 fail-closed' };
 else if (!String(ev.tool_name ?? ev.toolName ?? ev.tool ?? '').trim()) verdict = { deny: true, reason: '[harness] 도구 이름이 없다(tool_name · toolName · tool) — 판정할 수 없어 fail-closed' };
 else { try { const n = normalize(ev); name = n.name; verdict = judge(n.calls, cwd); } catch (e) { verdict = { deny: true, reason: `[harness] 판정 실패(${e.message}) — fail-closed` }; } }
 if (verdict.deny) {
