@@ -78,7 +78,7 @@ runbook .harness/runbooks/(코어) · rules/runbooks/     trigger 매칭 시 —
 - 검사 범위를 스스로 줄이지 않는다. 줄이면 실측 근거를 같은 줄에.
 - 빌드·실행 **성공 여부**는 로그가 아니라 산출물(mtime·해시)로. 산출물은 성공의 필요조건이지 정확성의 증거가 아니다.
 - 스펙 시나리오는 관찰 가능한 결과 + 단언 등급(A 재조회·재진입 유지 > B 요청·전이 > C DOM). 저장·상태는 A 필수, 표현 요구는 C도 정당. 상위 등급이 가능한 요구를 C만으로 통과시키지 않는다.
-- 확정 목업이 있는 화면은 승인본 픽셀 대조 기록(같은 rev · 상태 전수 · 초과는 등재)이 shipped의 필요조건(lint ⑯). 원본이 그 뒤 재확정(rev 증가 — 화면·정책 모두 지문 대상)됐으면 옛 판으로 완료할 수 없다(다시 promote → run). 원본 공용 자산(`_assets`)이 승격 뒤 바뀌어도 같다(`source_assets_sha`). 승격된 정책 사본은 고치지 않고(지문), 스펙 §1이 `mockup/<화면>/policy.md rev N`을 인용해 7절을 시나리오로 옮겨야 한다 — 정책이 스펙에 없으면 테스트도 리뷰도 보지 않는다. 판정은 수치, 이미지 판독 단정 금지. 절차 `.harness/runbooks/mockup.md`.
+- 확정 목업이 있는 화면은 승인본 픽셀 대조 기록(같은 rev · 상태 전수 · 초과는 등재)이 shipped의 필요조건(lint ⑯) — 원본 재확정 · 공용 자산 변경 · 정책의 스펙 인용은 `.harness/runbooks/mockup.md`. 판정은 수치, 이미지 판독 단정 금지.
 - 게이트의 보장 범위는 도구 머리에 적힌 것까지. `lint OK`는 형식·존재·연결의 통과, 내용 타당성은 리뷰어 몫.
 
 ## 7. 큐 (하나의 스키마)
@@ -92,19 +92,19 @@ runbook .harness/runbooks/(코어) · rules/runbooks/     trigger 매칭 시 —
 - 같은 사실은 한 곳에, 다른 곳은 링크. 사본을 만들면 같은 작업에서 대조 기계를 만든다.
 - 사고는 `INC-*`에. 규칙 본문에는 `(INC-…)` 링크만. 방법론 회고는 `RETRO-*` — 결론은 템플릿 REP 제안으로.
 - 세션 종료 시 활성 기록의 `session-log.md`에 4줄(완료·가설·미결·재개점). Stop 훅이 경고한다.
-- **임시 파일은 저장소를 어지럽히지 않는다.** 프로브·로그·중간 산출물은 세션 scratchpad 또는 `.scratch/<YYMMDD>-<topic>/`에만(14일 후 gc). 루트(`work.product`를 선언하지 않은 프로젝트)·`docs/`·`rules/`의 신규 폴더와 임시 패턴 이름(`.tmp*`·`*.log`·`probe-*`…)은 훅이 쓰기 전에 막고(`guard-scratch`) 게이트가 커밋을 막는다(`check-clutter`). 증거는 기록 폴더의 `evidence/`, 영구 스크립트는 `.harness/scripts/` + 카탈로그 등재.
+- **임시 파일은 저장소를 어지럽히지 않는다.** 프로브·로그·중간 산출물은 세션 scratchpad 또는 `.scratch/<YYMMDD>-<topic>/`에만(14일 후 gc). 새 폴더 · 임시 패턴 이름은 훅이 경보(`guard-scratch`), 게이트가 커밋을 막는다(`check-clutter`). 증거는 기록 폴더의 `evidence/`, 영구 스크립트는 `.harness/scripts/` + 카탈로그 등재.
 
 ## 9. REP (규칙 변경)
 
-이 파일·AGENTS.md·코어 runbook·템플릿·스크립트를 바꾸는 것은 REP이며 코드는 **템플릿 저장소에서만** 고친다. **ADR·RFC 등 기록은 방법론 개발 저장소(HarnessC) `docs/`에** 둔다 — 템플릿 `docs/`는 새 프로젝트로 복사되므로 기록 폴더에 README.md 말고 두지 않는다(lint ㉒): ① ADR 초안 ② 영향 스캔(문서·코드·설정·템플릿·게이트) ③ 승인 ④ 적용 ⑤ 검증 ⑥ `Accepted` ⑦ 프로젝트는 `sync-core`로 내려받는다. 되돌릴 땐 새 ADR + 옛 것 `Superseded`. 새 규칙은 강제 등급을 고른다 — `generate > gate > report > none`(사유 필수) — 그리고 `.harness/catalog.yaml`에 집행 수단을 적는다. "사람이 읽어야 지켜지는 규칙"은 미완성 규칙이다. 템플릿 저장소의 REP 브랜치는 `rep/<slug>`이고 PR 리뷰·병합이 승인이다 — CI(PR)와 pre-commit(스테이징)은 바뀐 파일에 제품 경로가 없을 때만 브랜치=기록 검사를 면제한다.
+이 파일·AGENTS.md·코어 runbook·템플릿·스크립트를 바꾸는 것은 REP이며 코드는 **템플릿 저장소에서만** 고친다. **ADR·RFC 등 기록은 방법론 개발 저장소(HarnessC) `docs/`에** 둔다 — 템플릿 `docs/`는 새 프로젝트로 복사되므로 기록 폴더에 README.md 말고 두지 않는다(lint ㉒): ① ADR 초안 ② 영향 스캔(문서·코드·설정·템플릿·게이트) ③ 승인 ④ 적용 ⑤ 검증 ⑥ `Accepted` ⑦ 프로젝트는 `sync-core`로 내려받는다. 되돌릴 땐 새 ADR + 옛 것 `Superseded`. 새 규칙은 강제 등급을 고른다 — `generate > gate > report > none`(사유 필수) — 그리고 `.harness/catalog.yaml`에 집행 수단을 적는다. "사람이 읽어야 지켜지는 규칙"은 미완성 규칙이다. 템플릿 저장소의 REP 브랜치는 `rep/<slug>`이고 PR 리뷰·병합이 승인이다 — 제품 경로가 없는 변경만 브랜치=기록 검사 면제.
 
 ## 10. 원칙 (요약)
 
-1 규칙은 파일이 정본 · 2 절차/산출물 분리 · 3 사람 2접점 · 4 통과는 원문 인용 · 5 규칙은 기계가 강제, 게이트는 self-test · 6 방법론은 REP로 자기 개정 · 7 사본에는 대조가 딸린다 · 8 **템플릿에는 모든 프로젝트에서 동일하게 동작하는 것만** — 도메인·제품 규칙은 프로젝트 `rules/` · 9 코어는 도메인을 모른다 · 10 규칙 정본 하나, 하네스별 파일은 생성물 · 11 등재·증명은 생성기가 · 12 큐는 한 스키마 · 13 기록은 역사, 스펙은 현재 · 14 다른 조직이 쓰는 저장소는 분리(gitignore된 중첩 또는 형제 체크아웃 · 의존은 개발→협업 한 방향 · 합의는 DEC, 내부 결정은 ADR) · 15 폴더는 고정, 기록은 종류별 자리에(ADR·RFC·FDR·HO는 자기 폴더, 그 밖은 records) · 16 **법은 게이트, 훅은 조기 경보** — 훅으로 집행하는 규칙은 카탈로그에 `backstop`(lint ㉓). 새 런타임 입구는 실측(저장소 단위 설정 · 쓰기·편집·셸·하위 에이전트 모두 거부 준수 · 판정 불가면 거부)한 뒤 `hook-adapter.mjs`로 둔다.
+1 규칙은 파일이 정본 · 2 절차/산출물 분리 · 3 사람 2접점 · 4 통과는 원문 인용 · 5 규칙은 기계가 강제, 게이트는 self-test · 6 방법론은 REP로 자기 개정 · 7 사본에는 대조가 딸린다 · 8 **템플릿에는 모든 프로젝트에서 동일하게 동작하는 것만** — 도메인·제품 규칙은 프로젝트 `rules/` · 9 코어는 도메인을 모른다 · 10 규칙 정본 하나, 하네스별 파일은 생성물 · 11 등재·증명은 생성기가 · 12 큐는 한 스키마 · 13 기록은 역사, 스펙은 현재 · 14 다른 조직이 쓰는 저장소는 분리(gitignore된 중첩 또는 형제 체크아웃 · 의존은 개발→협업 한 방향 · 합의는 DEC, 내부 결정은 ADR) · 15 폴더는 고정, 기록은 종류별 자리에(ADR·RFC·FDR·HO는 자기 폴더, 그 밖은 records) · 16 **법은 게이트, 훅은 조기 경보** — 훅으로 집행하는 규칙은 카탈로그에 `backstop`(lint ㉓). 새 런타임 입구는 실측한 뒤 `hook-adapter.mjs`로(카탈로그).
 
 ## 11. 동시 작업 · 핸드오프
 
 - 세션 시작 카드가 base를 origin에서 받는다(ff만 · 갈라짐 · 겹침은 받지 않고 경고). 경고가 있으면 정리한 뒤 시작한다.
 - **기록 하나 = 브랜치 하나 = worktree 하나.** `work.mjs start <ID>` → `.worktrees/<ID>/`, 브랜치 `<type>/<ID>`. main에 제품 코드 직접 커밋 금지(게이트). `rfc/*`는 spike — 코드는 병합되지 않고 기록만 반입. 승격은 `promote`(squash 1커밋). S는 ff 병합, M·L은 PR — `finish`가 PR을 열고(본문은 기록에서) 서버 게이트 `ci.mjs`가 scope·리뷰 판정까지 다시 묻는다. 잔존 브랜치·worktree는 lint ⑮. 절차 `.harness/runbooks/work.md`.
-- **제품 경로가 아닌 것**은 docs·rules·mockups·장치 폴더와, 루트 파일 중 코어 기본(규칙·설정 파일 — catalog `check-branch-record`)과 `harness.yaml` `work.root_files`(루트 파일 이름만 · 등재는 ADR)뿐이다. 그 밖의 루트 파일은 제품 경로라 main 직접 커밋·scope·⑧에 걸린다. PR 판정(ci)과 ff 병합 전 리뷰 하한(work.mjs)은 base 쪽 `work.root_files`로 본다 — 등재는 따로 병합한 뒤에 효력. 잘못 쓴 항목·해석 실패는 lint ⑲. **`work.product`(소스 위치 glob · 설정 질문 Q8 · 바꾸면 ADR)를 선언한 프로젝트는 거꾸로다** — 그 경로만 제품 경로이고, 나머지는 루트에 폴더를 새로 만들어도 main에 바로 커밋한다(판정은 같은 base 쪽 기준).
+- **제품 경로가 아닌 것**은 docs·rules·mockups·장치 폴더와 코어 기본 루트 파일 · `harness.yaml` `work.root_files`(등재는 ADR · 판정은 base 쪽 값)뿐 — 그 밖은 제품 경로라 main 직접 커밋·scope·⑧에 걸린다. `work.product`(소스 glob · Q8 · 바꾸면 ADR)를 선언한 프로젝트는 그 경로만 제품 경로다. 세부 `.harness/runbooks/work.md` · lint ⑲.
 - 다른 세션·다른 회사 에이전트와는 `docs/handoffs/HO-…/`로만 주고받는다. 차례마다 새 파일, 남의 파일은 고치지 않는다. 상태는 lint ⑪. 절차 `.harness/runbooks/handoff.md`.
