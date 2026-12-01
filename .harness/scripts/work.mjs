@@ -214,12 +214,19 @@ function settleLocalIndexes(wt) {
  *  - 추적 인덱스(specs/index.md — 생성물이라 어느 쪽도 정본이 아니다): base 쪽을 택하고, rebase가 끝나면 본 트리 build-index로 다시 만들어 차이가 있으면 커밋
  *  그 커밋이 인덱스만 고쳤으면 빈 커밋이 되어 건너뛴다. 다른 파일이 충돌하거나 rebase가 시작조차 못 하면 되돌리고 멈춘다(예전과 같다) */
 function rebaseOnto(root, wt, base) {
+  // O50 — 브랜치가 이미 base를 품으면(main을 merge로 받았거나 최신) rebase하지 않는다: rebase는 병합 커밋을 풀어 옛 커밋을 다시 얹다 충돌하고, 판정 기준 커밋의 해시를 바꾼다.
+  // 브랜치에 병합 커밋이 있으면(쌓은 브랜치 — 「푸시된 브랜치는 merge로 base를 받는다」) base가 더 나아갔어도 rebase 대신 merge로 받는다
+  if (isAncestor(wt, base, 'HEAD')) return 'already';
+  if (git(wt, `rev-list --merges "${base}..HEAD"`)) {
+    try { git(wt, `merge --no-edit "${base}"`, { env: { GIT_EDITOR: 'true', HARNESS_WORK_FINISH: '1' }, quiet: true }); return 'merge'; }
+    catch { try { git(wt, 'merge --abort', { quiet: true }); } catch { /* */ } throw new Error(`${base}를 merge로 받다 충돌 — worktree ${relative(root, wt)}에서 git merge ${base}로 풀고 커밋한 뒤 다시 finish(병합 커밋이 있는 브랜치는 rebase하지 않는다)`); }
+  }
   const env = { GIT_EDITOR: 'true' };
   const stop = () => { try { git(wt, 'rebase --abort', { quiet: true }); } catch { /* */ } return new Error(`${base} 위로 rebase 충돌 — worktree ${relative(root, wt)}에서 풀고 다시 finish`); };
   const inRebase = () => ['rebase-merge', 'rebase-apply'].some((d) => existsSync(resolve(wt, git(wt, `rev-parse --git-path ${d}`))));
   const list = (cmd) => git(wt, cmd).split('\n').filter(Boolean);
   const q = (fs) => fs.map((f) => `"${f}"`).join(' ');
-  try { git(wt, `rebase "${base}"`, { quiet: true }); return; } catch { if (!inRebase()) throw stop(); }   // 시작 전 거부(덮어쓸 미추적 파일 등)는 충돌이 아니다 — 넘기지 않는다
+  try { git(wt, `rebase "${base}"`, { quiet: true }); return 'rebase'; } catch { if (!inRebase()) throw stop(); }   // 시작 전 거부(덮어쓸 미추적 파일 등)는 충돌이 아니다 — 넘기지 않는다
   let regen = false;
   for (let i = 0; i < 1000 && inRebase(); i++) {
     const un = list('diff --name-only --diff-filter=U');
@@ -240,7 +247,9 @@ function rebaseOnto(root, wt, base) {
     const changed = TRACKED_INDEXES.filter((f) => existsSync(join(wt, f)) && git(wt, `status --porcelain -- "${f}"`));
     if (changed.length) git(wt, `commit -q -m "생성 인덱스 다시 만듦 — ${base} 위 rebase 뒤 (work.mjs finish)" -- ${q(changed)}`, { env: { HARNESS_WORK_FINISH: '1' }, quiet: true });
   }
+  return 'rebase';
 }
+const syncNote = (mode, base) => (mode === 'already' ? `${base}를 이미 품음 — rebase 건너뜀(커밋 해시 그대로)` : mode === 'merge' ? `병합 커밋이 있는 브랜치 — ${base}를 merge로 받음(rebase 안 함)` : '');
 
 export function finish(root, id, { gates = true, gh = true, draft = false } = {}) {
   const c = config(root);
@@ -266,7 +275,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
   const env = { HARNESS_WORK_FINISH: '1' };
   let merged = 'none';
   if (draft) {   // 상태를 바꾸지 않는다 — rebase · lint · push · 초안 PR
-    rebaseOnto(root, wt, c.base);
+    { const sn = syncNote(rebaseOnto(root, wt, c.base), c.base); if (sn) notes.push(sn); }
     if (gates) execSync('node .harness/scripts/lint.mjs', { cwd: wt, stdio: 'inherit' });
     git(root, `push -u --force-with-lease origin "${branch}"`, { quiet: true });
     const pr = openPr(root, id, { branch, base: c.base, gh, draft: true });
@@ -276,7 +285,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
     markShipped(wt, id, root);   // 병합되면 main에서 이 기록은 shipped — 활성 FDR로 남아 scope 겹침(lint ⑭)·카드에 걸리지 않게. ff면 곧바로, pr이면 병합될 때 main에 닿는다
     // rebase 먼저 — lint가 main의 최신 기록(다른 FDR의 shipped 등)을 보고 판정해야 한다
     settleLocalIndexes(wt);   // markShipped의 build-index가 브랜치가 아직 추적하는 로컬 인덱스를 다시 썼다 — 버려야 rebase가 시작된다
-    rebaseOnto(root, wt, c.base);
+    { const sn = syncNote(rebaseOnto(root, wt, c.base), c.base); if (sn) notes.push(sn); }
     if (gates) execSync('node .harness/scripts/lint.mjs', { cwd: wt, stdio: 'inherit' });
     if (gates && c.merge !== 'pr') reviewGuard(wt, id, c.base);   // ff(S)에도 PR과 같은 하한 — 혼자여도 검사는 다른 세션(또는 risk low·medium 리뷰 서브에이전트)이 한다
     if (c.merge === 'pr') {
@@ -409,12 +418,13 @@ if (process.argv.includes('--self-test')) {
     // ⑧ 판정 뒤 제품 코드가 바뀌면 판정 무효(ff도 PR과 같은 하한) · 다시 판정하면 통과
     writeFileSync(join(p.path, 'src', 'spike.ts'), 'export const x = 2;\n'); g('add -A', p.path); g('commit -q -m "after verdict"', p.path);
     try { reviewGuard(p.path, p.fdr, "main"); fails.push('ff: 판정 뒤 코드 변경 통과'); } catch (e) { if (!/판정 뒤에 제품 코드/.test(e.message)) fails.push('ff ⑧ 거부 사유: ' + e.message); }
-    writeFileSync(fdrMd, rd(fdrMd).replace('- 판정: 통과\n', '- 판정: 통과 (재판정 2026-01-02 · spike.ts 재확인)\n')); g('add -A', p.path); g('commit -q -m review2', p.path);   // 재판정은 판정 줄 자체를 다시 쓴다 — 메모만 덧붙이면 판정이 바뀐 것이 아니다
+    const rawR = (n, body) => { const ev = join(p.path, FDR_DIR, p.fdr, 'evidence', 'review'); mkdirSync(ev, { recursive: true }); writeFileSync(join(ev, n), body); };   // 재판정 원문(판정 줄 포함 — ci ⑧ #29 P2)
+    writeFileSync(fdrMd, rd(fdrMd).replace('- 판정: 통과\n', '- 판정: 통과 (재판정 2026-01-02 · spike.ts 재확인)\n')); rawR('re-2.md', '# 재리뷰\n- 통과 — spike.ts 재확인\n'); g('add -A', p.path); g('commit -q -m review2', p.path);   // 재판정은 판정 줄 자체를 다시 쓴다 — 메모만 덧붙이면 판정이 바뀐 것이 아니다
     try { reviewGuard(p.path, p.fdr, "main"); } catch (e) { fails.push('ff: 재판정 뒤에도 거부 — ' + e.message); }
     // r3 R3-5 — 브랜치가 스스로 root_files에 등재한 루트 파일도 판정 뒤에 바꾸면 무효(base 쪽 root_files로 판정 — CI와 같다) · 다시 판정하면 통과
     writeFileSync(join(p.path, 'harness.yaml'), rd(join(p.path, 'harness.yaml')).replace('  link: [.env.local]\n', '  link: [.env.local]\n  root_files: [pyproject.toml]\n')); writeFileSync(join(p.path, 'pyproject.toml'), 'x\n'); g('add -A', p.path); g('commit -q -m "self-registered root file"', p.path);
     try { reviewGuard(p.path, p.fdr, "main"); fails.push('ff: 스스로 등재한 루트 파일의 판정 뒤 변경 통과'); } catch (e) { if (!/판정 뒤에 제품 코드/.test(e.message)) fails.push('ff ⑧(스스로 등재) 거부 사유: ' + e.message); }
-    writeFileSync(fdrMd, rd(fdrMd).replace(/- 판정: 통과 \(재판정[^\n]*\n/, '- 판정: 통과 (재판정 2026-01-03 · pyproject.toml 재확인)\n')); g('add -A', p.path); g('commit -q -m review3', p.path);
+    writeFileSync(fdrMd, rd(fdrMd).replace(/- 판정: 통과 \(재판정[^\n]*\n/, '- 판정: 통과 (재판정 2026-01-03 · pyproject.toml 재확인)\n')); rawR('re-3.md', '# 재리뷰\n- 통과 — pyproject.toml 재확인\n'); g('add -A', p.path); g('commit -q -m review3', p.path);
     try { reviewGuard(p.path, p.fdr, "main"); } catch (e) { fails.push('ff: 세 번째 판정 뒤에도 거부 — ' + e.message); }
     // r4 R4-2 — base에서 harness.yaml을 못 읽으면 코어 기본만(작업 트리가 등재한 pyproject.toml도 제품) · 읽으면 base 것
     if (baseNp(p.path, 'no-such-ref').test('pyproject.toml') || !baseNp(p.path, 'no-such-ref').test('README.md')) fails.push('baseNp: base를 못 읽을 때 작업 트리 root_files를 씀');
@@ -494,7 +504,22 @@ if (process.argv.includes('--self-test')) {
       writeFileSync(join(tmp, 'src', 't.ts'), 'main'); g('commit -qam m');
       try { finish(tmp, t2.id, { gates: false }); fails.push('전환기: 코드 충돌을 넘김'); } catch (e) { if (!/rebase 충돌/.test(e.message)) fails.push('코드 충돌 거부 사유: ' + e.message); }
       if (['rebase-merge', 'rebase-apply'].some((d) => existsSync(resolve(wt2.path, g(`rev-parse --git-path ${d}`, wt2.path))))) fails.push('전환기: 멈춘 뒤 rebase가 진행 중으로 남음');
-      g(`worktree remove --force "${wt2.path}"`); g(`branch -D "fdr/${t2.id}"`); }
+      g(`worktree remove --force "${wt2.path}"`); g(`branch -D "fdr/${t2.id}"`);
+      // O50 — main을 merge로 받은 브랜치: rebase하지 않는다(병합 커밋 · 커밋 해시 그대로) · main이 더 나아가도 merge로 받는다
+      const t3 = mk(tmp, 'fdr', 'merged-in', '병합으로 받음', { agent: 't', profile: 'lite' }); g('add -A'); g('commit -q -m t3');
+      const wt3 = start(tmp, t3.id); writeFileSync(join(wt3.path, 'src', 'm1.ts'), 'b1'); g('add -A', wt3.path); g('commit -q -m "브랜치 1"', wt3.path);
+      const b1 = g('rev-parse HEAD', wt3.path);
+      writeFileSync(join(tmp, 'src', 'main1.ts'), 'm1'); g('add -A'); g('commit -q -m "main 1"');
+      g('merge -q --no-edit main', wt3.path); const mg = g('rev-parse HEAD', wt3.path);
+      let f5; try { f5 = finish(tmp, t3.id, { gates: false }); } catch (e) { fails.push('O50 main을 품은 브랜치 finish 거부: ' + e.message); }
+      if (f5 && (f5.merged !== 'ff' || !isAncestor(tmp, mg, 'main') || !/rebase 건너뜀/.test(f5.notes.join(' ')))) fails.push('O50 이미 품음 — ff · 병합 커밋 그대로 · 알림 ' + JSON.stringify(f5 && f5.notes));
+      const t4 = mk(tmp, 'fdr', 'merged-behind', '병합 뒤 main 전진', { agent: 't', profile: 'lite' }); g('add -A'); g('commit -q -m t4');
+      const wt4 = start(tmp, t4.id); writeFileSync(join(wt4.path, 'src', 'm4.ts'), 'b'); g('add -A', wt4.path); g('commit -q -m "브랜치 4"', wt4.path); const b4 = g('rev-parse HEAD', wt4.path);
+      writeFileSync(join(tmp, 'src', 'main2.ts'), 'm2'); g('add -A'); g('commit -q -m "main 2"'); g('merge -q --no-edit main', wt4.path); const mg4 = g('rev-parse HEAD', wt4.path);
+      writeFileSync(join(tmp, 'src', 'main3.ts'), 'm3'); g('add -A'); g('commit -q -m "main 3 — 병합 뒤 전진"');
+      let f6; try { f6 = finish(tmp, t4.id, { gates: false }); } catch (e) { fails.push('O50 병합 커밋 + main 전진 finish 거부: ' + e.message); }
+      if (f6 && (f6.merged !== 'ff' || !isAncestor(tmp, b4, 'main') || !isAncestor(tmp, mg4, 'main') || !/merge로 받음/.test(f6.notes.join(' ')) || !existsSync(join(tmp, 'src', 'main3.ts')))) fails.push('O50 merge로 받음 — 브랜치 커밋 해시 그대로 · ff ' + JSON.stringify(f6 && f6.notes));
+      if (!b1) fails.push('O50 시험 준비'); }
     // PR 모드 — 원격(bare)에 push · PR 본문(기록에서) · 병합된 PR은 gc가 정리 · 보호 규칙(dry)
     const bare = join(tmp, '..', '.work-selftest-remote.git'); rmSync(bare, { recursive: true, force: true }); execSync(`git init -q --bare "${bare}"`, { stdio: 'ignore' });
     g(`remote add origin "${bare}"`); g('push -q -u origin main');
