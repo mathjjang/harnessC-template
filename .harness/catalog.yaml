@@ -54,7 +54,7 @@ tools:
     command: (PreToolUse 훅) node .claude/hooks/guard-scratch.mjs
     enforcement: gate
     self_test: node .claude/hooks/guard-scratch.mjs --self-test
-    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부
+    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부 · 이 저장소 안 · 전역 git config 쓰기 거부(ADR-261201-dogfood-gate-fixes 결정 6 · 실증 O45 — 시험 clone · -f · git -c 허용)
     backstop: check-clutter.mjs(pre-commit · CI ⑥) · lint ⑬(docs·rules 고정 폴더)
   - name: guard-reference.mjs
     status: active

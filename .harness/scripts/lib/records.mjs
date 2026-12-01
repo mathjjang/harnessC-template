@@ -20,6 +20,15 @@ export function ownerOf(root, explicit) {
   if (clean(process.env.HARNESS_OWNER)) return clean(process.env.HARNESS_OWNER);
   try { return clean(execSync('git config user.name', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return ''; }
 }
+/**
+ * 저장소 로컬 user.name이 전역과 다르면 { local, global } — 아니면 null. 담당을 git에서 읽을 때 경고용(실증 O45:
+ * 리뷰 세션이 실제 저장소에 user.name=reviewer를 심자 새 기록 머리가 「담당 reviewer」가 됐다). 의도한 저장소별 이름일 수도 있어 막지 않는다
+ */
+export function ownerConfigMismatch(root, env = process.env) {
+  const get = (scope) => { try { return execSync(`git config ${scope} --get user.name`, { cwd: root, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+  const local = get('--local'); const global = get('--global');
+  return local && global && local !== global ? { local, global } : null;
+}
 /** 귀속 값에 담당을 붙인다. 이미 붙어 있거나 담당을 모르면 그대로 */
 export const withOwner = (agent, owner) => (/·\s*담당\s+\S/.test(String(agent)) || !owner ? agent : `${agent} · 담당 ${owner}`);
 /** 기록 경로 매칭: [1]=docs/<자리>, [2]=<ID 또는 ID.md> */
@@ -42,7 +51,19 @@ if (process.argv.includes('--self-test') && /records.mjs$/.test(process.argv[1] 
   if (!RECORD_ROOTS.every((d) => DOCS_DIRS.includes(d.slice(5)))) fails.push('RECORD_ROOTS ⊄ DOCS_DIRS');
   if (withOwner('A (m)', 'kim') !== 'A (m) · 담당 kim' || withOwner('A (m) · 담당 lee', 'kim') !== 'A (m) · 담당 lee' || withOwner('A (m)', '') !== 'A (m)') fails.push('withOwner');
   if (ownerOf('.', ' kim·a|b\n') !== 'kim a b') fails.push('ownerOf 명시 값 정리');
+  // 로컬 ≠ 전역 경고(O45) — 임시 저장소 · 임시 전역 설정 파일(GIT_CONFIG_GLOBAL)
+  { const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const t = mkdtempSync(join(tmpdir(), 'owner-mm-')); const g = join(t, 'global.cfg'); const env = { ...process.env, GIT_CONFIG_GLOBAL: g, GIT_CONFIG_NOSYSTEM: '1' };
+    try {
+      execSync('git init -q', { cwd: t, env, stdio: 'ignore' }); writeFileSync(g, '[user]\n\tname = kim\n');
+      if (ownerConfigMismatch(t, env) !== null) fails.push('ownerConfigMismatch 로컬 없음인데 경고');
+      execSync('git config --local user.name reviewer', { cwd: t, env, stdio: 'ignore' });
+      const mm = ownerConfigMismatch(t, env); if (!mm || mm.local !== 'reviewer' || mm.global !== 'kim') fails.push('ownerConfigMismatch 다름 못 봄 ' + JSON.stringify(mm));
+      execSync('git config --local user.name kim', { cwd: t, env, stdio: 'ignore' });
+      if (ownerConfigMismatch(t, env) !== null) fails.push('ownerConfigMismatch 같은데 경고');
+    } catch (e) { fails.push('ownerConfigMismatch 예외 ' + e.message.split('\n')[0]); }
+    rmSync(t, { recursive: true, force: true }); }
   if (!OWNER_RE.test('- 작성: A (m) · 담당 kim · 2026-01-01') || OWNER_RE.test('- 작성: A (m) · 2026-01-01') || OWNER_RE.test('- 작성: 담당 kim · A (m) · 2026-01-01') || OWNER_RE.test('- 작성: A (m) · 담당  · 2026-01-01')) fails.push('OWNER_RE');
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : `self-test OK (자리 ${RECORD_ROOTS.length}곳 · 경로 매칭 · 담당 붙이기·검사)`);
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : `self-test OK (자리 ${RECORD_ROOTS.length}곳 · 경로 매칭 · 담당 붙이기·검사 · 로컬≠전역 이름 3)`);
   process.exit(fails.length ? 1 : 0);
 }

@@ -27,12 +27,58 @@ export function destructiveTargets(cmd) {
 /** 역할 훅이 통째로 막는 명령 — 리뷰어·테스터는 커밋·히스토리·의존성 목록을 바꾸지 않는다. */
 export const FORBIDDEN_RE = /(?:^|[\s;&|(])(?:git\s+(?:commit|push|checkout|switch|reset|rm|mv|rebase|merge|stash|cherry-pick|tag|branch\s+-[dDmM])|(?:npm|pnpm|yarn)\s+(?:i|install|add|uninstall|remove|rm)\s+(?!-)[^\s-])/;
 
+/**
+ * `git config` 쓰기(실증 O45 — 리뷰 세션이 실제 저장소 .git/config에 user.name을 심어 커밋 작성자가 오염됐다).
+ * 명령의 각 마디에서 `git … config …` 쓰기 꼴을 찾아 [{ dir, scope, text }]를 돌려준다.
+ * - dir: `git -C <dir>` 또는 같은 명령에서 앞선 마지막 `cd <dir>` · 없으면 null(현재 폴더). 판정(이 저장소 안인가)은 부르는 쪽이 한다
+ * - scope: 'file'(-f · --file · --blob — 지정 파일) · 'global'(--global · --system) · 'repo'(그 밖 — --local · --worktree · 기본)
+ * - 읽기(--get* · --list · -l · get · list · 키 하나)와 `git -c k=v`(그 명령만 — 저장 안 됨)는 쓰기가 아니다
+ */
+export function gitConfigWrites(cmd) {
+  const out = []; let cwd = null;
+  for (const seg of String(cmd || '').split(/&&|\|\||[;&|\n]/)) {
+    const words = (seg.match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unq);
+    let i = 0; while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i])) i++;   // 앞의 VAR=값
+    if (words[i] === 'cd' && words[i + 1]) { cwd = words[i + 1]; continue; }
+    if (words[i] !== 'git') continue;
+    let dir = cwd; i++;
+    for (; i < words.length && words[i].startsWith('-'); i++) {   // git 전역 옵션
+      if (words[i] === '-C' || words[i] === '--git-dir' || words[i] === '--work-tree') dir = words[++i];
+      else if (words[i] === '-c') i++;
+    }
+    if (words[i] !== 'config') continue;
+    const rest = words.slice(i + 1);
+    const VALUED = ['-f', '--file', '--blob', '--type', '--default', '--comment'];
+    const opts = rest.filter((w) => w.startsWith('-')); const pos = rest.filter((w, k) => !w.startsWith('-') && !VALUED.includes(rest[k - 1]));
+    const READ = /^--(get|get-all|get-regexp|get-urlmatch|get-color|get-colorbool|list|show-origin|show-scope|name-only)$|^-l$/;
+    const WRITE = /^--(unset|unset-all|add|replace-all|rename-section|remove-section|edit)$|^-e$/;
+    const sub = pos[0];
+    let write = opts.some((o) => WRITE.test(o)) || ['set', 'unset', 'rename-section', 'remove-section', 'edit'].includes(sub);
+    if (!write && !opts.some((o) => READ.test(o)) && !['get', 'list'].includes(sub)) write = pos.length >= 2;   // 키와 값 = 쓰기 · 키 하나 = 읽기
+    if (!write) continue;
+    const scope = opts.some((o) => /^(-f|--file|--blob)(=|$)/.test(o)) ? 'file' : opts.some((o) => /^--(global|system)$/.test(o)) ? 'global' : 'repo';
+    out.push({ dir, scope, text: seg.trim() });
+  }
+  return out;
+}
+
 if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.argv.includes('--self-test')) {
   const w = writeTargets('node x.mjs > .tmp-out.log 2>&1; echo hi | tee -a app/build.log; cp a b.txt; mkdir -p .scratch/s; Out-File -FilePath C:\\x\\y.log; cat > docs/a.md <<EOF; echo x>src/b.ts');
   const d = destructiveTargets('rm -rf dist src/x.ts; sed -i s/a/b/ src/y.ts; mv src/z.ts src/w.ts');
   const okW = JSON.stringify([...w].sort()) === JSON.stringify(['.tmp-out.log', 'app/build.log', 'b.txt', '.scratch/s', 'C:\\x\\y.log', 'docs/a.md', 'src/b.ts'].sort());
   const okD = JSON.stringify([...d].sort()) === JSON.stringify(['dist', 'src/x.ts', 'src/y.ts', 'src/z.ts'].sort());
   const okF = FORBIDDEN_RE.test('git commit -m x') && FORBIDDEN_RE.test('npm install lodash') && !FORBIDDEN_RE.test('npm install') && !FORBIDDEN_RE.test('git status') && !FORBIDDEN_RE.test('node .harness/scripts/lint.mjs');
-  console.log(okW && okD && okF ? 'self-test OK (쓰기 7 · 파괴 4 · 금지 5)' : `self-test FAIL w=${JSON.stringify(w)} d=${JSON.stringify(d)} f=${okF}`);
-  process.exit(okW && okD && okF ? 0 : 1);
+  // git config 쓰기(O45) — [명령, 기대(쓰기마다 'scope@dir')]
+  const gc = [
+    ['git config user.name reviewer', ['repo@']], ['git config --local user.email r@x', ['repo@']], ['git config --global user.name r', ['global@']],
+    ['git config --unset user.name', ['repo@']], ['git config set user.name r', ['repo@']], ['git config -e', ['repo@']],
+    ['git -C /tmp/clone config user.name t', ['repo@/tmp/clone']], ['cd "D:/x y" && git config user.name t', ['repo@D:/x y']],
+    ['git config -f other.cfg a.b c', ['file@']], ['git status; git config core.autocrlf false', ['repo@']], ['GIT_X=1 git config a.b c', ['repo@']],
+    ['git config user.name', []], ['git config --get user.name', []], ['git config --list', []], ['git config -l', []], ['git config get user.name', []],
+    ['git -c user.name=t -c user.email=t@t commit -m x', []], ['git log --format=%an', []], ['echo git config a b', []],
+  ];
+  let okG = true;
+  for (const [c, want] of gc) { const got = gitConfigWrites(c).map((x) => `${x.scope}@${x.dir ?? ''}`); if (JSON.stringify(got) !== JSON.stringify(want)) { okG = false; console.error('FAIL gitConfigWrites', c, got); } }
+  console.log(okW && okD && okF && okG ? `self-test OK (쓰기 7 · 파괴 4 · 금지 5 · git config ${gc.length})` : `self-test FAIL w=${JSON.stringify(w)} d=${JSON.stringify(d)} f=${okF} g=${okG}`);
+  process.exit(okW && okD && okF && okG ? 0 : 1);
 }
