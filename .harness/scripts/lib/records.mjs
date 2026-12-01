@@ -1,8 +1,8 @@
 // records.mjs — 기록 종류별 자리. 자주 여는 네 종류는 docs/ 바로 아래 자기 폴더, 나머지는 docs/records.
 // new-doc · lint · build-index · harness-status · work · check-branch-record · check-session-log · 훅(guard-scratch·guard-role-write)이 공유한다 (사유 — 판정은 호출자가 한다).
 import { existsSync, readdirSync } from 'node:fs';
+import { git as runGit } from './run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { join } from 'node:path';
-import { execSync } from 'node:child_process';
 
 export const RECORD_DIRS = { ADR: 'docs/decisions', RFC: 'docs/research', FDR: 'docs/features', HO: 'docs/handoffs', PLAN: 'docs/records', INC: 'docs/records', RETRO: 'docs/records', MTG: 'docs/records' };
 export const RECORD_ROOTS = [...new Set(Object.values(RECORD_DIRS))];
@@ -18,7 +18,7 @@ export function ownerOf(root, explicit) {
   const clean = (s) => String(s || '').replace(/[\r\n·|]/g, ' ').replace(/\s+/g, ' ').trim();
   if (clean(explicit)) return clean(explicit);
   if (clean(process.env.HARNESS_OWNER)) return clean(process.env.HARNESS_OWNER);
-  try { return clean(execSync('git config user.name', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return ''; }
+  try { return clean(runGit(root, ['config', 'user.name'], { quiet: true })); } catch { return ''; }
 }
 /** 귀속 값에 담당을 붙인다. 이미 붙어 있거나 담당을 모르면 그대로 */
 export const withOwner = (agent, owner) => (/·\s*담당\s+\S/.test(String(agent)) || !owner ? agent : `${agent} · 담당 ${owner}`);

@@ -1,7 +1,6 @@
 // refs.mjs — harness.yaml `references:` 파서 (new-doc · harness-status · guard-reference가 공유).
 // 지원 형식: 한 줄 흐름 매핑만.  - { path: ../x, role: collab, trust: external, mode: read-write, writable: [a/, b/], ask_words: [원가] }
-import { execSync } from 'node:child_process';
-import { git as runGit } from './run.mjs';
+import { git as runGit } from './run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, resolve } from 'node:path';
 
 export const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
@@ -42,14 +41,14 @@ export function refPath(root, ref) { return resolve(String(ref.embedded) === 'tr
  *  폴더가 없거나 그 폴더가 git 저장소 루트가 아니면 건너뛴다(CI·새 PC·바깥 저장소의 하위 폴더). 반환 [{ path, count, sample }] */
 export function dirtyReadOnlyRefs(root, hy) {
   const out = [];
-  const q = (cmd, cwd) => execSync(cmd, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const q = (args, cwd) => runGit(cwd, args, { quiet: true });
   for (const r of parseReferences(hy)) {
     if (String(r.embedded) === 'true' || (r.mode || 'read-only') === 'read-write') continue;
     const abs = refPath(root, r);
     let lines = '';
     try {
-      if (resolve(q('git rev-parse --show-toplevel', abs)).toLowerCase() !== abs.toLowerCase()) continue;
-      lines = q('git status --porcelain --untracked-files=all', abs);
+      if (resolve(q(['rev-parse', '--show-toplevel'], abs)).toLowerCase() !== abs.toLowerCase()) continue;
+      lines = q(['status', '--porcelain', '--untracked-files=all'], abs);
     } catch { continue; }
     if (lines) { const l = lines.split('\n'); out.push({ path: r.path, count: l.length, sample: l.slice(0, 3).map((x) => x.trim()) }); }
   }
@@ -57,6 +56,7 @@ export function dirtyReadOnlyRefs(root, hy) {
 }
 
 if (process.argv[1] && /refs\.mjs$/.test(process.argv[1]) && process.argv.includes('--self-test')) {
+  const { execSync } = await import('./selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const sample = 'tier: S\nreferences:                 # 설명\n  - { path: ../collab, role: collab, trust: external, mode: read-write, writable: [meetings/, decisions/], ask_words: [원가, 공수] }\n  - { path: ../ro, mode: read-only, pin: abc }\nhuman_only: x\n';
   const r = parseReferences(sample);
   let ok = r.length === 2 && r[0].role === 'collab' && r[0].writable.length === 2 && r[0].ask_words[1] === '공수' && r[1].pin === 'abc' && parseReferences('references: []\n').length === 0;

@@ -7,7 +7,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
 import { listRecords } from './lib/records.mjs';
 import { LOCAL_INDEXES, TRACKED_INDEXES, localIndexProblems } from './lib/generated-index.mjs';
 import { checkShape } from './lib/json-contract.mjs';
@@ -76,6 +75,7 @@ const targets = [...LOCAL_INDEXES, ...(process.argv.includes('--local') ? [] : T
 const strip = (s) => s.replace(/^(<!--[^\n]*?) · \d{4}-\d{2}-\d{2} ·/, '$1 ·');   // 옛 머리 줄(날짜 있음)과도 같게 본다 — sync 직후 --check가 날짜만으로 실패하지 않게. 첫 줄 주석 안만
 
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   // 임시 git 저장소: 셋을 만든다 · 머리에 날짜 없음 · --check는 추적 생성물만 본다 · 로컬 인덱스 추적·미등재를 잡는다(lint ⑳과 같은 함수)
   const tmp = join(HERE, '..', '.build-index-selftest'); rmSync(tmp, { recursive: true, force: true });
   for (const d of ['docs/features/FDR-260101-a', 'docs/queue', 'docs/specs/cap']) mkdirSync(join(tmp, d), { recursive: true });

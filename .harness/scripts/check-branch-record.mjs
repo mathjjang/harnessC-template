@@ -10,8 +10,7 @@
 // 제품 경로가 아닌 것(nonProductOf · 기본 판정): 문서·규칙·목업·장치 폴더와, 루트 파일 중 코어 기본 목록(CORE_ROOT_FILES) + harness.yaml work.root_files(프로젝트 확장 · 등재는 ADR). 그 밖의 루트 파일(package.json·main.py …)은 제품 경로다
 // 기록 자리는 lib/records.mjs(ADR→docs/decisions · RFC→research · FDR→features · HO→handoffs · 그 밖→records)
 // 선언은 없다 — 브랜치 이름이 곧 기록이다. 우회 플래그 없음. 자기 검사: --self-test
-import { execSync } from 'node:child_process';
-import { git as runGit } from './lib/run.mjs';   // 셸 없는 호출
+import { git as runGit } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -140,7 +139,7 @@ export function stagedPaths(cwd, base = 'main') {
   // 병합 커밋(MERGE_HEAD) 중이고 들어오는 쪽이 기준 브랜치(base · origin/base)면, 그 판과 같은 파일(main에서 그대로 들어온 남의 기록 · 코드)은
   // 이 브랜치의 변경이 아니다 — 들어오는 판 대비로 달라진 것(이 브랜치 몫 · 충돌 해소 · 들어온 것을 되돌리거나 뺀 것)을 판정한다(실증 O27: 쌓은 브랜치가 main을 merge로 받는 길이 막혔다).
   // HEAD 대비와 교집합을 내면 「들어온 남의 기록을 되돌림 · 인덱스에서 뺌」이 HEAD와 같아져 빠졌다(리뷰 P2) — 들어온 판 대비 전부를 본다
-  let mh = ''; try { mh = execSync('git rev-parse -q --verify MERGE_HEAD', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return all; }
+  let mh = ''; try { mh = runGit(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { quiet: true }); } catch { return all; }
   const fromBase = [base, `origin/${base}`].some((b) => { try { runGit(cwd, ['merge-base', '--is-ancestor', mh, b], { quiet: true }); return true; } catch { return false; } });
   if (!fromBase) return all;   // 기준 브랜치가 아닌 것을 병합 — 들어오는 변경 전부가 이 브랜치 몫(지금처럼)
   return list([mh]);
@@ -158,6 +157,7 @@ export function precommit(root, { branch, staged, finishing = false }) {
 const IS_MAIN = Boolean(process.argv[1]) && /check-branch-record\.mjs$/.test(process.argv[1]);
 if (IS_MAIN) {
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const cases = [
     [{ branch: 'main', staged: ['docs/decisions/ADR-260101-x.md', 'rules/product.md'] }, 0],
     [{ branch: 'main', staged: ['src/a.ts'] }, 1],
@@ -296,7 +296,7 @@ if (process.argv.includes('--self-test')) {
 }
 
 const g = (args) => runGit(ROOT, args, { quiet: true });
-let branch = ''; try { branch = g('branch --show-current'); } catch { process.exit(0); }
+let branch = ''; try { branch = g(['branch', '--show-current']); } catch { process.exit(0); }
 if (!branch) process.exit(0);   // detached — 병합·리베이스 중간 상태는 판정하지 않는다
 const problems = precommit(ROOT, { branch, staged: stagedPaths(ROOT, workOf(ROOT).base || 'main'), finishing: process.env.HARNESS_WORK_FINISH === '1' });
 if (problems.length) { console.log('[check-branch-record] ' + problems.join('\n[check-branch-record] ')); process.exit(1); }

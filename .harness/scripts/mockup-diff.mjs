@@ -20,9 +20,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statS
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { execSync } from 'node:child_process';
-import { execFileSync } from 'node:child_process';
-import { node as runNode } from './lib/run.mjs';   // 셸 없는 호출(lint ㉔)
+import { node as runNode, git as runGit, gh as runGh, npm as runNpm } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { RECORD_DIRS, recordDir } from './lib/records.mjs';
 import { findReference, refPath } from './lib/refs.mjs';
 import { fetchSource, readUpstream } from './lib/upstream.mjs';
@@ -163,7 +161,7 @@ export function buildConfig(root, fdrId, { states = [], origin, cfg = mockupConf
 /** backstop jsonReport + 캡처 → evidence/mockup-diff/rev<N>/results.json. 구현 캡처 전건, 기준본·diff는 초과 건만 */
 export function record(root, fdrId, { report, built, agent = '(모델 미확인)', cfg = mockupConfig(root), fontsDir }) {
   const dir = fdrDirOf(root, fdrId); const rev = built.rev.rev; const out = evidenceDir(dir, rev); mkdirSync(out, { recursive: true });
-  let commit = ''; try { commit = execSync('git rev-parse HEAD', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* git 밖 */ }
+  let commit = ''; try { commit = runGit(root, ['rev-parse', 'HEAD'], { quiet: true }); } catch { /* git 밖 */ }
   const results = { _about: '목업 대조 실행 기록 — mockup-diff.mjs run이 쓴다. 손 편집 금지(게이트가 캡처 해시를 대조한다). 수치는 backstop이 낸 그대로(반올림·"diff=0" 표기 금지)', fdr: fdrId, rev, runAt: new Date().toISOString(), commit, agent, engine: 'backstopjs/playwright', originEnv: cfg.originEnv, viewport: `${cfg.viewport.width}x${cfg.viewport.height}`, threshold: cfg.threshold, scenarios: [], summary: { run: 0, pass: 0, fail: 0, error: 0, excluded: 0 } };
   const revFiles = readRev(dir).files;
   for (const s of built.excluded) { results.scenarios.push({ state: s.state, status: 'excluded', excluded: s.excluded }); results.summary.excluded++; }
@@ -204,7 +202,7 @@ export function engineCandidates(root) {
   const out = [];
   if (process.env.HARNESS_BACKSTOP) out.push({ from: 'HARNESS_BACKSTOP', dir: process.env.HARNESS_BACKSTOP });
   out.push({ from: '프로젝트', dir: root }, { from: '~/.harness/tools', dir: TOOLS_DIR });
-  try { out.push({ from: 'npm -g', dir: dirname(execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()) }); } catch { /* npm 없음 */ }
+  try { out.push({ from: 'npm -g', dir: dirname(String(runNpm(process.cwd(), ['root', '-g'], { quiet: true })).trim()) }); } catch { /* npm 없음 */ }
   return out;
 }
 export function loadBackstop(root) {
@@ -217,9 +215,9 @@ export function loadBackstop(root) {
 export function installEngine(dir = TOOLS_DIR) {
   mkdirSync(dir, { recursive: true });
   if (!existsSync(join(dir, 'package.json'))) writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'harness-tools', private: true, description: '하네스C 공용 엔진 — 프로젝트가 아니라 PC에 한 번 (mockup-diff.mjs engine --install)' }, null, 2) + '\n');
-  execSync('npm install backstopjs', { cwd: dir, stdio: 'inherit' });
+  runNpm(dir, ['install', 'backstopjs'], { stdio: 'inherit' });
   const req = createRequire(join(dir, 'package.json'));
-  execFileSync(process.execPath, [join(dirname(req.resolve('playwright/package.json')), 'cli.js'), 'install', 'chromium'], { stdio: 'inherit', windowsHide: true });
+  runNode(process.cwd(), [join(dirname(req.resolve('playwright/package.json')), 'cli.js'), 'install', 'chromium'], { stdio: 'inherit' });
   return dir;
 }
 export async function run(root, fdrId, { states = [], agent = '(모델 미확인)', backstop } = {}) {
@@ -281,12 +279,12 @@ export function initMockup(root, mode, { name, from, gh = true, owner } = {}) {
   if (existsSync(dst)) throw new Error(`이미 있다: ${rel}`);
   let created = 'copy';
   if (mode === 'separate' && !from && gh) {
-    try { execSync('gh auth status', { stdio: 'ignore' }); const repo = `${owner || execSync('gh api user -q .login', { encoding: 'utf8' }).trim()}/${name}-mockups`; execFileSync('gh', ['repo', 'create', repo, '--template', 'mathjjang/harnessC-mockup-template', '--private', '--clone'], { cwd: dirname(dst), stdio: 'inherit', windowsHide: true }); created = `gh:${repo}`; } catch { /* gh 없음·실패 → clone 경로 */ }
+    try { runGh(process.cwd(), ['auth', 'status'], { quiet: true }); const repo = `${owner || String(runGh(process.cwd(), ['api', 'user', '-q', '.login'])).trim()}/${name}-mockups`; runGh(dirname(dst), ['repo', 'create', repo, '--template', 'mathjjang/harnessC-mockup-template', '--private', '--clone'], { stdio: 'inherit' }); created = `gh:${repo}`; } catch { /* gh 없음·실패 → clone 경로 */ }
   }
-  if (!existsSync(dst)) { mkdirSync(dirname(dst), { recursive: true }); const label = fetchTemplate(root, dst, from); if (mode === 'separate') { execSync('git init -q -b main', { cwd: dst }); created = `clone ${label} (원격 없음 — GitHub에 비공개 저장소를 만들어 push)`; } else created = `copy ${label}`; }
+  if (!existsSync(dst)) { mkdirSync(dirname(dst), { recursive: true }); const label = fetchTemplate(root, dst, from); if (mode === 'separate') { runGit(dst, ['init', '-q', '-b', 'main']); created = `clone ${label} (원격 없음 — GitHub에 비공개 저장소를 만들어 push)`; } else created = `copy ${label}`; }
   if (existsSync(join(dst, 'init.mjs'))) runNode(dst, ['init.mjs', '--name', name], { quiet: true });
   if (mode === 'embedded') { for (const d of ['.claude', '.agents', '.gemini', 'CLAUDE.md', 'GEMINI.md', '.gitignore', '.gitattributes']) rmSync(join(dst, d), { recursive: true, force: true }); }
-  else execSync('git config core.hooksPath scripts/git-hooks', { cwd: dst, stdio: 'ignore' });
+  else runGit(dst, ['config', 'core.hooksPath', 'scripts/git-hooks'], { quiet: true });
   // separate도 read-write지만 writable: [qa/]뿐 — 개발은 검수 건의 resolution.md만 쓴다(guard-reference). 목업·정책은 그 저장소에서만
   const ref = registerMockupRef(root, { path: rel, mode: 'read-write', writable: mode === 'embedded' ? undefined : ['qa/'], embedded: mode === 'embedded' });
   return { mode, path: rel, created, ref };

@@ -6,8 +6,8 @@
 //   거부: 그 밖의 저장소 안 경로로 향하는 리다이렉션·tee·touch·mkdir·cp·mv·rm·sed -i, 그리고 git 커밋·히스토리·의존성 변경(FORBIDDEN_RE)
 //   한계: 변수 전개·프로그램 내부 쓰기(node -e)는 잡지 않는다.
 // 자기 검사: node .claude/hooks/guard-role-write.mjs --self-test
-import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { git as runGit } from '../../.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { writeTargets, destructiveTargets, FORBIDDEN_RE } from '../../.harness/scripts/lib/write-targets.mjs';
 
@@ -84,7 +84,7 @@ if (!role) process.exit(0);
 let raw = ''; try { raw = readFileSync(0, 'utf8'); } catch { /* */ }
 let input = {}; try { input = JSON.parse(raw || '{}'); } catch { process.exit(0); }
 const cwd = input.cwd || process.cwd();
-let root = cwd; try { root = execSync('git rev-parse --show-toplevel', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* git 밖 */ }
+let root = cwd; try { root = runGit(cwd, ['rev-parse', '--show-toplevel'], { quiet: true }); } catch { /* git 밖 */ }
 const reason = judge(role, input.tool_name || '', input.tool_input || {}, { root, cwd, scratchpad: input.scratchpad_dir || process.env.CLAUDE_SCRATCHPAD_DIR || '' });
 if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `[guard-role-write] ${reason}` } }));
 process.exit(0);

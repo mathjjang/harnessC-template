@@ -5,14 +5,13 @@
 //   다른 개발자가 병합한 기록 · 규칙 · 요구를 모른 채 시작하지 않게(ADR-261116-session-sync-base). 네트워크 없음 · 인증 실패 · 시간 초과(5초)는 한 줄 알리고 넘어간다. HARNESS_NO_FETCH=1이면 하지 않는다.
 // --json: 기계 출력 한 줄(계약 harnessc.status/1 — ADR-261201-script-json). 글 카드는 그대로.
 // --self-test: 빈 저장소 모형에서 출력이 나오는지 · base 받기(받음 · 앞섬 · 갈라짐 · 겹침 · origin 없음 · 다른 브랜치)를 확인.
-import { execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseReferences, refPath, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { listRecords, recordDir } from './lib/records.mjs';
 import { hooksPathNote } from './lib/gates.mjs';
-import { git as runGit, node as runNode, SAFE_REF } from './lib/run.mjs';   // 셸 없는 호출(보안 — base는 저장소 내용)
+import { git as runGit, node as runNode, SAFE_REF } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { checkShape } from './lib/json-contract.mjs';
 
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -108,7 +107,7 @@ export function statusData(root) {
   const wtDir = ((hy.match(/^work:[^\n]*\n((?:[ \t]+.*\n?)*)/m) || [])[1] || '').match(/^\s*dir:\s*(\S+)/m)?.[1] || '.worktrees';
   const wts = existsSync(join(root, wtDir)) ? readdirSync(join(root, wtDir)).filter((n) => existsSync(join(root, wtDir, n, '.git'))) : [];
   const stale = wts.filter((n) => { const h = rd(join(root, recordDir(n), n, 'manifest.yaml')) || rd(join(root, recordDir(n), n, 'fdr.md')) || rd(join(root, recordDir(n), n, 'rfc.md')); return /^(closed|abandoned|concluded)$/i.test(yamlScalar(h, 'status') || (h.match(/^- 상태:\s*(\S+)/m) || [])[1] || ''); });
-  let clutter; try { clutter = execSync('node .harness/scripts/check-clutter.mjs --report', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { clutter = '잡동사니: (check-clutter 없음)'; }
+  let clutter; try { clutter = String(runNode(root, ['.harness/scripts/check-clutter.mjs', '--report'], { quiet: true })).trim(); } catch { clutter = '잡동사니: (check-clutter 없음)'; }
   return {
     schema: 'harnessc.status/1',
     harness: yamlScalar(hy, 'harness') || null, tier: yamlScalar(hy, 'tier') || null,
@@ -146,12 +145,12 @@ export function syncBase(root, { timeout = 5000 } = {}) {
   const env = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' };
   const g = (args, t = 3000) => runGit(root, args, { timeout: t, env });   // 인자 배열(셸 없음 — lib/run.mjs)
   if (!SAFE_REF.test(base)) return `⚠ harness.yaml work.base(${JSON.stringify(base)})가 브랜치 이름 꼴이 아니다 — 원격을 받지 않았다`;
-  try { g('rev-parse --is-inside-work-tree'); g('remote get-url origin'); } catch { return ''; }
+  try { g(['rev-parse', '--is-inside-work-tree']); g(['remote', 'get-url', 'origin']); } catch { return ''; }
   try { g(['fetch', '-q', 'origin', base], timeout); }
   catch (e) { return `원격: origin/${base}를 받지 못함(${e.signal === 'SIGTERM' || /ETIMEDOUT/.test(String(e.code)) ? '시간 초과' : '네트워크 · 인증'}) — 최신이 아닐 수 있다. git pull 뒤 시작`; }
   let behind = 0, ahead = 0;
   try { [behind, ahead] = g(['rev-list', '--left-right', '--count', `origin/${base}...${base}`]).split(/\s+/).map(Number); } catch { return ''; }
-  let head = ''; try { head = g('symbolic-ref -q --short HEAD'); } catch { /* detached */ }
+  let head = ''; try { head = g(['symbolic-ref', '-q', '--short', 'HEAD']); } catch { /* detached */ }
   if (!behind && !ahead) return '';
   if (behind && ahead) return `⚠ 원격: ${base}가 origin과 갈라짐(뒤 ${behind} · 앞 ${ahead}) — 받지 않았다. 병합 · 푸시를 정리한 뒤 시작`;
   if (ahead) return `원격: ${base}가 origin보다 ${ahead} 앞 — 푸시 안 됨`;
@@ -164,6 +163,7 @@ export function syncBase(root, { timeout = 5000 } = {}) {
 export function refreshLocalIndexes(root) { try { const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) runNode(root, [bi, '--root', root, '--local'], { quiet: true, timeout: 20000 }); } catch { /* */ } }
 
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const out = card(ROOT);
   const n = out.split('\n').length;
   let ok = /harnessC/.test(out) && n >= 5 && n <= 8;

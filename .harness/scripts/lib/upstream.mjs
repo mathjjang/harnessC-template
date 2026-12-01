@@ -1,8 +1,7 @@
 // upstream.mjs — 템플릿 출처 해석 (sync-core · mockup-diff init · harness-status가 공유). 사유 — 판정은 호출자가 한다.
 // 출처 표기: <로컬 경로> | <git 주소>[@<태그·브랜치>] | <owner>/<repo>[@<ref>] (GitHub) | gh:<owner>/<repo>[@<ref>]
 // harness.yaml `upstream:` — repo · ref(릴리스 태그) · mockup_repo · mockup_ref. 인자 없는 sync-core가 repo@ref를 받는다.
-import { execSync } from 'node:child_process';
-import { git as runGit, SAFE_REF } from './run.mjs';
+import { git as runGit, SAFE_REF } from './run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -30,12 +29,12 @@ export function parseSource(spec, { cwd = process.cwd() } = {}) {
 /** 출처를 읽을 수 있는 폴더로 — git이면 임시 폴더에 shallow clone. 반환 { dir, label, sha, cleanup() } */
 export function fetchSource(spec, opts = {}) {
   const src = parseSource(spec, opts);
-  if (src.kind === 'path') { let sha = ''; try { sha = execSync('git rev-parse HEAD', { cwd: src.path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* git 아님 */ } return { dir: src.path, label: src.path, sha, cleanup() {} }; }
+  if (src.kind === 'path') { let sha = ''; try { sha = runGit(src.path, ['rev-parse', 'HEAD'], { quiet: true }); } catch { /* git 아님 */ } return { dir: src.path, label: src.path, sha, cleanup() {} }; }
   const dir = mkdtempSync(join(tmpdir(), 'harness-upstream-'));
   if (/^-/.test(src.url) || (src.ref && !SAFE_REF.test(src.ref))) { rmSync(dir, { recursive: true, force: true }); throw new Error(`출처 값이 이상하다(url은 -로 시작하지 않고 ref는 브랜치 · 태그 이름 꼴): ${src.url}${src.ref ? '@' + src.ref : ''}`); }
   try { runGit(process.cwd(), ['clone', '-q', '--depth', '1', ...(src.ref ? ['--branch', src.ref] : []), '--', src.url, dir], { quiet: false }); }   // 인자 배열(셸 없음)
   catch (e) { rmSync(dir, { recursive: true, force: true }); throw new Error(`clone 실패: ${src.url}${src.ref ? '@' + src.ref : ''} — ${String(e.stderr || e.message).trim().split('\n').pop()}`); }
-  const sha = execSync('git rev-parse HEAD', { cwd: dir, encoding: 'utf8' }).trim();
+  const sha = runGit(dir, ['rev-parse', 'HEAD']);
   return { dir, label: `${src.url}@${src.ref || 'HEAD'}`, sha, cleanup() { rmSync(dir, { recursive: true, force: true }); } };
 }
 
@@ -50,6 +49,7 @@ export function latestTag(spec, opts = {}) {
 export const cmpVer = (a, b) => { const p = (x) => String(x).replace(/^v/, '').split('.').map(Number); const [x, y] = [p(a), p(b)]; for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 
 if (process.argv[1] && /upstream\.mjs$/.test(process.argv[1]) && process.argv.includes('--self-test')) {
+  const { execSync } = await import('./selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const { mkdirSync, writeFileSync } = await import('node:fs');
   const fails = [];
   const t = mkdtempSync(join(tmpdir(), 'upstream-st-'));

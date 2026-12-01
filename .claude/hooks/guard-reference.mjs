@@ -8,8 +8,8 @@
 //                            ③ ask_words(기본 원가·공수·내부 판단)가 있으면 사람에게 묻는다(ask)
 // 막지 않는 것: 개발 저장소 안 · 등록되지 않은 경로 · mode: read-write이면서 trust가 external이 아닌 저장소
 // 자기 검사: node .claude/hooks/guard-reference.mjs --self-test
-import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { git as runGit } from '../../.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { isAbsolute, relative, resolve, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseReferences, refPath } from '../../.harness/scripts/lib/refs.mjs';
@@ -86,7 +86,7 @@ let input = {}; try { input = JSON.parse(raw || '{}'); } catch { process.exit(0)
 const tool = input.tool_name || '';
 if (!/^(Write|Edit|NotebookEdit|Bash)$/.test(tool)) process.exit(0);
 const cwd = input.cwd || process.cwd();
-let root = cwd; try { root = execSync('git rev-parse --show-toplevel', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* git 밖 */ }
+let root = cwd; try { root = runGit(cwd, ['rev-parse', '--show-toplevel'], { quiet: true }); } catch { /* git 밖 */ }
 const hyPath = resolve(root, 'harness.yaml');
 const hy = existsSync(hyPath) ? readFileSync(hyPath, 'utf8') : (existsSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../harness.yaml')) ? readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../harness.yaml'), 'utf8') : '');
 const refs = parseReferences(hy);

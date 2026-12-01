@@ -10,8 +10,8 @@
 // 막지 않는 것: 기존 파일 편집 · 허용 구역 · node_modules/.git · 저장소 밖 경로(scratchpad 포함)
 // 설정: harness.yaml `scratch:` 또는 .harness/scripts/clutter-config.json (없으면 기본값). 우회 플래그 없음 — 갈 곳을 바꾸는 것이 시정이다.
 // 자기 검사: node .claude/hooks/guard-scratch.mjs --self-test
-import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { git as runGit } from '../../.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { writeTargets } from '../../.harness/scripts/lib/write-targets.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
@@ -34,7 +34,7 @@ function loadConfig(root) {
   return cfg;
 }
 function trackedRoot(root) {
-  try { return new Set(execSync('git -c core.quotepath=false ls-files --cached --others --exclude-standard', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).split('\n').filter(Boolean).map((p) => p.split('/')[0])); } catch { return new Set(); }
+  try { return new Set(runGit(root, ['-c', 'core.quotepath=false', 'ls-files', '--cached', '--others', '--exclude-standard'], { quiet: true, raw: true }).split('\n').filter(Boolean).map((p) => p.split('/')[0])); } catch { return new Set(); }
 }
 
 /** 경로 하나를 판정한다. 반환 null = 허용, 문자열 = 거부 사유 */
@@ -90,7 +90,7 @@ if (process.argv.includes('--self-test')) {
 let raw = ''; try { raw = readFileSync(0, 'utf8'); } catch { /* */ }
 let input = {}; try { input = JSON.parse(raw || '{}'); } catch { process.exit(0); }
 const cwd = input.cwd || process.cwd();
-let root = cwd; try { root = execSync('git rev-parse --show-toplevel', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* git 밖 */ }
+let root = cwd; try { root = runGit(cwd, ['rev-parse', '--show-toplevel'], { quiet: true }); } catch { /* git 밖 */ }
 const ctx = { root, cwd, scratchpad: input.scratchpad_dir || process.env.CLAUDE_SCRATCHPAD_DIR || '', config: loadConfig(root), tracked: trackedRoot(root) };
 const tool = input.tool_name || '';
 const ti = input.tool_input || {};

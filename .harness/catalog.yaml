@@ -130,7 +130,8 @@ tools:
     command: (라이브러리) .harness/scripts/lib/run.mjs
     enforcement: gate
     self_test: node .harness/scripts/lib/run.mjs --self-test
-    rule: 외부 명령(git · node · gh)을 셸 없이 인자 배열로 부른다 · 설정 값(work.base · work.dir · references ref) 거르기(SAFE_REF · SAFE_DIR — 인자 주입 · 메타 문자 · 상위 폴더 거부). 경로 · 브랜치 · 설정 · 커밋 메시지가 셸 문자열에 들어가 명령이 되던 길을 막는다(harnessC-template #29 · #30 보안 리뷰). 집행 lint ㉔(코어 스크립트의 셸 문자열 명령 — execSync · sh 템플릿의 ${…} · 문자열 잇기 · child_process.exec · shell 옵션 — 면제는 줄 끝 // shell-ok: <이유>만)
+    child_process_allow: [.harness/scripts/lib/run.mjs, .harness/scripts/lib/project-command.mjs, .harness/scripts/lib/selftest-shell.mjs]
+    rule: 외부 명령(git · node · gh · npm)을 셸 없이 인자 배열로 부르는 유일한 자리 — 셸 · shell 옵션 · 문자열 명령 · 셸 실행 파일을 거부한다 · 설정 값(work.base · work.dir · references ref) 거르기(SAFE_REF · SAFE_DIR — 인자 주입 · 메타 문자 · 상위 폴더 거부). 경로 · 브랜치 · 설정 · 커밋 메시지가 셸 문자열에 들어가 명령이 되던 길을 막는다(harnessC-template #29 · #30 보안 리뷰). 집행 lint ㉔(구조 게이트 — 코어 스크립트 .harness/scripts · .claude/hooks · init.mjs는 child_process를 이 파일만 쓴다. 예외는 child_process_allow의 파일만: project-command.mjs(harness.yaml work.setup — 프로젝트가 정한 셸 명령) · selftest-shell.mjs(self-test 임시 저장소 도우미 — 블록 안 await import로만). 보조로 줄 단위 셸 문자열 · shell 옵션 · 문자열 명령도 본다. 한계: 모듈 이름을 실행 중에 만들어 동적 import하는 꼴은 정적으로 못 잡는다 — 리뷰가 하한)
   - name: json-contract.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/json-contract.mjs

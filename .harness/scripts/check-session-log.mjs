@@ -2,8 +2,8 @@
 // check-session-log.mjs — Stop 훅. 오늘 커밋·수정이 닿은 기록 폴더(docs/<자리>/<ID>/ — lib/records.mjs)의 세션 로그에 오늘자 행이 없으면 경고한다.
 // 로그 자리: 폴더의 session-log.md(standard FDR) 또는 본문 안 "## 세션 로그" 표(lite fdr.md · rfc.md). 둘 다 없는 기록(HO·MTG)은 검사하지 않는다.
 // 차단하지 않는다(exit 0 + systemMessage). 강제 등급: report.
-import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { git as runGit } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RECORD_PATH_RE } from './lib/records.mjs';
@@ -44,7 +44,7 @@ if (DIRECT && process.argv.includes('--self-test')) {
 // Stop 훅 본체 — 직접 실행할 때만(work.mjs finish가 findMissing을 가져다 쓴다)
 if (DIRECT && !process.argv.includes('--self-test')) {
   let changed = [];
-  try { changed = execSync('git -c core.quotepath=false status --porcelain --untracked-files=all', { cwd: ROOT, encoding: 'utf8' }).split('\n').map((l) => l.slice(3).trim()).filter(Boolean); } catch { /* git 없음 */ }
+  try { changed = runGit(ROOT, ['-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all'], { raw: true }).split('\n').map((l) => l.slice(3).trim()).filter(Boolean); } catch { /* git 없음 */ }
   const missing = findMissing(ROOT, changed);
   if (missing.length) console.log(JSON.stringify({ systemMessage: `세션 로그 미기록: ${missing.join(', ')} — session-log.md에 오늘 행(완료·가설·미결·재개점)을 남기라 (.harness/HARNESS.md §8)` }));
   process.exit(0);

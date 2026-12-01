@@ -9,8 +9,8 @@
 //   ⑧ 판정 뒤 제품 코드 — 판정(판정 줄 · 리뷰어 · 「판정 기준:」 줄)이 마지막으로 바뀐 커밋에 제품 경로가 섞였거나, 그 뒤 커밋이 바꾼 제품 파일의 **내용**이 머리에서 판정 커밋과 다르면 판정 무효(다시 리뷰). 고쳤다 되돌림 · rebase로 해시만 바뀜은 무효가 아니다(실증 O25 · O48). 런타임과 무관한 하한:
 //   Claude Code의 리뷰어 쓰기 차단(guard-role-write)이 없는 Codex·Gemini에서도 「리뷰어가 고치고 통과」는 병합되지 않는다.
 // 검사하지 않는 것: 리뷰 내용의 타당성 — 판정이 기록됐는지·누가 했는지까지만. --self-test: 판정 파싱·PR 판정을 픽스처로.
-import { execSync, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, appendFileSync, readdirSync } from 'node:fs';
+import { git as runGit, node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { judge, fdrScope, NON_PRODUCT, nonProductOf, nonProductOfYaml, templateRep } from './check-branch-record.mjs';
@@ -178,12 +178,12 @@ export function prCheck(root, b, head) {
 }
 
 /** git을 인자 배열로 부른다(셸 없음). PR이 정하는 경로(`src/$(…).ts` 같은 이름)를 셸 문자열에 넣으면 리눅스 CI에서 명령이 된다(리뷰 #29 보안 P1) */
-function gx(args, cwd = ROOT) { try { return { ok: true, out: execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, windowsHide: true }) }; } catch (e) { return { ok: false, out: String(e.stdout || ''), err: String(e.stderr || e.message || '') }; } }
+function gx(args, cwd = ROOT) { try { return { ok: true, out: runGit(cwd, args, { raw: true }) }; } catch (e) { return { ok: false, out: String(e.stdout || ''), err: String(e.stderr || e.message || '') }; } }
 
 export function run(root = ROOT, { base = '', head = '' } = {}) {
   const results = [];
   const step = (name, r) => { results.push({ name, ...r }); console.log(`${r.ok ? '✔' : '✘'} ${name}${r.ok ? '' : '\n  ' + r.out.split('\n').slice(0, 12).join('\n  ')}`); };
-  const nd = (args) => { try { return { ok: true, out: execFileSync(process.execPath, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, windowsHide: true }).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || String(e.message) }; } };   // 인자 배열(셸 없음)
+  const nd = (args) => { try { return { ok: true, out: String(runNode(root, args)).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || String(e.message) }; } };   // 인자 배열(셸 없음)
   step('lint', nd(['.harness/scripts/lint.mjs']));
   step('생성 인덱스 최신', nd(['.harness/scripts/build-index.mjs', '--check']));
   step('런타임 입구 최신', nd(['.harness/scripts/harness-build.mjs', '--check']));
@@ -206,6 +206,7 @@ export function run(root = ROOT, { base = '', head = '' } = {}) {
 
 const IS_MAIN = process.argv[1] && /ci\.mjs$/.test(process.argv[1]);
 if (IS_MAIN && process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
   const t = mkdtempSync(join(tmpdir(), 'ci-st-')); const fails = [];
   const w = (p, s) => { mkdirSync(dirname(join(t, p)), { recursive: true }); writeFileSync(join(t, p), s); };

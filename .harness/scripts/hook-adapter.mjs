@@ -10,8 +10,8 @@
 //   기록(끄기 HARNESS_HOOK_NOLOG=1): 거부·판정 실패는 <저장소>/.scratch/harness-hook.jsonl 한 줄(런타임 · 도구 · 사유) — 거부를 따르지 않는 런타임(VS Code Local 하네스)에서는 이것이 경보다
 //   런타임별 실측(RFC-261130-runtime-neutral-enforcement §2 G · HarnessC): 입구는 거부를 지키는 것이 실측된 런타임에만 둔다(원칙 16 — Kilo Code는 거부는 지켰으나 Windows 확장의 콘솔 창 문제로 입구를 두지 않는다 · ADR-261130-remove-kilo-entry) · VS Code 내장 채팅 Local = 불리지만 거부 무시(기록만)
 // 자기 검사: node .harness/scripts/hook-adapter.mjs --self-test
-import { execSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { git as runGit, runResult } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -53,7 +53,7 @@ export function judge(calls, cwd) {
     const p = join(CORE_ROOT, '.claude', 'hooks', g);
     if (!existsSync(p)) return { deny: true, reason: `[harness] 판정 훅이 없다(.claude/hooks/${g}) — fail-closed` };
     const input = c.claudeTool === 'Bash' && updatedInput?.command ? { command: updatedInput.command } : c.input;
-    const r = spawnSync(process.execPath, [p], { cwd, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: c.claudeTool, tool_input: input, cwd }), encoding: 'utf8', timeout: 10000 });
+    const r = runResult(process.execPath, [p], { cwd, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: c.claudeTool, tool_input: input, cwd }), timeout: 10000 });
     if (r.error || (r.status !== 0 && !r.stdout)) return { deny: true, reason: `[harness] 판정 실패(${g}${r.error ? ' ' + r.error.code : ' exit ' + r.status}) — fail-closed` };
     let out = {}; try { out = JSON.parse(r.stdout || '{}'); } catch { /* 출력 없음 = 결정 없음 */ }
     const o = out.hookSpecificOutput || {};
@@ -64,7 +64,7 @@ export function judge(calls, cwd) {
   return { deny: false, updatedInput };
 }
 
-function repoRoot(cwd) { try { return execSync('git rev-parse --show-toplevel', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return cwd; } }
+function repoRoot(cwd) { try { return runGit(cwd, ['rev-parse', '--show-toplevel'], { quiet: true }); } catch { return cwd; } }
 
 /** 결과 → 출력 객체(한 객체에 런타임별 칸) */
 export function render(verdict) {
@@ -74,6 +74,7 @@ export function render(verdict) {
 }
 
 if (process.argv.includes('--self-test')) {
+  const { spawnSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   // 이 저장소 루트에서 판정만 한다(파일을 만들지 않는다). guard-scratch 규칙: 루트 임시 이름·docs/ 새 폴더 거부 · .scratch/·기존 파일 허용
   const R = CORE_ROOT; const A = (p) => join(R, p);
   const patch = (...l) => ['*** Begin Patch', ...l, '*** End Patch'].join('\n');

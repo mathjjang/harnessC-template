@@ -11,8 +11,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execSync } from 'node:child_process';
-import { node as runNode } from './lib/run.mjs';   // 셸 없는 호출(lint ㉔)
+import { node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { createInterface } from 'node:readline';
 import { ownerOf, withOwner } from './lib/records.mjs';
 import { badProductEntry } from './check-branch-record.mjs';
@@ -250,6 +249,7 @@ export async function ask(prev = {}, io) {
 
 const IS_MAIN = process.argv[1] && /setup\.mjs$/.test(process.argv[1]);
 if (IS_MAIN && process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const fails = []; const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
   const D = (raw) => derive(normalize({ name: 'p', ...raw }).answers);
   const eq = (got, want, m) => { if (JSON.stringify(got) !== JSON.stringify(want)) fails.push(`${m}: ${JSON.stringify(got)}`); };

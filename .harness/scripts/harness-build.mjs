@@ -5,7 +5,6 @@
 // 입구는 포인터다 — 절차 본문을 복사하지 않고 "런북을 읽고 따르라"만 담는다(한 정본·이중 기재 없음). 런북이 사라지면 그 입구도 지운다(생성물 표식이 있는 것만).
 // 사용: node .harness/scripts/harness-build.mjs [--check]   --check: 디스크의 입구가 생성 결과와 다르면 종료코드 1 (pre-commit)
 // --self-test: 임시 루트에서 생성·갱신·고아 제거·check를 확인.
-import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +74,7 @@ export function build(root, { check = false } = {}) {
 }
 
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const tmp = join(HERE, '..', '.build-selftest'); rmSync(tmp, { recursive: true, force: true });
   mkdirSync(join(tmp, '.harness', 'runbooks'), { recursive: true }); mkdirSync(join(tmp, 'rules', 'runbooks'), { recursive: true });
   writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: A를 한다\nargs: "<x>"\n---\n\n# A 절차\n');
