@@ -6,7 +6,7 @@
 // 언제나: ① lint ② build-index --check(추적 생성물만 — 두 *.generated.md는 로컬 전용) ③ harness-build --check ④ (템플릿 저장소면) 코어 전 self-test
 // PR일 때(head가 있으면): ⑤ 브랜치=기록 · scope — check-branch-record 판정을 PR 변경 파일 전체에 ⑥ 임시 파일 ⑦ 리뷰 판정 — fdr/*·plan/* PR은
 //   그 기록의 리뷰 판정이 `통과`(또는 `조건부` + 조건)여야 하고, risk high면 사람 사인오프가 있어야 병합 가능. 리뷰어는 구현자와 달라야 한다(리뷰어 칸 ≠ 작성 머리).
-//   ⑧ 판정 뒤 제품 코드 — 판정이 마지막으로 바뀐 커밋에 제품 경로가 섞였거나, 그 뒤 커밋이 제품 경로를 바꾸면 판정 무효(다시 리뷰). 런타임과 무관한 하한:
+//   ⑧ 판정 뒤 제품 코드 — 판정(판정 줄 · 리뷰어 · 「판정 기준:」 줄)이 마지막으로 바뀐 커밋에 제품 경로가 섞였거나, 그 뒤 커밋이 바꾼 제품 파일의 **내용**이 머리에서 판정 커밋과 다르면 판정 무효(다시 리뷰). 고쳤다 되돌림 · rebase로 해시만 바뀜은 무효가 아니다(실증 O25 · O48). 런타임과 무관한 하한:
 //   Claude Code의 리뷰어 쓰기 차단(guard-role-write)이 없는 Codex·Gemini에서도 「리뷰어가 고치고 통과」는 병합되지 않는다.
 // 검사하지 않는 것: 리뷰 내용의 타당성 — 판정이 기록됐는지·누가 했는지까지만. --self-test: 판정 파싱·PR 판정을 픽스처로.
 import { execSync } from 'node:child_process';
@@ -28,7 +28,9 @@ const frontmatter = (t) => (t.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || 
 /** 리뷰어 칸의 서브에이전트 표지 — 양식의 정해진 꼴은 「reviewer 서브에이전트 (<모델>)」. 띄어 쓴 꼴·영문(sub-agent·subagent)도 같은 표지로 본다 */
 export const SUBAGENT = /서브\s*에이전트|sub-?agent/i;
 /** 표지를 찾는 자리 — 리뷰어 줄을 ·로 나눈 조각 중 첫 조각(이름)과 「라벨:」로 시작하지 않는 조각. 「· 일자: …」「· 메모: 서브에이전트 아님」 같은 메모 조각은 보지 않는다(오탐). 「reviewer · 서브에이전트 (m)」은 그대로 잡는다 */
-export const markerPart = (line) => line.split('·').filter((seg, i) => i === 0 || !/^\s*[^\s:：]+\s*[:：]/.test(seg)).join('·');
+//  부정문 조각(「서브에이전트 아님」 · 「서브에이전트가 아니다」 · 「not a subagent」 · 「non-subagent」)도 표지가 아니다 — 라벨 없는 「· 서브에이전트 아님 ·」을 표지로 읽어 brief/report를 요구하던 결함(harnessC-vscode 조각 9 finish 3차)
+const NEG_SUBAGENT = /(서브\s*에이전트\s*(가|이|는)?\s*(아님|아니다|아닌|아니에요|아닙니다)|\bnot\s+(a\s+)?sub-?agent|\bnon-?sub-?agent|\bno\s+sub-?agent)/i;
+export const markerPart = (line) => line.split('·').filter((seg, i) => (i === 0 || !/^\s*[^\s:：]+\s*[:：]/.test(seg)) && !NEG_SUBAGENT.test(seg)).join('·');
 /** 글이 있는지 — 보이는 글자(문자 L·숫자 N·문장 부호 P·기호 S)가 하나 이상이어야 한다(증거 파일·사인오프 칸). 먼저 Default_Ignorable_Code_Point(영폭, 한글 채움 U+3164·U+115F·U+1160·U+FFA0 — 이것들은 L로 분류된다)와 점자 공백 U+2800(S)을 지운다.
  *  그래서 공백 Z·제어 Cc·서식 Cf(U+0600처럼 보이는 Cf도 — 혼자서는 글이 아니다)·사용 영역 Co·미할당 Cn·비문자(U+FFFE)·결합 문자 M(U+0300·U+20DD)만 든 값은 빈 값이다. U+1D159(악보 빈 음표머리)는 기호 S라 글로 센다 — 일반 분류로 정하고 낱글자 목록을 두지 않는다.
  *  짝 없는 서로게이트(Cs)는 파일을 UTF-8로 읽을 때 U+FFFD(S)로 바뀌어 글로 센다 */
@@ -57,13 +59,20 @@ export function reviewOf(dir) {
 
 /** ⑧ 판정 뒤 제품 코드 — commits: 오래된 것부터 [{ sha, files, added }](added: 그 커밋이 새로 만든 경로) · showAt(sha, 경로) → 그 커밋의 파일 원문. 판정(판정 줄·리뷰어)이 마지막으로 바뀐 커밋이 기준. np: 제품 경로가 아닌지(nonProductOf) */
 export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np = NON_PRODUCT) {
+  // 기준점 = 판정 줄 · 리뷰어 · 「판정 기준」 줄 중 하나라도 마지막으로 바뀐 커밋. 재리뷰가 판정 기준(커밋)만 고쳐 적어도 그 커밋이 기준이 된다(실증 O25 — 기준이 1차 판정에 머물러 재리뷰 뒤에도 무효였다)
+  const basisOf = (text) => ((text.match(/^\s*-\s*판정\s*기준[:：][^\n]*/m) || [''])[0]).trim();
   let key = ''; let at = -1;
-  commits.forEach((c, i) => { if (!c.files.includes(reviewPath)) return; const r = parseReview(showAt(c.sha, reviewPath) || '', std); const k = r.verdictLine && r.reviewer ? `${r.verdictLine}|${r.reviewer}` : ''; if (k !== key) { key = k; at = k ? i : -1; } });
+  commits.forEach((c, i) => { if (!c.files.includes(reviewPath)) return; const raw = showAt(c.sha, reviewPath) || ''; const r = parseReview(raw, std); const k = r.verdictLine && r.reviewer ? `${r.verdictLine}|${r.reviewer}|${basisOf(raw)}` : ''; if (k !== key) { key = k; at = k ? i : -1; } });
   if (at < 0) return [];
   const product = (fs) => fs.filter((f) => !np.test(f)); const p = [];
   const mixed = product(commits[at].files); if (mixed.length) p.push(`리뷰: 판정과 제품 코드를 한 커밋(${commits[at].sha.slice(0, 7)})에 섞었다: ${mixed.slice(0, 3).join(', ')} — 판정 커밋에는 리뷰 기록만`);
+  // 판정 뒤 제품 경로는 **내용**으로 본다(실증 O25 · O48): 판정 커밋과 머리의 그 파일 내용이 같으면(고쳤다 되돌림 · rebase로 해시만 바뀜) 판정 그대로.
+  // 내용이 하나라도 다르면 무효 — 판정 뒤 반영(P2 포함)은 다시 판정한다
   const later = commits.slice(at + 1).filter((c) => product(c.files).length);
-  if (later.length) p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${later.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정`);
+  const headSha = commits[commits.length - 1].sha;
+  const touched = [...new Set(later.flatMap((c) => product(c.files)))];
+  const differ = touched.filter((f) => (showAt(commits[at].sha, f) ?? '') !== (showAt(headSha, f) ?? ''));
+  if (differ.length) { const by = later.filter((c) => c.files.some((f) => differ.includes(f))); p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} — ${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」 줄을 고쳐 적는다`); }
   if (roundDir) {   // 리뷰 서브에이전트 재판정 — 마지막 제품 코드 커밋 뒤에 새 report 경로가 있어야 한다. 판정 줄만 다시 쓴 재판정을 막는다
     const isReport = (f) => f.startsWith(roundDir + '/') && /^report(-[a-z0-9-]+)?\.md$/i.test(f.slice(roundDir.length + 1));
     let last = -1; commits.forEach((c, i) => { if (i <= at && product(c.files).length) last = i; });
@@ -233,6 +242,10 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     rmSync(join(t, '.harness', 'tiers'), { recursive: true, force: true });
     // N3 — 리뷰어 줄 메모 조각의 표지는 보지 않는다 · D5 — 영폭 문자만 든 파일은 증거가 아니다
     lite('FDR-260101-subn', { verdict: '통과', reviewer: 'codex (다른 세션) · 메모: 서브에이전트 아님' }); if (PR('FDR-260101-subn').length) fails.push('메모 속 표지 오탐: ' + PR('FDR-260101-subn').join(' | '));
+    // 라벨 없는 부정문 조각도 표지가 아니다(harnessC-vscode 조각 9) · 부정이 아닌 조각은 그대로 표지
+    for (const [rv, want] of [['claude (다른 세션) · 서브에이전트 아님 · 2026-01-02', false], ['claude · 서브에이전트가 아닙니다', false], ['codex · not a subagent', false], ['codex · non-subagent review', false], ['reviewer · 서브에이전트 (haiku)', true], ['reviewer 서브에이전트 (haiku) · 메모: 아님 아님', true]]) {
+      if (SUBAGENT.test(markerPart(rv)) !== want) fails.push(`서브에이전트 표지 판별 「${rv}」: 기대 ${want}`);
+    }
     lite('FDR-260101-subz', { verdict: '통과', reviewer: 'reviewer 서브에이전트 (m)' }); SUBEV('FDR-260101-subz', 'brief.md', '\u200B\u200C\u2060\uFEFF\n'); SUBEV('FDR-260101-subz', 'report.md'); if (!NOEV('FDR-260101-subz')) fails.push('영폭 문자만인 파일을 증거로 셈');
     for (const [k, ch] of [['h', '\u3164'], ['p', '\u2800']]) { lite(`FDR-260101-subf${k}`, { verdict: '통과', reviewer: 'reviewer 서브에이전트 (m)' }); SUBEV(`FDR-260101-subf${k}`, 'brief.md', ch.repeat(3) + '\n'); SUBEV(`FDR-260101-subf${k}`, 'report.md'); if (!NOEV(`FDR-260101-subf${k}`)) fails.push(`채움 문자(U+${ch.codePointAt(0).toString(16).toUpperCase()})만인 파일을 증거로 셈`); }
     lite('FDR-260101-subw', { verdict: '통과', reviewer: 'reviewer 서브에이전트 (m)' }); SUBEV('FDR-260101-subw', 'brief.md', ' \n\t\n'); SUBEV('FDR-260101-subw', 'report.md'); if (!NOEV('FDR-260101-subw')) fails.push('공백만인 파일을 증거로 셈');
@@ -283,6 +296,14 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (!PRc([c('v1', RP), c('a3', 'harness.yaml', 'src/b/out.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('work.root_files에 넣은 하위 경로가 판정 뒤 검사에서 빠짐');
     if (PRc([c('v1', RP), c('a3', 'pyproject.toml', 'README.md')]).length) fails.push('판정 뒤 코어·확장 루트 파일 오탐');
     if (PRc([c('v1', RP), c('a4', RP), c('a5', 'src/a/x.ts'), c('v2', RP)]).length) fails.push('재판정 뒤 오탐');
+    // O25 · O48 — 판정 뒤 제품 경로는 내용으로. 경로별 원문 픽스처: k = 판정 기준 줄만 더한 재리뷰
+    { const src = { v1: 'A', a2: 'B', a3: 'A', k3: 'B', b4: 'C' };
+      const show2 = (sha, path) => (path === RP ? (sha[0] === 'v' ? judged : sha[0] === 'k' ? judged.replace('- 판정: 통과', '- 판정: 통과\n- 판정 기준: 1234abc (재리뷰 — 반영 뒤)') : blank) : src[sha] ?? '');
+      const PRd = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show2 });
+      if (PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('a3', 'src/a/x.ts')]).length) fails.push('O25 판정 뒤 고쳤다 되돌림(내용 같음) 오탐');
+      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts')]).some((x) => /판정 뒤.*src\/a\/x\.ts/.test(x))) fails.push('O48 판정 뒤 반영(내용 다름) 미차단');
+      if (PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP)]).length) fails.push('O25 재리뷰가 판정 기준 줄만 고쳐도 기준이 옮겨져야');
+      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP), c('b4', 'src/a/x.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('재리뷰 뒤 다시 바꾼 코드 미차단'); }
     // #7 서브에이전트 재판정 — 마지막 제품 코드 커밋 뒤에 새 report 경로. sha 첫 글자 w = 다시 쓴 판정 줄
     const SP = 'docs/features/FDR-260101-sub/fdr.md'; const EVD = 'docs/features/FDR-260101-sub/evidence/review'; const sj = readFileSync(join(t, SP), 'utf8');
     const sShow = (sha) => (sha[0] === 'v' ? sj : sha[0] === 'w' ? sj.replace('- 판정: 통과', '- 판정: 통과 (재판정)') : sj.replace('- 판정: 통과', '- 판정: 통과 | 재작업 | 조건부'));
