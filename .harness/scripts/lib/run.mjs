@@ -17,11 +17,27 @@ function guard(file, args, opts) {
   if (/\.(bat|cmd)$/i.test(file)) throw new Error(`run: .bat · .cmd는 cmd.exe가 해석한다 — 부르지 않는다(${file})`);
   // git의 일회 설정(-c 키=값 · --config-env)은 명령을 실행하는 키가 많다(alias.* · core.sshCommand · core.fsmonitor · *.textconv · *.driver …) — 허용 키만(#32 리뷰 P2)
   if (/^git(\.exe)?$/i.test(basename(file))) {
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]; if (!a.startsWith('-')) break;   // 하위 명령 앞의 전역 옵션만 본다
+    const allowKey = (kv, how) => { const key = String(kv ?? '').split('=')[0].toLowerCase(); if (!GIT_C_ALLOW.has(key)) throw new Error(`run: git ${how} ${key}는 허용 목록 밖이다(${[...GIT_C_ALLOW].join(' · ')})`); };
+    let i = 0;
+    for (; i < args.length; i++) {
+      const a = args[i]; if (!a.startsWith('-')) break;   // 하위 명령 앞의 전역 옵션
       if (a === '--config-env' || a.startsWith('--config-env=') || a === '--exec-path' || a.startsWith('--exec-path=')) throw new Error(`run: git ${a.split('=')[0]}는 받지 않는다`);
-      if (a === '-c') { const kv = String(args[++i] ?? ''); const key = kv.split('=')[0].toLowerCase(); if (!GIT_C_ALLOW.has(key)) throw new Error(`run: git -c ${key}는 허용 목록 밖이다(${[...GIT_C_ALLOW].join(' · ')})`); }
+      if (a === '-c') allowKey(args[++i], '-c');
       else if (a === '-C' || a === '--git-dir' || a === '--work-tree' || a === '--namespace') i++;
+    }
+    // 하위 명령 옵션 중 git이 다른 명령을 실행하게 하는 것(#32 리뷰 P2 — 재현됨): 전송 쪽 프로그램 · 템플릿(훅 복사) · clone 일회 설정 · ext/fd 전송
+    const sub = String(args[i] ?? '').toLowerCase(); const rest = args.slice(i + 1);
+    for (let j = 0; j < rest.length; j++) {
+      const a = String(rest[j]);
+      if (a === '--') break;
+      if (/^--(upload-pack|receive-pack|exec|template)(=|$)/.test(a)) throw new Error(`run: git ${sub} ${a.split('=')[0]}는 받지 않는다(다른 명령을 실행)`);
+      if (/^(ext|fd)::/i.test(a)) throw new Error(`run: git ${sub} ${a.split('::')[0]}:: 전송은 받지 않는다(명령 실행)`);
+      if (['clone', 'fetch', 'pull', 'ls-remote'].includes(sub) && /^-[A-Za-z]*u/.test(a) && !a.startsWith('--')) throw new Error(`run: git ${sub} -u(--upload-pack)는 받지 않는다`);
+      if (sub === 'clone') {
+        if (a === '-c' || a === '--config') allowKey(rest[++j], `clone ${a}`);
+        else if (a.startsWith('--config=')) allowKey(a.slice('--config='.length), 'clone --config');
+        else if (/^-c./.test(a)) allowKey(a.slice(2), 'clone -c');
+      }
     }
   }
   // 환경 변수로 들이는 git 설정 · 명령(값이 비면 끄는 뜻이라 허용)
@@ -82,7 +98,18 @@ if (process.argv[1] && /(^|[\\/])run\.mjs$/i.test(process.argv[1]) && process.ar
   if (!throws(() => runResult('sh', ['-c', 'mkdir pwn9']))) fails.push('runResult가 sh -c를 받음');
   for (const k of ['alias.st=!sh x', 'core.sshCommand=x', 'core.fsmonitor=x', 'diff.d.textconv=x', 'merge.m.driver=x', 'core.pager=x', 'credential.helper=x', 'core.hooksPath=x', 'include.path=x']) { let m = ''; try { git('.', ['-c', k, 'status'], { quiet: true }); } catch (e) { m = String(e.message); } if (!/허용 목록 밖/.test(m)) fails.push(`git -c ${k}를 받음`); }
   // git 자체도 실패할 수 있으니 거부 문구로 본다(던짐만으로는 git이 돌았는지 모른다)
-  for (const a of [['--config-env=core.pager=X', 'status'], ['--config-env', 'core.pager=X', 'status'], ['--exec-path=/tmp', '--version']]) { let m = ''; try { git('.', a, { quiet: true }); } catch (e) { m = String(e.message); } if (!/받지 않는다/.test(m)) fails.push(`git ${a[0]}를 받음`); }
+  for (const a of [['--config-env=core.pager=X', 'status'], ['--config-env', 'core.pager=X', 'status'], ['--exec-path=/tmp', '--version']]) { let m = ''; try { git('.', a, { quiet: true, timeout: 20000 }); } catch (e) { m = String(e.message); } if (!/받지 않는다/.test(m)) fails.push(`git ${a[0]}를 받음`); }
+  // 하위 명령이 다른 프로그램을 실행하게 하는 옵션 — 거부 문구로 본다(git이 돌면 표식 폴더가 생길 수 있는 값은 쓰지 않는다)
+  for (const a of [['clone', '--upload-pack=x', 'u', 'd'], ['clone', '--upload-pack', 'x', 'u', 'd'], ['clone', '-u', 'x', 'u', 'd'], ['clone', '-qu', 'x', 'u', 'd'], ['fetch', '--upload-pack=x', 'origin'], ['pull', '--upload-pack=x'], ['ls-remote', '--upload-pack=x', 'u'], ['push', '--receive-pack=x', 'origin'], ['push', '--exec=x', 'origin'], ['archive', '--remote=u', '--exec=x', 'HEAD'], ['clone', '--template=t', 'u', 'd'], ['init', '--template', 't', 'd'], ['clone', 'ext::x', 'd'], ['fetch', 'fd::3']]) {
+    let m = ''; try { git('.', a, { quiet: true, timeout: 20000 }); } catch (e) { m = String(e.message); } if (!/받지 않는다/.test(m)) fails.push(`git ${a.join(' ')}를 받음`);
+  }
+  for (const a of [['clone', '-c', 'core.sshCommand=x', 'u', 'd'], ['clone', '--config', 'core.fsmonitor=x', 'u', 'd'], ['clone', '--config=alias.x=!y', 'u', 'd'], ['clone', '-ccore.pager=x', 'u', 'd']]) {
+    let m = ''; try { git('.', a, { quiet: true, timeout: 20000 }); } catch (e) { m = String(e.message); } if (!/허용 목록 밖/.test(m)) fails.push(`git ${a.join(' ')}를 받음`);
+  }
+  // 허용: push -u(업스트림) · clone -c 허용 키 · -- 뒤 경로
+  for (const a of [['push', '-u', '--dry-run', 'nowhere-remote', 'HEAD'], ['clone', '-c', 'core.autocrlf=false', 'nowhere-src', 'nowhere-dst'], ['log', '-1', '--', '--upload-pack=x']]) {
+    try { git('.', a, { quiet: true, timeout: 20000 }); } catch (e) { if (/받지 않는다|허용 목록 밖/.test(String(e.message))) fails.push(`git ${a.join(' ')}를 거부함`); }
+  }
   if (throws(() => git('.', ['-c', 'core.quotepath=false', 'rev-parse', '--git-dir'], { quiet: true }))) { /* git 밖이면 실패는 정상 — 거부(던짐)는 TypeError/Error 문구로 본다 */ }
   try { git('.', ['-c', 'user.name=t', '-c', 'core.quotepath=false', '--version']); } catch (e) { if (/허용 목록 밖|받지 않는다/.test(e.message)) fails.push('허용 키 -c를 거부함'); }
   // 시험 도우미 문지기(#32 리뷰 P1) — 직접 --self-test로 실행한 진입점만 쓴다
@@ -105,6 +132,6 @@ if (process.argv[1] && /(^|[\\/])run\.mjs$/i.test(process.argv[1]) && process.ar
   // 설정 값 거르기 — 인자 주입(-로 시작) · 셸 메타 문자 · 상위 폴더
   for (const [v, ok] of [['main', true], ['release/1.2', true], ['origin/main', true], ['--upload-pack=x', false], ['-x', false], ['a b', false], ['m$(x)', false], ['a;b', false], ['a..b', false], ['a/', false], ['x.lock', false], ['"main"', false], ['', false]]) if (SAFE_REF.test(v) !== ok) fails.push(`SAFE_REF ${JSON.stringify(v)} 기대 ${ok}`);
   for (const [v, ok] of [['.worktrees', true], ['work/trees', true], ['..', false], ['../x', false], ['a/../b', false], ['-x', false], ['a/-b', false], ['a b', false], ['/abs', false], ['a\\b', false], ['$(x)', false]]) if (SAFE_DIR.test(v) !== ok) fails.push(`SAFE_DIR ${JSON.stringify(v)} 기대 ${ok}`);
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (메타 문자 이름 · 커밋 메시지 그대로 · 셸 해석 없음 · 셸 거부(문자열 명령 · shell 값/변수 · 셸 실행 파일 11 · sh -c) · git -c 거부 9 · --config-env/--exec-path · 환경 변수 거부 5(편집기는 true만) · 시험 도우미 문지기 4 · 설정 값 거르기 ref 13 · dir 11)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (메타 문자 이름 · 커밋 메시지 그대로 · 셸 해석 없음 · 셸 거부(문자열 명령 · shell 값/변수 · 셸 실행 파일 11 · sh -c) · git -c 거부 9 · --config-env/--exec-path · 하위 명령 전송 옵션 거부 14 · clone -c 4 · 허용 3 · 환경 변수 거부 5(편집기는 true만) · 시험 도우미 문지기 4 · 설정 값 거르기 ref 13 · dir 11)');
   process.exit(fails.length ? 1 : 0);
 }
