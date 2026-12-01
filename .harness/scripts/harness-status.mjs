@@ -101,7 +101,7 @@ export function statusData(root) {
   const wtDir = ((hy.match(/^work:[^\n]*\n((?:[ \t]+.*\n?)*)/m) || [])[1] || '').match(/^\s*dir:\s*(\S+)/m)?.[1] || '.worktrees';
   const wts = existsSync(join(root, wtDir)) ? readdirSync(join(root, wtDir)).filter((n) => existsSync(join(root, wtDir, n, '.git'))) : [];
   const stale = wts.filter((n) => { const h = rd(join(root, recordDir(n), n, 'manifest.yaml')) || rd(join(root, recordDir(n), n, 'fdr.md')) || rd(join(root, recordDir(n), n, 'rfc.md')); return /^(closed|abandoned|concluded)$/i.test(yamlScalar(h, 'status') || (h.match(/^- 상태:\s*(\S+)/m) || [])[1] || ''); });
-  let clutter; try { clutter = execSync('node .harness/scripts/check-clutter.mjs --report', { cwd: root, encoding: 'utf8' }).trim(); } catch { clutter = '잡동사니: (check-clutter 없음)'; }
+  let clutter; try { clutter = execSync('node .harness/scripts/check-clutter.mjs --report', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { clutter = '잡동사니: (check-clutter 없음)'; }
   return {
     schema: 'harnessc.status/1',
     harness: yamlScalar(hy, 'harness') || null, tier: yamlScalar(hy, 'tier') || null,
@@ -200,6 +200,20 @@ if (process.argv.includes('--self-test')) {
   if (sfail.length) ok = false;
   // --json 계약(harnessc.status/1): 첫 키 schema · 필수 키 · 글 카드와 같은 원천 · CLI가 한 줄 JSON을 낸다
   const jfail = [];
+  // 활성 FDR이 있는 모형 — 템플릿 자신은 activeFdrs가 []라 원소 모양이 검사되지 않았다(리뷰 잔여 P1). 원소 키 · stage · resume(찌꺼기 뗌 · 없으면 null)까지
+  { const { mkdtempSync, mkdirSync: md, writeFileSync: wf, rmSync: rm } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const t = mkdtempSync(join(tmpdir(), 'status-fdr-'));
+    try {
+      md(join(t, 'docs', 'features', 'FDR-000000-a'), { recursive: true }); md(join(t, 'docs', 'features', 'FDR-000000-b'), { recursive: true });
+      wf(join(t, 'harness.yaml'), 'harness: 0\ntier: S\n');
+      wf(join(t, 'docs', 'features', 'FDR-000000-a', 'manifest.yaml'), 'id: FDR-000000-a\nstatus: in-progress\ncurrent_stage: 2\n');
+      wf(join(t, 'docs', 'features', 'FDR-000000-a', 'session-log.md'), '| 날짜 | 재개점: §2 구현 | 남은 일 |\n');
+      wf(join(t, 'docs', 'features', 'FDR-000000-b', 'fdr.md'), '---\nid: FDR-000000-b\nstatus: draft\n---\n# b\n');
+      const d = statusData(t); jfail.push(...checkShape(d, 'harnessc.status/1').map((e) => '활성 FDR 모형: ' + e));
+      const a = d.activeFdrs.find((f) => f.id === 'FDR-000000-a'); const b = d.activeFdrs.find((f) => f.id === 'FDR-000000-b');
+      if (!a || a.status !== 'in-progress' || a.stage !== '2' || a.resume !== '§2 구현' || !b || b.stage !== null || b.resume !== null) jfail.push('activeFdrs 원소 값: ' + JSON.stringify(d.activeFdrs));
+    } catch (e) { jfail.push('활성 FDR 모형 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
+    rm(t, { recursive: true, force: true }); }
   { const d = statusData(ROOT); jfail.push(...checkShape(d, 'harnessc.status/1'));   // 정확한 키 집합(중첩 포함) — lib/json-contract.mjs
     if (card(ROOT, d) !== out) jfail.push('글 카드 ≠ 데이터로 그린 카드');
     try { const j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${ROOT}" --json`, { encoding: 'utf8', env: { ...process.env, HARNESS_NO_FETCH: '1' } }).trim());
