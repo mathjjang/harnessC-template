@@ -19,7 +19,7 @@
 // --self-test: 위반 표본에서 각 검사가 실제로 잡히는지 확인.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execSync } from 'node:child_process';
 import { parseReferences, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { hashCore } from './lib/core-files.mjs';
@@ -28,6 +28,8 @@ import { DOCS_DIRS, listRecords, OWNER_FROM, OWNER_RE } from './lib/records.mjs'
 import { checkMockup } from './mockup-diff.mjs';
 import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry } from './check-branch-record.mjs';
 import { checkShape } from './lib/json-contract.mjs';
+// 직접 실행일 때만 본체(lint · self-test · 종료)가 돈다 — scopeOverlap 등을 import한 도구의 프로세스가 끝나지 않게(리뷰 #22 P2)
+const IS_MAIN = Boolean(process.argv[1]) && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -84,10 +86,12 @@ function recordMain(p) {
 
 /** ⑭ 두 scope 패턴을 함께 만족하는 경로가 있는가. check-branch-record globRe와 같은 뜻:
  *  `*` · `?`는 한 마디 안(`/`를 넘지 않음) · `**`는 여러 마디 · 폴더 꼴 패턴은 자기 아래 경로도 덮는다(끝에 `/**`가 붙은 것처럼).
- *  마지막 마디가 파일 이름 꼴(확장자 — `a.css` · `*.ts`)이면 아래를 덮지 않는다 — 있을 수 없는 `a.css/x.ts` 때문에 겹친다고 보지 않게. */
+ *  마지막 마디가 **알려진 파일 확장자**(`a.css` · `*.ts`)면 아래를 덮지 않는다 — 있을 수 없는 `a.css/x.ts` 때문에 겹친다고 보지 않게.
+ *  확장자가 목록에 없는 점(`packages/lib.v2` · `docs/specs/chat.v1`)과 끝이 `/`인 패턴은 폴더다 — 모르면 겹침 쪽으로(진짜 겹침을 놓치지 않게 · 리뷰 #22 P2). */
+const FILE_EXT = new Set('ts tsx mts cts js jsx mjs cjs json jsonc md mdx txt css scss sass less html htm vue svelte astro yaml yml toml ini cfg conf env xml svg png jpg jpeg gif webp ico bmp pdf csv tsv sql py pyi rb go rs java kt kts swift c h cc cpp hpp cs fs php pl lua dart scala sh bash zsh ps1 psm1 bat cmd lock wasm map snap ipynb proto graphql gql'.split(' '));
 export function scopeOverlap(a, b) {
-  const isFile = (s) => s !== '**' && /[^.]\.[A-Za-z0-9]+$/.test(s);
-  const segs = (g) => { const x = String(g).replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean).map((s) => (s === '**' ? s : s.replace(/\*+/g, '*'))); return x.length && isFile(x[x.length - 1]) ? x : [...x, '**']; };
+  const isFile = (s) => s !== '**' && FILE_EXT.has((s.match(/[^.]\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase());
+  const segs = (g) => { const raw = String(g).replace(/\\/g, '/'); const dir = /\/$/.test(raw); const x = raw.replace(/\/+$/, '').split('/').filter(Boolean).map((s) => (s === '**' ? s : s.replace(/\*+/g, '*'))); return x.length && !dir && isFile(x[x.length - 1]) ? x : [...x, '**']; };
   const A = segs(a), B = segs(b);
   const seg = (x, y) => {   // 한 마디 glob 둘(* ?)이 같은 이름을 함께 만족하는가
     const m = new Map(); const go = (i, j) => { const k = i * 1000 + j; if (m.has(k)) return m.get(k); let r;
@@ -266,7 +270,7 @@ export function lint(root) {
   return problems;
 }
 
-if (process.argv.includes('--self-test')) {
+if (IS_MAIN && process.argv.includes('--self-test')) {
   const tmp = join(HERE, '..', '.lint-selftest'); rmSync(tmp, { recursive: true, force: true });
   for (const d of ['.harness', 'rules', 'docs/decisions', 'docs/features', 'docs/handoffs', 'docs/records', 'docs/queue', 'docs/specs/cap', 'docs/extra', 'rules/packs']) mkdirSync(join(tmp, d), { recursive: true });
   // ⑲ 부정: work.root_files에 하위 경로(src/x.ts)·역슬래시·폴더(srcd)·와일드카드·..·전각 구분자, 목록 아닌 값(해석 실패) / 양성: pyproject.toml
@@ -345,7 +349,9 @@ if (process.argv.includes('--self-test')) {
   want.push('㉓ 훅 backstop 검출 정상');
   // ⑭ 겹침 판정 단위 — [a, b, 겹침?]. `*` · `?`는 한 마디 · `**`는 여러 마디 · 패턴은 자기 아래도 덮음(globRe와 같은 뜻)
   { const T = [['ext/src/*.ts', 'ext/src/judge/**', false], ['ext/src/*.ts', 'ext/src/a.ts', true], ['ext/src/*', 'ext/src/judge/**', true], ['src/*.ts', 'src/*.css', false],
-      ['src/a/*.ts', 'src/*/b.ts', true], ['docs/x', 'docs/x/y.md', true], ['src/**/test/*.ts', 'src/api/test/a.ts', true], ['src/**/*.ts', 'src/a.css', false], ['src/a?.ts', 'src/ab.ts', true], ['src/a?.ts', 'src/abc.ts', false], ['lib/', 'lib/**', true], ['a/**', 'b/**', false]];
+      ['src/a/*.ts', 'src/*/b.ts', true], ['docs/x', 'docs/x/y.md', true], ['src/**/test/*.ts', 'src/api/test/a.ts', true], ['src/**/*.ts', 'src/a.css', false], ['src/a?.ts', 'src/ab.ts', true], ['src/a?.ts', 'src/abc.ts', false], ['lib/', 'lib/**', true], ['a/**', 'b/**', false],
+      // 리뷰 #22 P2 — 점이 든 폴더(목록에 없는 확장자) · 끝 / 는 폴더(아래를 덮음) · 알려진 확장자는 파일(아래를 덮지 않음)
+      ['packages/lib.v2', 'packages/lib.v2/x.ts', true], ['docs/specs/chat.v1', 'docs/specs/chat.v1/spec.md', true], ['src/a.css', 'src/*/x.ts', false], ['src/a.css/', 'src/a.css/x.ts', true], ['src/*.TS', 'src/*/x.ts', false]];
     const bad = T.filter(([a, b, w]) => scopeOverlap(a, b) !== w || scopeOverlap(b, a) !== w);
     if (!bad.length) p.push(`⑭ 겹침 판정 ${T.length}쌍 정상`); else console.error('⑭', bad); }
   want.push('⑭ 겹침 판정');
@@ -354,14 +360,20 @@ if (process.argv.includes('--self-test')) {
     try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${r0}" --json`, { encoding: 'utf8' }).trim()); } catch (e) { code = e.status; try { j = JSON.parse(String(e.stdout).trim()); } catch { j = null; } }
     if (j && !checkShape(j, 'harnessc.lint/1').length && j.ok === !v.length && Array.isArray(j.violations) && j.violations.join('\n') === v.join('\n') && code === (v.length ? 1 : 0)) p.push('--json 계약 harnessc.lint/1 정상'); else console.error('--json', j, code); }
   want.push('--json 계약 harnessc.lint/1 정상');
+  // import만 하면 본체가 돌지 않는다(출력 · 종료 없음)
+  { let o = ''; try { o = execSync(`"${process.execPath}" --input-type=module -e "const m = await import(process.argv[1]); console.log(typeof m.scopeOverlap)" "${pathToFileURL(fileURLToPath(import.meta.url)).href}"`, { encoding: 'utf8' }).trim(); } catch (e) { o = 'ERR ' + String(e.stdout || e.message).slice(0, 80); }
+    if (o === 'function') p.push('import 가드 정상'); else console.error('import 가드', JSON.stringify(o)); }
+  want.push('import 가드 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
   process.exit(miss.length || falsePos.length ? 1 : 0);
 }
 const root = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(HERE, '..', '..');
+if (IS_MAIN) {
 const p = lint(root);
 // --json: 기계 출력 한 줄(계약 harnessc.lint/1 — ADR-261201-script-json) · 종료 코드는 글 출력과 같다
 if (process.argv.includes('--json')) { console.log(JSON.stringify({ schema: 'harnessc.lint/1', ok: !p.length, violations: p })); process.exit(p.length ? 1 : 0); }
 if (p.length) { console.log('harness lint 위반 ' + p.length + '건:\n- ' + p.join('\n- ')); process.exit(1); }
 console.log('harness lint OK');
+}
