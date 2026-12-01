@@ -61,6 +61,8 @@ export function derive(a) {
   const merge = a.concurrent >= 2 ? 'pr' : 'ff'; why.merge = `Q2 동시 구현 ${a.concurrent}${merge === 'pr' ? ' — 리뷰 판정을 병합 조건으로' : ' — 혼자면 게이트·리뷰 판정 확인 후 바로 병합(리뷰어는 다른 세션 또는 리뷰 서브에이전트)'}`;
   const reviews = a.concurrent >= 5 ? 2 : a.concurrent >= 2 ? 1 : 0; why.reviews = `Q2 동시 구현 ${a.concurrent}`;
   const gate_mode = a.signoff ? 'strict' : tier === 'L' ? 'strict' : 'standard'; why.gate_mode = a.signoff ? 'Q6 사인오프 영역' : tier === 'L' ? `티어 L(${why.tier})` : '기본';
+  // review.high_signoff ← Q6 — 사인오프 영역이 없으면 risk high도 다른 세션 리뷰 판정으로 닫는다(답과 설정이 엇갈리던 결함: signoff false인데 high_signoff true가 남음)
+  const high_signoff = Boolean(a.signoff); why.high_signoff = a.signoff ? 'Q6 사인오프 영역 — risk high 병합 전 사람 사인오프' : 'Q6 사인오프 영역 없음 — risk high도 다른 세션 리뷰 판정으로';
   const human_touchpoints = a.signoff ? ['spec', 'review', 'signoff'] : ['spec', 'review']; why.human_touchpoints = a.signoff ? 'Q6 사인오프 영역' : '기본(사람 2접점)';
   // 티어 파일(.harness/tiers/<T>/harness.yaml)과 같게 — S가 18이면 새 프로젝트 첫 lint가 예산 초과(코어 규칙 ~20KB)
   const always_on_kb = { S: 22, M: 25, L: 40 }[tier]; why.always_on_kb = `티어 ${tier}`;
@@ -71,7 +73,7 @@ export function derive(a) {
   if (a.ui === 'separate') actions.push({ kind: 'mockup-separate', cmd: 'node .harness/scripts/mockup-diff.mjs init separate', why: 'Q4 기획·디자인이 따로 — 별도 GitHub 저장소', remote: true });
   if (a.external) actions.push({ kind: 'collab', cmd: '.harness/runbooks/collab.md — 협업 저장소 뼈대(.harness/templates/collab-skeleton/)로 비공개 저장소를 만들고 harness.yaml references에 role: collab 등록', why: 'Q5 외부 조직' });
   if (merge === 'pr') actions.push({ kind: 'protect', cmd: 'node .harness/scripts/work.mjs protect', why: `Q2 동시 구현 ${a.concurrent} — main 보호(필수 검사 harness · 필수 승인 ${reviews})`, remote: true });
-  return { tier, profile, merge, reviews, gate_mode, human_touchpoints, always_on_kb, why, warnings, actions };
+  return { tier, profile, merge, reviews, gate_mode, high_signoff, human_touchpoints, always_on_kb, why, warnings, actions };
 }
 
 /** harness.yaml에 반영 — 값과 「# 근거」 주석, setup 블록(답 원문). 다른 줄은 건드리지 않는다 */
@@ -85,6 +87,10 @@ export function applyConfig(root, a, d, { adrId = '' } = {}) {
   set(/^human_touchpoints:.*$/m, pad(`human_touchpoints: [${d.human_touchpoints.join(', ')}]`, 29) + `# 근거: ${d.why.human_touchpoints}`, 'human_touchpoints');
   set(/^  always_on_kb:.*$/m, pad(`  always_on_kb: ${d.always_on_kb}`, 29) + `# 근거: ${d.why.always_on_kb} — 규칙 파일 합계 상한`, 'always_on_kb');
   set(/^  merge:.*$/m, pad(`  merge: ${d.merge}`, 29) + `# 근거: ${d.why.merge}`, 'work.merge');
+  const hsLine = pad(`  high_signoff: ${d.high_signoff}`, 29) + `# 근거: ${d.why.high_signoff} (HARNESS §5 · ci.mjs가 base 쪽 값으로 판정)`;
+  if (/^  high_signoff:.*$/m.test(t)) t = t.replace(/^  high_signoff:.*$/m, () => hsLine);   // 예전 양식(줄 없음)은 review: 아래에 · review: 도 없으면 끝에 만든다
+  else if (/^review:.*$/m.test(t)) t = t.replace(/^(review:.*)$/m, (m) => `${m}\n${hsLine}`);
+  else t = t.replace(/\n?$/, `\n\nreview:\n${hsLine}\n`);
   const src = a.source ? a.source.split(',') : [];
   const prodLine = pad(`  product: [${src.map((s) => JSON.stringify(s)).join(', ')}]`, 29) + `# 근거: Q8 ${src.length ? '소스 위치 — 이 경로만 제품 경로(FDR·worktree·리뷰 게이트), 나머지는 main에 바로 커밋' : '미지정 — 문서·규칙·장치 폴더 밖 전부가 제품 경로'} (HARNESS §11 · 바꾸면 ADR)`;
   if (/^  product:.*$/m.test(t)) t = t.replace(/^  product:.*$/m, () => prodLine); else t = t.replace(/^(  merge:.*)$/m, (m) => `${m}\n${prodLine}`);
@@ -126,7 +132,7 @@ export async function writeAdr(root, a, d, { agent = '(모델 미확인)', previ
   const dec = join(root, 'docs', 'decisions'); mkdirSync(dec, { recursive: true });
   const existing = readdirSync(dec).find((f) => /^ADR-\d{6}-project-setup\.md$/.test(f));
   const rows = QUESTIONS.map((q) => `| ${q.q.split('.')[0]} | ${q.q.replace(/^Q[\w]+\.\s*/, '').replace(/\|/g, '/')} | ${a[q.key]}${previous && String(previous[q.key]) !== String(a[q.key]) && previous[q.key] !== undefined ? ` (이전 ${previous[q.key]})` : ''} |`).join('\n');
-  const settings = [['tier', `${d.tier} (FDR 기본 프로파일 ${d.profile})`, d.why.tier], ['work.merge', d.merge, d.why.merge], ['필수 승인(protect)', String(d.reviews), d.why.reviews], ['gate_mode', d.gate_mode, d.why.gate_mode], ['human_touchpoints', d.human_touchpoints.join(', '), d.why.human_touchpoints], ['budgets.always_on_kb', String(d.always_on_kb), d.why.always_on_kb]].map((r) => `| ${r.join(' | ')} |`).join('\n');
+  const settings = [['tier', `${d.tier} (FDR 기본 프로파일 ${d.profile})`, d.why.tier], ['work.merge', d.merge, d.why.merge], ['필수 승인(protect)', String(d.reviews), d.why.reviews], ['gate_mode', d.gate_mode, d.why.gate_mode], ['review.high_signoff', String(d.high_signoff), d.why.high_signoff], ['human_touchpoints', d.human_touchpoints.join(', '), d.why.human_touchpoints], ['budgets.always_on_kb', String(d.always_on_kb), d.why.always_on_kb]].map((r) => `| ${r.join(' | ')} |`).join('\n');
   const acts = d.actions.length ? d.actions.map((x) => `- ${x.why}: \`${x.cmd}\`${x.done ? ` — ${x.done}` : x.remote ? ' — 바깥(GitHub)에 만드는 일이라 사람이 실행하거나 --remote' : ''}`).join('\n') : '- 없음';
   if (existing && previous) {
     const p = join(dec, existing); let t = rd(p);
@@ -260,6 +266,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   eq([D({ concurrent: 3 }).tier, D({ concurrent: 3 }).merge, D({ concurrent: 3 }).reviews], ['M', 'pr', 1], '동시 3');
   eq([D({ concurrent: 1, duration_months: 6 }).tier, D({ concurrent: 1, duration_months: 6 }).merge], ['M', 'ff'], '혼자 6개월 = M이지만 ff');
   eq([D({ concurrent: 6 }).tier, D({ concurrent: 6 }).reviews, D({ concurrent: 6 }).gate_mode], ['L', 2, 'strict'], '동시 6');
+  eq([D({ signoff: false }).high_signoff, D({ signoff: true }).high_signoff], [false, true], 'Q6 → high_signoff');
   eq([D({ external: true, signoff: true }).tier, D({ external: true, signoff: true }).gate_mode, D({ external: true, signoff: true }).human_touchpoints.includes('signoff')], ['L', 'strict', true], '외부+사인오프');
   eq(D({ external: true }).tier, 'M', '혼자라도 외부 조직이면 M');
   eq(D({ concurrent: 2, visibility: 'private' }).warnings.length, 1, '비공개+PR 경고');
@@ -281,6 +288,13 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     const y2 = rd(join(t, 'harness.yaml')); const adr2 = rd(r2.adr.path);
     if (!r2.adr.revised || r2.adr.id !== r1.adr.id || !/^tier: S/m.test(y2) || !/^  merge: ff/m.test(y2) || !/재설정 — concurrent 3→1 · duration_months 4→2/.test(adr2) || !/\(이전 3\)/.test(adr2)) fails.push('재설정: ' + JSON.stringify(r2.adr) + '\n' + adr2.split('\n').filter((l) => /재설정|이전/.test(l)).join('\n'));
     if (readdirSync(join(t, 'docs', 'decisions')).filter((f) => /project-setup/.test(f)).length !== 1) fails.push('재설정이 ADR을 새로 만들었다');
+    // Q6 → review.high_signoff: 처음(사인오프 없음) false · 재설정으로 사인오프 있음 true · 다시 없음 false · ADR 설정 표에 줄
+    if (!/^  high_signoff: false\s+# 근거: Q6/m.test(y2) || !/\| review\.high_signoff \| false \|/.test(adr2)) fails.push('Q6 → high_signoff false');
+    await setup(t, { signoff: true }, { agent: 'setup(st)', reconfigure: true }); if (!/^  high_signoff: true\s+# 근거: Q6/m.test(rd(join(t, 'harness.yaml')))) fails.push('Q6 → high_signoff true');
+    await setup(t, { signoff: false }, { agent: 'setup(st)', reconfigure: true }); if (!/^  high_signoff: false/m.test(rd(join(t, 'harness.yaml')))) fails.push('Q6 → high_signoff 다시 false');
+    { const y0 = rd(join(t, 'harness.yaml')); writeFileSync(join(t, 'harness.yaml'), y0.replace(/^  high_signoff:.*\r?\n/m, '')); await setup(t, { signoff: true }, { agent: 'setup(st)', reconfigure: true });
+      const y3 = rd(join(t, 'harness.yaml')); if (!/^review:[^\n]*\n  high_signoff: true/m.test(y3) || (y3.match(/^  high_signoff:/gm) || []).length !== 1) fails.push('예전 양식(high_signoff 줄 없음)에 끼워 넣기');
+      await setup(t, { signoff: false }, { agent: 'setup(st)', reconfigure: true }); }
     const r3 = await setup(t, { scale: 'large' }, { agent: 'setup(st)', reconfigure: true }); if (r3.derived.tier !== 'L' || !existsSync(join(t, '.harness', 'templates', 'FDR-full')) || !/^  always_on_kb: 40/m.test(rd(join(t, 'harness.yaml')))) fails.push(`L 승격: ${r3.derived.tier} · FDR-full ${existsSync(join(t, '.harness', 'templates', 'FDR-full'))}`);
     try { await setup(t, { concurrent: 'x' }, { reconfigure: true }); fails.push('잘못된 답 통과'); } catch { /* 기대 */ }
     // 파이프 입력(에이전트·스크립트) — 질문 전에 도착한 줄도 버리지 않는다: 이전 답이 기본값, Q2만 4로
@@ -296,7 +310,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   // --questions --json 계약(harnessc.setup-questions/1): 정확한 키 집합 · QUESTIONS 전부 · 선택지 · 기본값
   { const j = questionsJson(); const e = checkShape(j, 'harnessc.setup-questions/1'); const by = Object.fromEntries(j.questions.map((q) => [q.key, q]));
     if (e.length || j.questions.length !== QUESTIONS.length || by.name?.required !== true || by.ui?.options?.join() !== 'none,self,separate' || by.signoff?.default !== false || by.signoff?.kind !== 'bool' || by.name?.default !== null) fails.push('--questions --json: ' + e.join(' · ')); }
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문 · --questions 계약 harnessc.setup-questions/1)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문 · Q6 → review.high_signoff 4 · --questions 계약 harnessc.setup-questions/1)');
   process.exit(fails.length ? 1 : 0);
 }
 /** --questions --json 기계 출력(계약 harnessc.setup-questions/1 — ADR-261201-script-json) — 런타임이 자기 질문 도구로 물을 수 있게. 답은 --answers 파일의 같은 key로 */
