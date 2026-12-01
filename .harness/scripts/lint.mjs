@@ -7,7 +7,7 @@
 //       ⑪ 핸드오프(HO-)의 상태가 open|taken|answered|closed이고 closed면 result.md가 있는가
 //       ⑫ 코어(모든 프로젝트 동일 부분)가 init-manifest의 해시와 같은가 — 다르면 템플릿에서 고치고 sync-core
 //       ⑬ docs/·rules/ 아래 폴더가 고정 목록 밖으로 늘지 않았는가
-//       ⑭ 활성 FDR끼리 scope(제품 경로)가 겹치지 않는가 ⑮ 닫힌 기록에 브랜치·worktree가 남지 않았는가 ⑱ FDR risk가 low|medium|high(소문자)인가 ⑲ harness.yaml work.root_files가 루트 파일 이름만이고 work.product가 저장소 안 소스 경로만인가
+//       ⑭ 활성 FDR끼리 scope(제품 경로)가 겹치지 않는가(fdr/* 브랜치 쪽 기록의 scope 포함 — O43) ⑮ 닫힌 기록에 브랜치·worktree가 남지 않았는가 ⑱ FDR risk가 low|medium|high(소문자)인가 ⑲ harness.yaml work.root_files가 루트 파일 이름만이고 work.product가 저장소 안 소스 경로만인가
 //       ⑳ 로컬 생성 인덱스(lib/generated-index.mjs LOCAL)가 .gitignore에 있고 추적되지 않는가 — 추적하면 병합마다 같은 줄이 충돌한다
 //       ㉓ 훅·런타임 입구로 집행되는 카탈로그 항목은 backstop:(런타임 무관 게이트 또는 none(사유))을 적는다
 //       ㉒ 템플릿 저장소(init.mjs + .harness/tiers)의 기록 폴더에는 README.md만 — 템플릿 docs/는 새 프로젝트로 복사된다(방법론 기록의 정본은 HarnessC)
@@ -19,8 +19,8 @@
 // --self-test: 위반 표본에서 각 검사가 실제로 잡히는지 확인.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execSync, execFileSync } from 'node:child_process';
 import { parseReferences, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { hashCore } from './lib/core-files.mjs';
 import { localIndexProblems } from './lib/generated-index.mjs';
@@ -28,6 +28,9 @@ import { DOCS_DIRS, listRecords, OWNER_FROM, OWNER_RE } from './lib/records.mjs'
 import { checkMockup } from './mockup-diff.mjs';
 import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry } from './check-branch-record.mjs';
 import { checkShape } from './lib/json-contract.mjs';
+// 직접 실행일 때만 본체(lint · self-test · 종료)가 돈다 — scopeOverlap 등을 import한 도구의 프로세스가 끝나지 않게(리뷰 #22 P2)
+//   경로 문자열을 비교하지 않는다 — 정션 · 대소문자 · 8.3 짧은 이름으로 연 저장소에서 다르게 보여 본체가 돌지 않았다(lint 게이트 fail-open · 리뷰 #22 P1). ci.mjs처럼 파일 이름으로
+const IS_MAIN = Boolean(process.argv[1]) && /(^|[\\/])lint\.mjs$/i.test(process.argv[1]);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -82,6 +85,62 @@ function recordMain(p) {
   return null;
 }
 
+/** ⑤ 기록의 머리 영역 — 머리말(---…---)이 있으면 그 블록 + 뒤 15줄, 없으면 앞 20줄.
+ *  글자 수(앞 800자)로 자르면 scope 주석이 긴 머리말 뒤의 작성 줄을 놓친다 · 본문 깊은 곳의 「작성:」은 머리로 치지 않는다. */
+export function recordHead(text) {
+  const lines = String(text).split(/\r?\n/);
+  if (lines[0] === '---') { const end = lines.indexOf('---', 1); if (end > 0) return lines.slice(0, end + 16).join('\n'); }
+  return lines.slice(0, 20).join('\n');
+}
+
+/** ⑭ 기록 머리(manifest.yaml 또는 fdr.md 머리말)의 scope 목록 */
+const scopeOf = (head) => { const m = String(head).match(/^scope:\s*\[([^\]]*)\]/m); return m ? m[1].split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean) : []; };
+/** ⑭ O43 — fdr/* 브랜치 쪽 기록의 scope [{ id, scope, from, closed }]. root가 git 최상위가 아니면(하위 폴더 · git 밖) [] */
+export function fdrBranchScopes(root) {
+  // git은 인자 배열로(셸 없음) — 브랜치 이름은 남이 push한 값이다. `fdr/$(…)/fdr/FDR-…` 같은 ref가 셸로 들어가 명령이 되던 길(리뷰 #30 보안 P1)
+  const run = (...args) => { try { return execFileSync('git', ['-c', 'core.quotepath=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); } catch { return null; } };
+  const top = run('rev-parse', '--show-toplevel'); if (!top || resolve(top.trim()).toLowerCase() !== resolve(root).toLowerCase()) return [];
+  const cur = (run('branch', '--show-current') || '').trim();
+  const refs = (run('for-each-ref', '--format=%(refname)', 'refs/heads/fdr/', 'refs/remotes/origin/fdr/') || '').split('\n').filter(Boolean);
+  const out = new Map();
+  for (const ref of refs) {
+    const id = (ref.match(/^refs\/(?:heads|remotes\/origin)\/fdr\/(FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*)$/) || [])[1]; if (!id || `fdr/${id}` === cur) continue;   // ref 이름 전체를 엄격히 — 끝만 맞는 이상한 ref는 버린다
+    const local = ref.startsWith('refs/heads/'); if (out.has(id) && !local) continue;   // 로컬 브랜치가 원격보다 앞선다
+    const show = (p) => run('show', `${ref}:docs/features/${id}/${p}`);
+    const head = show('manifest.yaml') ?? (show('fdr.md') || '').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
+    if (head == null) continue;
+    out.set(id, { id, scope: scopeOf(head), from: `브랜치 ${local ? '' : 'origin/'}fdr/${id}`, closed: /^status:\s*(shipped|closed|abandoned)\s*$/m.test(head) });
+  }
+  return [...out.values()];
+}
+
+/** ⑭ 두 scope 패턴을 함께 만족하는 경로가 있는가. check-branch-record globRe와 같은 뜻:
+ *  `*` · `?`는 한 마디 안(`/`를 넘지 않음) · `**`는 여러 마디 · 폴더 꼴 패턴은 자기 아래 경로도 덮는다(끝에 `/**`가 붙은 것처럼).
+ *  마지막 마디가 **알려진 파일 확장자**(`a.css` · `*.ts`)면 아래를 덮지 않는다 — 있을 수 없는 `a.css/x.ts` 때문에 겹친다고 보지 않게.
+ *  확장자가 목록에 없는 점(`packages/lib.v2` · `docs/specs/chat.v1`)과 끝이 `/`인 패턴은 폴더다 — 모르면 겹침 쪽으로(진짜 겹침을 놓치지 않게 · 리뷰 #22 P2). */
+const FILE_EXT = new Set('ts tsx mts cts js jsx mjs cjs json jsonc md mdx txt css scss sass less html htm vue svelte astro yaml yml toml ini cfg conf env xml svg png jpg jpeg gif webp ico bmp pdf csv tsv sql py pyi rb go rs java kt kts swift c h cc cpp hpp cs fs php pl lua dart scala sh bash zsh ps1 psm1 bat cmd lock wasm map snap ipynb proto graphql gql'.split(' '));
+export function scopeOverlap(a, b) {
+  const isFile = (s) => s !== '**' && FILE_EXT.has((s.match(/[^.]\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase());
+  const segs = (g) => { const raw = String(g).replace(/\\/g, '/'); const dir = /\/$/.test(raw); const x = raw.replace(/\/+$/, '').split('/').filter(Boolean).map((s) => (s === '**' ? s : s.replace(/\*+/g, '*'))); return x.length && !dir && isFile(x[x.length - 1]) ? x : [...x, '**']; };
+  const A = segs(a), B = segs(b);
+  const seg = (x, y) => {   // 한 마디 glob 둘(* ?)이 같은 이름을 함께 만족하는가
+    const m = new Map(); const go = (i, j) => { const k = i * 1000 + j; if (m.has(k)) return m.get(k); let r;
+      if (i === x.length && j === y.length) r = true;
+      else if (x[i] === '*' && (go(i + 1, j) || (j < y.length && go(i, j + 1)))) r = true;
+      else if (y[j] === '*' && (go(i, j + 1) || (i < x.length && go(i + 1, j)))) r = true;
+      else r = i < x.length && j < y.length && x[i] !== '*' && y[j] !== '*' && (x[i] === y[j] || x[i] === '?' || y[j] === '?') && go(i + 1, j + 1);
+      m.set(k, r); return r; };
+    return go(0, 0);
+  };
+  const m = new Map(); const go = (i, j) => { const k = i * 1000 + j; if (m.has(k)) return m.get(k); let r = false;
+    if (i === A.length && j === B.length) r = true;
+    else if (A[i] === '**' && (go(i + 1, j) || (j < B.length && go(i, j + 1)))) r = true;
+    else if (B[j] === '**' && (go(i, j + 1) || (i < A.length && go(i + 1, j)))) r = true;
+    else if (i < A.length && j < B.length && A[i] !== '**' && B[j] !== '**') r = seg(A[i], B[j]) && go(i + 1, j + 1);
+    m.set(k, r); return r; };
+  return go(0, 0);
+}
+
 export function lint(root) {
   const problems = [];
   // ① BOM — git이 무시하는 파일(받은 자료·로컬 비밀·.worktrees/ 등)은 저장소에 들어가지 않으니 보지 않는다(ADR-261109-lint-bom-gitignored)
@@ -127,10 +186,11 @@ export function lint(root) {
     if (!m) { problems.push(`기록 본문 없음: ${r.dir}/${r.name}`); continue; }
     // standard·full FDR은 작성 줄이 01-spec.md에 있다(new-doc이 쓰는 자리 · ci가 작성자를 읽는 자리) — manifest.yaml에서 찾지 않는다
     const spec = join(r.path, '01-spec.md'); const om = /manifest\.yaml$/.test(m) && existsSync(spec) ? spec : m;
-    if (!/작성[:：]/.test(rd(om).slice(0, 800))) { problems.push(`귀속 머리 없음: ${relative(root, om).split(sep).join("/")}`); continue; }
+    const head = recordHead(rd(om));
+    if (!/작성[:：]/.test(head)) { problems.push(`귀속 머리 없음: ${relative(root, om).split(sep).join("/")}`); continue; }
     const day = (r.name.match(/^[A-Z]+-(\d{6})-/) || [])[1];
     if (!day || day < ownerFrom || /^MTG-/.test(r.name)) continue;
-    if (!OWNER_RE.test(rd(om).slice(0, 800))) problems.push(`담당 없음: ${relative(root, om).split(sep).join("/")} — 작성 줄은 「<에이전트(모델)> · 담당 <사람> · <날짜>」(new-doc.mjs가 git user.name으로 넣는다 · 시작일은 harness.yaml ids.owner_from)`);
+    if (!OWNER_RE.test(head)) problems.push(`담당 없음: ${relative(root, om).split(sep).join("/")} — 작성 줄은 「<에이전트(모델)> · 담당 <사람> · <날짜>」(new-doc.mjs가 git user.name으로 넣는다 · 시작일은 harness.yaml ids.owner_from)`);
   }
   // ⑥ 생성물 표식
   for (const f of walk(join(root, 'docs')).filter((f) => /\.generated\.md$/.test(f))) if (!/생성물|generated/i.test(rd(f).slice(0, 300))) problems.push(`생성물 표식 없음: ${relative(root, f)}`);
@@ -210,13 +270,13 @@ export function lint(root) {
     const risk = yamlScalar(head, 'risk').replace(/^["']|["']$/g, '');   // ⑱ risk 값 — 오타·대문자는 high 검사(ci 사인오프·서브에이전트 거부)를 비켜 갈 수 있다. 비어 있으면 ci가 low로 읽는다(양식은 늘 low로 채운다)
     if (risk && !['low', 'medium', 'high'].includes(risk)) problems.push(`risk 값: ${n}의 risk(${risk})는 low|medium|high(소문자) 중 하나 — HARNESS §4`);
     if (/^(shipped|closed|abandoned)$/.test(yamlScalar(head, 'status'))) continue;   // shipped = 이미 main에 병합 — 동시 편집 위험이 없다. 겹침은 병합 전(draft·in-progress)끼리만
-    const m = head.match(/^scope:\s*\[([^\]]*)\]/m);
-    liveFdrs.push({ id: n, scope: m ? m[1].split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean) : [] });
+    liveFdrs.push({ id: n, scope: scopeOf(head), from: '' });
   }
-  const stem = (g) => g.replace(/\/?\*+.*$/, '').replace(/\/$/, '');
+  // O43 — 브랜치 쪽 scope도 본다: 진행 중 FDR의 scope는 그 브랜치(fdr/<ID>)의 기록에서 먼저 바뀐다. main만 보면 다른 PLAN · FDR이 같은 파일을 넣은 것을 놓친다.
+  // 로컬 fdr/* 브랜치(없으면 origin/fdr/*)의 기록이 있으면 그 FDR의 scope로 쓴다(지금 체크아웃한 브랜치의 FDR은 작업 트리 그대로). 이 저장소가 git 최상위일 때만
+  for (const b of fdrBranchScopes(root)) { const i = liveFdrs.findIndex((x) => x.id === b.id); if (b.closed) { if (i >= 0) liveFdrs.splice(i, 1); continue; } if (i >= 0) liveFdrs[i] = b; else liveFdrs.push(b); }
   for (let i = 0; i < liveFdrs.length; i++) for (let j = i + 1; j < liveFdrs.length; j++) for (const a of liveFdrs[i].scope) for (const b of liveFdrs[j].scope) {
-    const sa = stem(a), sb = stem(b);
-    if (sa === sb || sa.startsWith(sb + '/') || sb.startsWith(sa + '/')) problems.push(`scope 겹침: ${liveFdrs[i].id}(${a}) ↔ ${liveFdrs[j].id}(${b}) — 같은 경로를 두 FDR이 동시에 고치지 않는다. 공유 변경은 별도 lite FDR로 먼저 병합`);
+    if (scopeOverlap(a, b)) problems.push(`scope 겹침: ${liveFdrs[i].id}(${a}${liveFdrs[i].from ? ` · ${liveFdrs[i].from}` : ''}) ↔ ${liveFdrs[j].id}(${b}${liveFdrs[j].from ? ` · ${liveFdrs[j].from}` : ''}) — 같은 경로를 두 FDR이 동시에 고치지 않는다. 공유 변경은 별도 lite FDR로 먼저 병합(한 파일 한 주인)`);
   }
   // ⑰ embedded 목업 저장소(references role: mockup, embedded: true)의 자체 게이트를 대신 돈다 — 그 폴더의 scripts/validate.mjs
   for (const r of parseReferences(rd(join(root, 'harness.yaml')))) {
@@ -243,7 +303,7 @@ export function lint(root) {
   return problems;
 }
 
-if (process.argv.includes('--self-test')) {
+if (IS_MAIN && process.argv.includes('--self-test')) {
   const tmp = join(HERE, '..', '.lint-selftest'); rmSync(tmp, { recursive: true, force: true });
   for (const d of ['.harness', 'rules', 'docs/decisions', 'docs/features', 'docs/handoffs', 'docs/records', 'docs/queue', 'docs/specs/cap', 'docs/extra', 'rules/packs']) mkdirSync(join(tmp, d), { recursive: true });
   // ⑲ 부정: work.root_files에 하위 경로(src/x.ts)·역슬래시·폴더(srcd)·와일드카드·..·전각 구분자, 목록 아닌 값(해석 실패) / 양성: pyproject.toml
@@ -282,7 +342,11 @@ if (process.argv.includes('--self-test')) {
   writeFileSync(join(tmp, 'docs', 'features', 'FDR-000000-noattr', '01-spec.md'), '# FDR-000000-noattr · Stage spec\n');
   writeFileSync(join(tmp, 'docs', 'features', 'FDR-000000-ok', 'evidence', 'runs', 'unit.out'), 'exit 0\n');
   // ⑭ 부정: 활성 FDR 둘의 scope가 겹침 / 양성: 서로소
-  for (const [id, sc, st = 'in-progress'] of [['FDR-000000-a', 'src/customs/**'], ['FDR-000000-b', 'src/customs/api/*'], ['FDR-000000-c', 'src/report/**'], ['FDR-000000-d', 'src/report/**', 'shipped']]) { mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: ${st}\nscope: [${sc}]\n---\n- 작성: t\n`); }   // d: shipped는 c와 같은 경로여도 겹침 아님
+  //    e(ext/src/*.ts) ↔ g(ext/src/a.ts) 겹침 / e ↔ f(ext/src/judge/**)는 `*`가 `/`를 넘지 않아 서로소
+  for (const [id, sc, st = 'in-progress'] of [['FDR-000000-a', 'src/customs/**'], ['FDR-000000-b', 'src/customs/api/*'], ['FDR-000000-c', 'src/report/**'], ['FDR-000000-d', 'src/report/**', 'shipped'], ['FDR-000000-e', 'ext/src/*.ts'], ['FDR-000000-f', 'ext/src/judge/**'], ['FDR-000000-g', 'ext/src/a.ts']]) { mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: ${st}\nscope: [${sc}]\n---\n- 작성: t\n`); }   // d: shipped는 c와 같은 경로여도 겹침 아님
+  // ⑤ 양성: 머리말이 800자를 넘어도 그 뒤의 작성 줄은 머리 / 부정: 본문 깊은 곳(머리 밖)에만 작성
+  { const id = 'FDR-000000-longhead'; mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: shipped\nscope: [src/longhead/**]   # ${'긴 주석 '.repeat(200)}\n---\n\n# ${id}\n\n- 작성: t (m) · 담당 kim · 2000-01-01\n`); }
+  writeFileSync(join(tmp, 'docs', 'decisions', 'ADR-000000-bodyonly.md'), `# x\n\n${'본문 줄\n'.repeat(30)}- 작성: t (m) · 2000-01-01\n`);
   // ⑱ 부정: risk 오타·대문자 / 양성: medium(따옴표)
   for (const [id, rk] of [['FDR-000000-rtypo', 'hgih'], ['FDR-000000-rcap', 'High'], ['FDR-000000-rok', '"medium"']]) { mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: shipped\nrisk: ${rk}                 # low | medium | high\n---\n- 작성: t\n`); }
   writeFileSync(join(tmp, 'docs', 'specs', 'cap', 'spec.md'), '# cap\n병합: FDR-000000-std · FDR-000000-ok\n');
@@ -299,7 +363,7 @@ if (process.argv.includes('--self-test')) {
     mkdirSync(join(t2, '받은 자료'), { recursive: true }); writeFileSync(join(t2, '.gitignore'), '/받은 자료/\n'); writeFileSync(join(t2, '받은 자료', 'ignored-bom.md'), '﻿# 받은 자료\n'); writeFileSync(join(t2, 'docs', 'tracked-bom.md'), '﻿# 추적\n');
     try { execSync('git init -q -b main', { cwd: t2, stdio: 'ignore' }); execSync('git add -A', { cwd: t2, stdio: 'ignore' }); p.push(...lint(t2).filter((x) => x.startsWith('로컬 생성 인덱스 docs/INDEX.generated.md') || /^BOM: /.test(x))); } catch { /* 아래 미검출로 드러난다 */ }
     rmSync(t2, { recursive: true, force: true }); }
-  const want = ['로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
+  const want = ['로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '귀속 머리 없음: docs/decisions/ADR-000000-bodyonly.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', 'scope 겹침: FDR-000000-e(ext/src/*.ts) ↔ FDR-000000-g(ext/src/a.ts)', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
   // ㉒ 템플릿 판별(init.mjs + .harness/tiers)일 때만 — 위 표본은 템플릿이 아니므로 0건이어야 하고, 템플릿 모형에서는 기록 1건 검출 · README만이면 0
   { const t2 = join(HERE, '..', '.lint-selftest-tpl'); rmSync(t2, { recursive: true, force: true });
     for (const d of ['.harness/tiers', 'docs/decisions', 'docs/research']) mkdirSync(join(t2, d), { recursive: true });
@@ -319,19 +383,72 @@ if (process.argv.includes('--self-test')) {
     const c = catalogHookProblems(cat);
     if (c.length === 2 && /h1\.mjs: 훅으로 집행되는데 backstop/.test(c[0]) && /h2\.mjs: backstop none에 사유/.test(c[1])) p.push('㉓ 훅 backstop 검출 정상'); else console.error('㉓', c); }
   want.push('㉓ 훅 backstop 검출 정상');
+  // ⑭ 겹침 판정 단위 — [a, b, 겹침?]. `*` · `?`는 한 마디 · `**`는 여러 마디 · 패턴은 자기 아래도 덮음(globRe와 같은 뜻)
+  { const T = [['ext/src/*.ts', 'ext/src/judge/**', false], ['ext/src/*.ts', 'ext/src/a.ts', true], ['ext/src/*', 'ext/src/judge/**', true], ['src/*.ts', 'src/*.css', false],
+      ['src/a/*.ts', 'src/*/b.ts', true], ['docs/x', 'docs/x/y.md', true], ['src/**/test/*.ts', 'src/api/test/a.ts', true], ['src/**/*.ts', 'src/a.css', false], ['src/a?.ts', 'src/ab.ts', true], ['src/a?.ts', 'src/abc.ts', false], ['lib/', 'lib/**', true], ['a/**', 'b/**', false],
+      // 리뷰 #22 P2 — 점이 든 폴더(목록에 없는 확장자) · 끝 / 는 폴더(아래를 덮음) · 알려진 확장자는 파일(아래를 덮지 않음)
+      ['packages/lib.v2', 'packages/lib.v2/x.ts', true], ['docs/specs/chat.v1', 'docs/specs/chat.v1/spec.md', true], ['src/a.css', 'src/*/x.ts', false], ['src/a.css/', 'src/a.css/x.ts', true], ['src/*.TS', 'src/*/x.ts', false]];
+    const bad = T.filter(([a, b, w]) => scopeOverlap(a, b) !== w || scopeOverlap(b, a) !== w);
+    if (!bad.length) p.push(`⑭ 겹침 판정 ${T.length}쌍 정상`); else console.error('⑭', bad); }
+  want.push('⑭ 겹침 판정');
+  // O43 — 브랜치 쪽 scope: main에 없거나 다른 scope를 브랜치에서 고친 FDR과의 겹침 · 브랜치에서 shipped면 빠짐 · 체크아웃한 브랜치는 작업 트리
+  { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const t3 = mkdtempSync(join(tmpdir(), 'lint-o43-')); const G = (c) => execSync(`git ${c}`, { cwd: t3, stdio: 'ignore' });
+    const fdr = (id, st, sc) => { mkdirSync(join(t3, 'docs', 'features', id), { recursive: true }); writeFileSync(join(t3, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: ${st}\nscope: [${sc}]\n---\n- 작성: t\n`); };
+    try {
+      G('init -q -b main'); G('config user.email t@t'); G('config user.name t');
+      fdr('FDR-000000-main', 'in-progress', 'src/x/**'); fdr('FDR-000000-mv', 'draft', 'src/q/**'); G('add -A'); G('commit -q -m base');
+      G('switch -q -c fdr/FDR-000000-only'); fdr('FDR-000000-only', 'in-progress', 'src/x/y.ts'); G('add -A'); G('commit -q -m only');   // main에 없는 기록
+      G('switch -q main'); G('switch -q -c fdr/FDR-000000-mv'); fdr('FDR-000000-mv', 'in-progress', 'src/x/z/**'); G('add -A'); G('commit -q -m mv');   // 브랜치에서 scope를 옮김
+      G('switch -q main'); G('switch -q -c fdr/FDR-000000-done'); fdr('FDR-000000-done', 'shipped', 'src/x/**'); G('add -A'); G('commit -q -m done');  // 브랜치에서 shipped
+      G('switch -q main');
+      const ov = lint(t3).filter((x) => x.startsWith('scope 겹침'));
+      const has = (a, b) => ov.some((x) => x.includes(a) && x.includes(b));
+      if (has('FDR-000000-main', 'FDR-000000-only') && has('FDR-000000-main', 'FDR-000000-mv(src/x/z/** · 브랜치 fdr/FDR-000000-mv)') && !ov.some((x) => x.includes('FDR-000000-done')) && !ov.some((x) => x.includes('src/q/**'))) p.push('⑭ 브랜치 쪽 scope(O43) 정상');
+      else console.error('⑭ O43', ov);
+      // 보안 P1 — 끝만 맞는 이상한 ref(셸 메타 문자)는 버리고 실행되지 않는다(실행되면 표식 폴더 pwn5 — 무해한 mkdir · R21)
+      execFileSync('git', ['update-ref', 'refs/heads/fdr/$(mkdir${IFS}pwn5)/fdr/FDR-000000-main', 'HEAD'], { cwd: t3, stdio: 'ignore' });   // 만들 때도 셸을 거치지 않는다
+      const ovx = lint(t3).filter((x) => x.startsWith('scope 겹침'));
+      if (existsSync(join(t3, 'pwn5')) || existsSync(join(HERE, '..', '..', 'pwn5')) || ovx.some((x) => /FDR-000000-main\([^)]*· 브랜치/.test(x))) console.error('⑭ 보안 이상한 ref', ovx); else p.push('⑭ 이상한 브랜치 이름 무시');
+      // P2 — 로컬 브랜치가 origin보다 앞선다 · origin만 있으면 origin
+      G('switch -q main'); G('switch -q -c fdr/FDR-000000-rem'); fdr('FDR-000000-rem', 'in-progress', 'src/x/r/**'); G('add -A'); G('commit -q -m rem-remote');
+      G('update-ref refs/remotes/origin/fdr/FDR-000000-rem HEAD'); fdr('FDR-000000-rem', 'in-progress', 'src/zz/**'); G('add -A'); G('commit -q -m rem-local'); G('switch -q main');
+      const lo = lint(t3).filter((x) => x.startsWith('scope 겹침'));
+      G('branch -q -D fdr/FDR-000000-rem'); const ro = lint(t3).filter((x) => x.startsWith('scope 겹침'));
+      if (!lo.some((x) => x.includes('FDR-000000-rem')) && ro.some((x) => x.includes('FDR-000000-rem(src/x/r/** · 브랜치 origin/fdr/FDR-000000-rem)'))) p.push('⑭ 로컬 우선 · 원격만이면 원격'); else console.error('⑭ 로컬/원격', lo, ro);
+      G('switch -q fdr/FDR-000000-mv'); fdr('FDR-000000-mv', 'in-progress', 'src/w/**');   // 체크아웃한 브랜치는 작업 트리(미커밋)가 앞선다
+      if (lint(t3).some((x) => x.startsWith('scope 겹침') && x.includes('src/x/z/**'))) console.error('⑭ O43 체크아웃한 브랜치를 커밋 판으로 읽음'); else p.push('⑭ 체크아웃 브랜치는 작업 트리');
+    } catch (e) { console.error('⑭ O43 예외', e.message.split('\n')[0]); }
+    rmSync(t3, { recursive: true, force: true }); }
+  want.push('⑭ 브랜치 쪽 scope(O43) 정상', '⑭ 체크아웃 브랜치는 작업 트리', '⑭ 이상한 브랜치 이름 무시', '⑭ 로컬 우선 · 원격만이면 원격');
   // --json 계약(harnessc.lint/1): 첫 키 schema · ok · violations(글 출력과 같은 문장) · 종료 코드가 글 출력과 같다
   { const r0 = join(HERE, '..', '..'); const v = lint(r0); let j, code = 0;
     try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${r0}" --json`, { encoding: 'utf8' }).trim()); } catch (e) { code = e.status; try { j = JSON.parse(String(e.stdout).trim()); } catch { j = null; } }
     if (j && !checkShape(j, 'harnessc.lint/1').length && j.ok === !v.length && Array.isArray(j.violations) && j.violations.join('\n') === v.join('\n') && code === (v.length ? 1 : 0)) p.push('--json 계약 harnessc.lint/1 정상'); else console.error('--json', j, code); }
   want.push('--json 계약 harnessc.lint/1 정상');
+  // import만 하면 본체가 돌지 않는다(출력 · 종료 없음) — URL은 환경 변수로 넘긴다(argv로 넘기면 argv[1]이 …lint.mjs라 직접 실행으로 보인다)
+  { let o = ''; try { o = execSync(`"${process.execPath}" --input-type=module -e "const m = await import(process.env.LINT_URL); console.log(typeof m.scopeOverlap)"`, { encoding: 'utf8', env: { ...process.env, LINT_URL: pathToFileURL(fileURLToPath(import.meta.url)).href } }).trim(); } catch (e) { o = 'ERR ' + String(e.stdout || e.message).slice(0, 80); }
+    if (o === 'function') p.push('import 가드 정상'); else console.error('import 가드', JSON.stringify(o)); }
+  want.push('import 가드 정상');
+  // 다른 철자(정션 · Linux는 심볼릭 링크)로 연 경로에서 직접 실행해도 본체가 돈다 — 위반이 있으면 종료 1(fail-open 아님)
+  { const { mkdtempSync, symlinkSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const lt = mkdtempSync(join(tmpdir(), 'lint-junction-')); const link = join(lt, 'J'); let out = ''; let code = 0;
+    try { symlinkSync(join(HERE, '..'), link, 'junction');
+      try { out = execSync(`"${process.execPath}" "${join(link, 'scripts', 'lint.mjs')}" --root "${tmp}" --json`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { out = String(e.stdout || ''); code = e.status; }
+      const want0 = lint(tmp); if (code === (want0.length ? 1 : 0) && /"schema":"harnessc\.lint\/1"/.test(out) && out.includes(`"ok":${!want0.length}`) && out.includes(`"violations":${JSON.stringify(want0)}`)) p.push('다른 철자 경로 실행 정상'); else console.error('다른 철자 경로', code, out.slice(0, 120));
+    } catch (e) { console.error('다른 철자 경로 준비', e.message.split('\n')[0]); }
+    try { rmSync(link, { force: true }); } catch { /* */ } rmSync(lt, { recursive: true, force: true }); }
+  want.push('다른 철자 경로 실행 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
-  const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cd]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
+  const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
   process.exit(miss.length || falsePos.length ? 1 : 0);
 }
 const root = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(HERE, '..', '..');
+if (IS_MAIN) {
 const p = lint(root);
 // --json: 기계 출력 한 줄(계약 harnessc.lint/1 — ADR-261201-script-json) · 종료 코드는 글 출력과 같다
 if (process.argv.includes('--json')) { console.log(JSON.stringify({ schema: 'harnessc.lint/1', ok: !p.length, violations: p })); process.exit(p.length ? 1 : 0); }
 if (p.length) { console.log('harness lint 위반 ' + p.length + '건:\n- ' + p.join('\n- ')); process.exit(1); }
 console.log('harness lint OK');
+}
