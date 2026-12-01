@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // sync-core.mjs — 템플릿의 코어(모든 프로젝트 동일 부분)를 이 프로젝트에 내려받는다. lint ⑫가 막은 차이를 푸는 유일한 길.
-// 사용: node .harness/scripts/sync-core.mjs [--from <경로 | 주소@태그 | owner/repo@태그>] [--dry-run]
+// 사용: node .harness/scripts/sync-core.mjs [--from <경로 | 주소@태그 | owner/repo@태그>] [--dry-run] [--allow-older] [--help]
 //   --from이 없으면 harness.yaml `upstream.repo`@`upstream.ref`(릴리스 태그)에서 받는다 — 로컬 clone 없이 정해진 버전을 내려받는 길. 받은 출처·SHA는 manifest에 남는다.
 //   CORE_PATHS(lib/core-files.mjs)를 복사하고 {{PROJECT_NAME}}·{{TIER}}를 harness.yaml 값으로 치환한 뒤 .harness/init-manifest.json의 core 해시를 갱신한다.
 //   프로젝트 고유 파일(rules/ · docs/ · harness.yaml · README.md)은 건드리지 않는다. --self-test: 임시 모형에서 복사·치환·해시 갱신 확인.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { node as runNode, runResult } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { corePathsOf, hashCore, sha } from './lib/core-files.mjs';
@@ -14,8 +14,16 @@ import { fetchSource, readUpstream } from './lib/upstream.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
 
-export function sync(root, from, { dryRun = false, source = null } = {}) {
+/** 'a.b.c' 비교(-1 · 0 · 1) — 숫자 아닌 칸은 0 */
+export function cmpVersion(a, b) { const p = (v) => String(v || '').replace(/^v/, '').split('.').map((x) => parseInt(x, 10) || 0); const x = p(a), y = p(b); for (let k = 0; k < 3; k++) if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) < (y[k] || 0) ? -1 : 1; return 0; }
+/** 이 프로젝트가 지금 가진 코어 버전 — manifest coreVersion(sync가 남김) */
+export function currentCoreVersion(root) { try { return JSON.parse(readFileSync(join(root, '.harness', 'init-manifest.json'), 'utf8')).coreVersion || ''; } catch { return ''; } }
+
+export function sync(root, from, { dryRun = false, source = null, allowOlder = false } = {}) {
   if (!existsSync(join(from, '.harness', 'HARNESS.md'))) throw new Error(`템플릿이 아니다: ${from}`);
+  // 옛 출처로 덮지 않는다(O55 — upstream.ref가 옛 태그로 남아 있으면 무인자 실행이 새 코어를 옛판으로 되돌렸다)
+  const have = currentCoreVersion(root), got = yamlScalar(readFileSync(join(from, 'harness.yaml'), 'utf8'), 'harness');
+  if (have && got && cmpVersion(got, have) < 0 && !allowOlder) throw new Error(`출처 코어 ${got}가 지금 코어 ${have}보다 옛판이다 — 덮지 않는다. harness.yaml upstream.ref를 새 태그로 고치거나 --from으로 출처를 주고, 정말 되돌리려면 --allow-older`);
   const hy = readFileSync(join(root, 'harness.yaml'), 'utf8');
   const vars = { PROJECT_NAME: yamlScalar(hy, 'project').replace(/^"|"$/g, ''), TIER: yamlScalar(hy, 'tier') };
   const before = hashCore(root, corePathsOf(root));
@@ -89,20 +97,43 @@ if (process.argv.includes('--self-test')) {
     if (!existsSync(join(proj, '.harness', 'NEWCORE'))) fails.push('새 코어 파일이 한 번에 안 내려옴');
     if (!JSON.parse(readFileSync(join(proj, '.harness', 'init-manifest.json'), 'utf8')).core['.harness/NEWCORE']) fails.push('새 코어 파일이 manifest에 없음');
     if (corePathsOf(tpl).includes('x')) fails.push('주석 안 문자열을 경로로 읽음');
+    // O55 — 옛 출처는 거부(--allow-older만) · 버전 비교
+    writeFileSync(join(tpl, 'harness.yaml'), 'harness: 0.1.9\n'); const keep = readFileSync(join(proj, '.harness', 'HARNESS.md'), 'utf8');
+    let old = ''; try { sync(proj, tpl); } catch (e) { old = e.message; }
+    if (!/옛판/.test(old) || readFileSync(join(proj, '.harness', 'HARNESS.md'), 'utf8') !== keep) fails.push('옛 출처로 덮음');
+    try { sync(proj, tpl, { allowOlder: true }); } catch (e) { fails.push('--allow-older도 거부: ' + e.message); }
+    for (const [a, b, w] of [['0.4.19', '0.4.20', -1], ['v0.5.0', '0.4.99', 1], ['0.4.2', '0.4.10', -1], ['1.0', '1.0.0', 0]]) if (cmpVersion(a, b) !== w) fails.push(`cmpVersion ${a} ${b}`);
+    // O55 — --help · 모르는 인자는 내려받지 않는다(CLI 자식 프로세스)
+    const cli = (args) => runResult(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd: proj, env: { HARNESS_SYNC_DRY_PARSE: '1' } });   // 인자 배열(lint ㉔)
+    for (const a of [['--help'], ['-h']]) { const r = cli(a); if (r.status !== 0 || !/사용:/.test(r.stdout) || /출처 /.test(r.stdout)) fails.push(`${a[0]}가 사용법만 내지 않음`); }
+    for (const a of [['--form', 'x'], ['--dryrun'], ['extra']]) { const r = cli(a); if (r.status !== 2 || !/모르는 인자/.test(r.stderr)) fails.push(`모르는 인자 ${a[0]}를 받음`); }
+    { const r = cli(['--from']); if (r.status !== 2) fails.push('--from 값 없음을 받음'); }
   } catch (e) { fails.push('예외: ' + e.message); }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (복사·치환·낡은 파일 제거·프로젝트 파일 보존·manifest · 티어 L 오버레이 보존·dry-run · 새 코어 경로 한 번에)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (복사·치환·낡은 파일 제거·프로젝트 파일 보존·manifest · 티어 L 오버레이 보존·dry-run · 새 코어 경로 한 번에 · 옛 출처 거부(--allow-older) · --help · 모르는 인자 거부)');
   process.exit(fails.length ? 1 : 0);
 }
 
+const USAGE = '사용: node .harness/scripts/sync-core.mjs [--from <경로 | 주소@태그 | owner/repo@태그>] [--dry-run] [--allow-older]\n--from이 없으면 harness.yaml upstream.repo / upstream.ref 를 쓴다. 지금 코어보다 옛 출처는 거부한다(--allow-older로만).';
+// 인자 — 아는 것만(O55: --help가 실행으로 처리돼 옛 태그로 덮을 뻔했다)
+const argv = process.argv.slice(2); const opt = { from: null, dryRun: false, allowOlder: false };
+if (argv.includes('--help') || argv.includes('-h')) { console.log(USAGE); process.exit(0); }
+for (let k = 0; k < argv.length; k++) {
+  const a = argv[k];
+  if (a === '--from') { const v = argv[++k]; if (!v || v.startsWith('-')) { console.error('--from 값이 없다\n' + USAGE); process.exit(2); } opt.from = v; }
+  else if (a.startsWith('--from=')) opt.from = a.slice(7);
+  else if (a === '--dry-run') opt.dryRun = true;
+  else if (a === '--allow-older') opt.allowOlder = true;
+  else { console.error(`모르는 인자: ${a}\n${USAGE}`); process.exit(2); }
+}
+if (process.env.HARNESS_SYNC_DRY_PARSE) { console.log('인자 OK'); process.exit(0); }   // self-test — 인자 해석까지만
 const ROOT = join(HERE, '..', '..');
-const i = process.argv.indexOf('--from');
 const up = readUpstream(ROOT);
-const spec = i >= 0 ? process.argv[i + 1] : up.repo ? `${up.repo}${up.ref ? '@' + up.ref : ''}` : '';
-if (!spec) { console.error('사용: node .harness/scripts/sync-core.mjs [--from <경로 | 주소@태그 | owner/repo@태그>] [--dry-run]\n--from이 없으면 harness.yaml upstream.repo / upstream.ref 를 쓴다 — 둘 다 비어 있다'); process.exit(2); }
+const spec = opt.from ?? (up.repo ? `${up.repo}${up.ref ? '@' + up.ref : ''}` : '');
+if (!spec) { console.error(USAGE + '\n— harness.yaml upstream.repo / upstream.ref 가 둘 다 비어 있다'); process.exit(2); }
 let src;
 try { src = fetchSource(spec, { cwd: ROOT }); } catch (e) { console.error(e.message); process.exit(1); }
 try {
-  const r = sync(ROOT, src.dir, { dryRun: process.argv.includes('--dry-run'), source: src });
-  console.log(`${process.argv.includes('--dry-run') ? '[dry-run] ' : ''}출처 ${src.label}${src.sha ? ` (${src.sha.slice(0, 7)})` : ''} · 코어 ${r.changed.length}개 파일 갱신${r.changed.length ? ':\n  ' + r.changed.join('\n  ') : ''}`);
+  const r = sync(ROOT, src.dir, { dryRun: opt.dryRun, source: src, allowOlder: opt.allowOlder });
+  console.log(`${opt.dryRun ? '[dry-run] ' : ''}출처 ${src.label}${src.sha ? ` (${src.sha.slice(0, 7)})` : ''} · 코어 ${r.changed.length}개 파일 갱신${r.changed.length ? ':\n  ' + r.changed.join('\n  ') : ''}`);
 } catch (e) { console.error(e.message); process.exit(1); } finally { src.cleanup(); }
