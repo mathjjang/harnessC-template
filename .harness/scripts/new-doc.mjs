@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findReference, refPath } from './lib/refs.mjs';
-import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner } from './lib/records.mjs';
+import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner, ownerConfigMismatch } from './lib/records.mjs';
 import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -194,6 +194,8 @@ if (IS_MAIN && !process.argv.includes('--self-test')) {
   // 담당 — 개발 저장소 기록 전부. 협업 저장소(다른 조직이 본다)에 만드는 종류는 붙이지 않는다
   const external = !!(KINDS[kind] && KINDS[kind].ref);
   const agent = external ? bare : withOwner(bare, ownerOf(DEFAULT_ROOT, opt('--owner')));
+  // 담당을 git에서 읽었고 저장소 로컬 이름이 전역과 다르면 경고(실증 O45 — 세션이 심은 로컬 이름이 담당이 됐다). 막지는 않는다
+  if (!external && !opt('--owner') && !process.env.HARNESS_OWNER) { const mm = ownerConfigMismatch(DEFAULT_ROOT); if (mm) console.error(`경고: 이 저장소의 로컬 git user.name(${mm.local})이 전역(${mm.global})과 다르다 — 담당 ${mm.local}로 적는다. 의도한 것이 아니면 사람이 \`git config --local --unset user.name\` 후 다시 만들거나 --owner로 정한다 (실증 O45)`); }
   if (!external && (kind === 'reply' || (kind && slug && title)) && !/·\s*담당\s+\S/.test(agent)) { console.error('담당을 알 수 없다 — git config user.name을 정하거나 --owner <담당>(또는 HARNESS_OWNER)을 준다. 기록 머리에 누가 한 일인지 남긴다(HARNESS §8)'); process.exit(2); }
   if (kind === 'reply') {
     try { const r = reply(DEFAULT_ROOT, slug, { agent, result: argv.includes('--result') }); console.log(argv.includes('--json') ? JSON.stringify(jsonOut(r, DEFAULT_ROOT)) : `${r.id} → ${r.path}`); } catch (e) { console.error(e.message); process.exit(2); }

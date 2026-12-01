@@ -59,7 +59,7 @@ tools:
     command: (PreToolUse 훅) node .claude/hooks/guard-scratch.mjs
     enforcement: gate
     self_test: node .claude/hooks/guard-scratch.mjs --self-test
-    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부
+    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부 · 이 저장소 안 · 전역 git config 쓰기 거부(ADR-261201-dogfood-gate-fixes 결정 6 · 실증 O45 — 시험 clone · -f · git -c 허용)
     backstop: check-clutter.mjs(pre-commit · CI ⑥) · lint ⑬(docs·rules 고정 폴더)
   - name: guard-reference.mjs
     status: active
@@ -105,8 +105,8 @@ tools:
     status: active
     command: (라이브러리) .harness/scripts/lib/gates.mjs
     enforcement: report
-    self_test: node .harness/scripts/harness-status.mjs --self-test
-    rule: ADR-261130-runtime-neutral-gates G0 — pre-commit(core.hooksPath)이 꺼져 있으면 세션 카드·work.mjs start·finish가 경고 한 줄
+    self_test: node .harness/scripts/lib/gates.mjs --self-test
+    rule: ADR-261130-runtime-neutral-gates G0 — pre-commit(core.hooksPath)이 꺼져 있으면 세션 카드·work.mjs start·finish가 경고 한 줄 · G1 로컬 git 설정 위험 키(user.* ≠ 전역 · fsmonitor · alias · filter · pager/editor/sshCommand)를 세션 카드 · pre-commit이 경고(ADR-261201-dogfood-gate-fixes 결정 6 — 쓰기 전 훅의 결과 쪽 하한 · 실증 O45)
   - name: generated-index.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/generated-index.mjs
