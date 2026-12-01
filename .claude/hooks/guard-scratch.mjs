@@ -18,7 +18,7 @@ import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
 
 const TEMP_RE = /^(\.?tmp[-_.]?|probe-|sweep-|watch-|scratch)|(\.log|\.bak|~|-test\d+\.[a-z]+)$/i;
-const DEFAULT_ROOT_ALLOW = ['.gitignore', '.gitattributes', '.editorconfig', 'README.md', 'LICENSE', 'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json', '.env.example', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'harness.yaml', 'init.mjs', '.scratch', '.worktrees', '.harness', 'rules', 'docs', 'src', 'app', 'tests', 'scripts', 'config', 'mockups', '.claude', '.agents', '.gemini', '.github', '.vscode'];
+const DEFAULT_ROOT_ALLOW = ['.gitignore', '.gitattributes', '.editorconfig', 'README.md', 'LICENSE', 'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json', '.env.example', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'harness.yaml', 'init.mjs', '.scratch', '.worktrees', '.harness', 'rules', 'docs', 'src', 'app', 'tests', 'scripts', 'config', 'mockups', '.claude', '.agents', '.gemini', '.github', '.vscode', '.harnessc'];   // .harnessc — 익스텐션 장치 폴더(에이전트 정의 .harnessc/agents/ · git으로 공유 · 템플릿은 비워 둠)
 const ALLOWED_DIR_RE = /(^|[\\/])(\.scratch|evidence|_assets|node_modules|\.git)([\\/]|$)/;
 const DOCS_ALLOW = [...DOCS_DIRS];   // docs/ 하위 폴더는 고정(lib/records.mjs) — 기록은 자기 자리, 도메인 자료는 specs/ 파일 (lint ⑬과 동일)
 const RULES_ALLOW = ['product.md', 'human-only.yaml', 'runbooks', 'domain', 'README.md'];
@@ -74,7 +74,7 @@ if (process.argv.includes('--self-test')) {
   const cases = [
     ['mockup-template/qa/QA-1/.tmp-probe.log', null], ['mockup-template/docs/newdir/x.md', null],   // 중첩 저장소 안은 그 저장소 규칙
     ['src/a.ts', null], ['.tmp-probe.mjs', 'deny'], ['.harness/scripts/probe-x.mjs', 'deny'], ['.scratch/probe-x.mjs', null], ['docs/features/FDR-1/evidence/run.log', null], ['docs/prompts/x.md', 'deny'], ['docs/decisions/ADR-1.md', null], ['docs/research/RFC-1/rfc.md', null], ['docs/handoffs/HO-1/request.md', null], ['docs/records/INC-1.md', null], ['docs/README.md', null], ['rules/packs/x.md', 'deny'], ['rules/domain/x.md', null],
-    ['newfile.txt', 'deny'], ['Makefile', null], ['README.md', null], ['/tmp/sp/x.log', null], ['../outside/x.log', null], ['app/build.log', 'deny'], ['docs/x/_assets/a.log', null],
+    ['newfile.txt', 'deny'], ['.harnessc/agents/dev.md', null], ['.harnessc', null], ['.harnessc2', 'deny'], ['.harnessd', 'deny'], ['Makefile', null], ['README.md', null], ['/tmp/sp/x.log', null], ['../outside/x.log', null], ['app/build.log', 'deny'], ['docs/x/_assets/a.log', null],
   ];
   let fail = 0;
   for (const [p, want] of cases) { const got = judge(p, ctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL ${p}: want ${want} got ${got}`); } }
