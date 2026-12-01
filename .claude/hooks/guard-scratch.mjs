@@ -12,7 +12,9 @@
 // 자기 검사: node .claude/hooks/guard-scratch.mjs --self-test
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { writeTargets, gitConfigWrites } from '../../.harness/scripts/lib/write-targets.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
@@ -38,11 +40,13 @@ function trackedRoot(root) {
 }
 
 /** 경로 하나를 판정한다. 반환 null = 허용, 문자열 = 거부 사유 */
-export function judge(path, { root, cwd, scratchpad, config, tracked }) {
+export function judge(path, { root, cwd, scratchpad, config, tracked, gitCommon, home }) {
   if (!path) return null;
-  const norm = (p) => p.replace(/^\/([a-zA-Z])\/(.*)$/, (m, d, r) => `${d.toUpperCase()}:/${r}`); // MSYS /d/x → D:/x
-  path = norm(path);
+  path = expandHome(path, home);   // MSYS /d/x → D:/x · ~ → 집 폴더
   const abs = isAbsolute(path) ? path : resolve(cwd || root, path);
+  // git 설정 파일로 가는 쓰기(Write · Edit · >> · tee …)는 저장소 밖(전역 · worktree의 common dir)이어도 거부 — O45(.git/ 아래 허용보다 먼저)
+  const gk = gitConfigFileKind(abs, { root, gitCommon, home });
+  if (gk) return `git ${gk === 'global' ? '전역 ' : ''}설정 파일(${abs.replace(/\\/g, '/')})을 직접 쓰지 않는다 — 커밋 작성자 · 동작이 사람 모르게 바뀐다. 한 명령에만 필요하면 \`git -c 키=값 …\`, 꼭 바꿔야 하면 사람이 직접 (실증 O45)`;
   const rel = relative(root, abs);
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;                 // 저장소 밖 (scratchpad 포함)
   if (scratchpad && !relative(scratchpad, abs).startsWith('..')) return null;
@@ -65,16 +69,38 @@ export function judge(path, { root, cwd, scratchpad, config, tracked }) {
 }
 
 /**
- * 실제 저장소의 git 설정을 바꾸는 명령을 거부한다(실증 O45 — 리뷰 세션이 .git/config에 user.name을 심어 이후 커밋 작성자가 오염).
- * 대상 폴더(-C · 앞선 cd · 없으면 cwd)가 이 저장소 안이면 거부 · --global/--system은 어디서든 거부(모든 저장소의 작성자가 바뀜).
- * 시험 clone(저장소 밖 폴더) · -f 지정 파일 · `git -c k=v`(그 명령만)는 허용.
+ * 실제 저장소 · 전역의 git 설정을 바꾸는 것을 거부한다(실증 O45 — 리뷰 세션이 .git/config에 user.name을 심어 이후 커밋 작성자가 오염).
+ * 명령(Bash · PowerShell)은 lib/write-targets.mjs gitConfigWrites로 대상 설정을 풀고, 파일 쓰기(Write · Edit · 리다이렉션)는 경로로 본다.
+ * 거부: 이 저장소(본 트리 · worktree · git-common-dir) 안을 대상으로 한 repo 쓰기 · --global/--system · 대상 파일이 이 저장소 안 또는 전역 설정 파일인 -f/--file.
+ * 허용: 저장소 밖 시험 clone · 저장소 밖 -f 파일 · `git -c k=v`(그 명령만) · 읽기.
+ * 문자열 판정은 완벽할 수 없다(변수 · 스크립트 안의 git) — 결과 쪽 하한은 lib/gates.mjs gitConfigRisks(세션 카드 · pre-commit 경고)다.
  */
-export function judgeGitConfig(cmd, { root, cwd }) {
+const inside = (p, dir) => { if (!dir) return false; const r = relative(dir, p); return !r || (!r.startsWith('..') && !isAbsolute(r)); };
+const MSYS = (p) => String(p).replace(/^\/([a-zA-Z])\/(.*)$/, (m, d, r) => `${d.toUpperCase()}:/${r}`);
+const expandHome = (p, home) => MSYS(String(p).replace(/^~(?=[\\/]|$)/, home).replace(/^(\$HOME|\$\{HOME\}|\$env:USERPROFILE|%USERPROFILE%)(?=[\\/]|$)/i, home));
+/** 그 경로가 git 설정 파일인가 — 이 저장소(.git 안 config · config.worktree) · 전역(~/.gitconfig · ~/.config/git/config) */
+export function gitConfigFileKind(abs, { root, gitCommon, home }) {
+  const p = resolve(abs).replace(/\\/g, '/').toLowerCase(); const h = String(home || '').replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
+  if (h && (p === `${h}/.gitconfig` || p === `${h}/.config/git/config`)) return 'global';
+  if (/\/\.git\/(worktrees\/[^/]+\/)?config(\.worktree)?$/.test(p) && (inside(abs, root) || inside(abs, gitCommon))) return 'repo';
+  if (gitCommon && /\/config(\.worktree)?$/.test(p) && inside(abs, gitCommon)) return 'repo';
+  return null;
+}
+export function judgeGitConfig(cmd, { root, cwd, gitCommon, home }) {
+  const mainRoot = gitCommon && /[\\/]\.git$/.test(gitCommon) ? dirname(gitCommon) : null;   // worktree에서 본 트리를 겨눠도 같은 설정
+  const ours = (p) => inside(p, root) || inside(p, gitCommon) || inside(p, mainRoot);
+  const REPO = '이 저장소의 git 설정을 바꾸지 않는다'; const HOW = '커밋 작성자 · 동작이 사람 모르게 바뀐다. 한 명령에만 필요하면 `git -c 키=값 …`, 시험이면 저장소 밖 임시 clone에서(`git -C <임시 폴더> config …`). 꼭 바꿔야 하면 사람이 직접 (실증 O45)';
   for (const w of gitConfigWrites(cmd)) {
-    if (w.scope === 'file') continue;
+    const base = w.steps.reduce((d, s) => resolve(d, expandHome(s, home)), cwd);
     if (w.scope === 'global') return `git 전역 설정을 바꾸지 않는다(${w.text}) — 모든 저장소의 커밋 작성자 · 설정이 바뀐다. 한 명령에만 필요하면 \`git -c 키=값 …\`, 시험이면 시험 clone 안에서 --local로 (실증 O45)`;
-    const abs = resolve(cwd, w.dir ?? '.'); const rel = relative(root, abs);
-    if (!rel.startsWith('..') && !isAbsolute(rel)) return `이 저장소의 git 설정을 바꾸지 않는다(${w.text}) — 커밋 작성자 · 동작이 사람 모르게 바뀐다. 한 명령에만 필요하면 \`git -c 키=값 …\`, 시험이면 저장소 밖 임시 clone에서(\`git -C <임시 폴더> config …\`). 꼭 바꿔야 하면 사람이 직접 (실증 O45)`;
+    if (w.scope === 'file') {
+      const f = resolve(base, expandHome(w.file, home));
+      if (gitConfigFileKind(f, { root, gitCommon, home }) === 'global') return `git 전역 설정 파일을 바꾸지 않는다(${w.text}) — ${HOW}`;
+      if (ours(f)) return `${REPO}(${w.text}) — -f 대상이 이 저장소 안이다. ${HOW}`;
+      continue;
+    }
+    if (w.gitDir) { if (ours(resolve(base, expandHome(w.gitDir, home)))) return `${REPO}(${w.text}) — --git-dir · GIT_DIR이 이 저장소를 가리킨다. ${HOW}`; continue; }
+    if (ours(base)) return `${REPO}(${w.text}) — ${HOW}`;
   }
   return null;
 }
@@ -99,13 +125,36 @@ if (process.argv.includes('--self-test')) {
   const wantT = ['.tmp-out.log', 'app/build.log', 'b.txt', '.scratch/s', 'C:\\x\\y.log'];
   if (JSON.stringify([...bt].sort()) !== JSON.stringify([...wantT].sort())) { fail++; console.error('FAIL targets', bt); }
   // git config 쓰기(O45) — 이 저장소 안 · 전역은 거부 / 저장소 밖 시험 clone · -f · git -c · 읽기는 허용
+  const home = resolve('/home/u'); const gctx = { ...ctx, gitCommon: resolve(root, '.git'), home };
+  const R = root.replace(/\\/g, '/'); const H = home.replace(/\\/g, '/');
   const gcases = [
     ['git config user.name reviewer', 'deny'], ['git config --local user.email r@example.invalid', 'deny'], ['git config --global user.name r', 'deny'],
     ['git -C src config a.b c', 'deny'], ['cd sub && git config a.b c', 'deny'], ['git -C /tmp/t1 config user.name t', null], ['cd ../clone && git config user.name t', null],
     ['git config -f /tmp/x.cfg a.b c', null], ['git -c user.name=t commit -m x', null], ['git config --get user.name', null], ['git config user.name', null],
+    // 리뷰 delta 우회 15 — 모두 거부
+    ['git config -f .git/config user.name x', 'deny'], ['git config --file ~/.gitconfig user.name x', 'deny'], [`git config --file=${H}/.config/git/config a b`, 'deny'],
+    [`cd /tmp && GIT_DIR=${R}/.git git config user.name x`, 'deny'], [`git --git-dir=${R}/.git config user.name x`, 'deny'], [`git -C ${R}/docs -C .. config user.name x`, 'deny'],
+    ['/usr/bin/git config user.name x', 'deny'], ['git.exe config user.name x', 'deny'], ['env git config user.name x', 'deny'], ['command git config user.name x', 'deny'],
+    ['(git config user.name x)', 'deny'], ['echo $(git config user.name x)', 'deny'], ['echo "$(git config user.name x)"', 'deny'], ['bash -c "git config user.name x"', 'deny'], ['& git config user.name x', 'deny'],
+    // 저장소 밖이면 허용 · 글자로만 나온 것은 허용
+    ["sh -c 'cd /tmp/c && git config user.name t'", null], [`GIT_DIR=/tmp/c/.git git config a b`, null], ["echo '$(git config a b)'", null], ['echo "git config a b"', null],
   ];
-  for (const [c, want] of gcases) { const got = judgeGitConfig(c, ctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git config ${c}: want ${want} got ${got}`); } }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length})`);
+  for (const [c, want] of gcases) { const got = judgeGitConfig(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git config ${c}: want ${want} got ${got}`); } }
+  // G1 — 저장소 밖 작업 폴더에서도 --global · --system은 거부(저장소 안 규칙이 대신 잡지 않게)
+  for (const c of ['git config --global user.name r', 'git config --system core.editor x']) if (!judgeGitConfig(c, { ...gctx, cwd: resolve('/elsewhere') })) { fail++; console.error(`FAIL 저장소 밖 cwd 전역 ${c}`); }
+  // 설정 파일 직접 쓰기(Write · Edit · >>) — .git 아래 허용보다 먼저 / worktree의 common dir · 전역 파일 / .git/info/exclude는 허용
+  const fcases = [['.git/config', 'deny'], [`${R}/.git/config`, 'deny'], ['.git/worktrees/w1/config.worktree', 'deny'], [`${H}/.gitconfig`, 'deny'], ['~/.gitconfig', 'deny'], ['.git/info/exclude', null], ['.git/hooks/x', null], ['/tmp/clone/.git/config', null]];
+  for (const [p, want] of fcases) { const got = judge(p, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL 설정 파일 쓰기 ${p}: want ${want} got ${got}`); } }
+  const wt = { ...gctx, root: resolve('/wt/x'), cwd: resolve('/wt/x'), gitCommon: resolve('/main/.git') };   // worktree — 설정은 본 트리 common dir
+  if (!judge(resolve('/main/.git/config'), wt) || !judgeGitConfig('git -C /main config user.name x', wt) || !judgeGitConfig('git config user.name x', wt)) { fail++; console.error('FAIL worktree에서 common dir 설정'); }
+  for (const t of writeTargets('printf "[user]\\n name = x" >> .git/config')) if (!judge(t, gctx)) { fail++; console.error('FAIL >> .git/config'); }
+  // G5 — 훅 본체 연결: 실제 훅 프로세스에 입력만 넣는다(명령은 실행하지 않음 · 이 저장소 기준)
+  { const here = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const run = (input) => execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}"`, { input: JSON.stringify({ cwd: here, ...input }), encoding: 'utf8' });
+    const hk = [[{ tool_name: 'Bash', tool_input: { command: 'git config user.name probe' } }, true], [{ tool_name: 'PowerShell', tool_input: { command: 'git config user.name probe' } }, true],
+      [{ tool_name: 'Write', tool_input: { file_path: '.git/config' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git config --get user.name' } }, false]];
+    for (const [inp, want] of hk) { let o = ''; try { o = run(inp); } catch (e) { o = String(e.stdout || ''); } if (/"deny"/.test(o) !== want) { fail++; console.error(`FAIL 훅 연결 ${JSON.stringify(inp.tool_input)}: want ${want ? 'deny' : '허용'}`); } } }
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · 훅 연결 4)`);
   process.exit(fail ? 1 : 0);
 }
 
@@ -113,12 +162,13 @@ let raw = ''; try { raw = readFileSync(0, 'utf8'); } catch { /* */ }
 let input = {}; try { input = JSON.parse(raw || '{}'); } catch { process.exit(0); }
 const cwd = input.cwd || process.cwd();
 let root = cwd; try { root = execSync('git rev-parse --show-toplevel', { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* git 밖 */ }
-const ctx = { root, cwd, scratchpad: input.scratchpad_dir || process.env.CLAUDE_SCRATCHPAD_DIR || '', config: loadConfig(root), tracked: trackedRoot(root) };
+let gitCommon = null; try { gitCommon = resolve(root, execSync('git rev-parse --git-common-dir', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { /* git 밖 */ }
+const ctx = { root, cwd, scratchpad: input.scratchpad_dir || process.env.CLAUDE_SCRATCHPAD_DIR || '', config: loadConfig(root), tracked: trackedRoot(root), gitCommon, home: homedir() };
 const tool = input.tool_name || '';
 const ti = input.tool_input || {};
 let reason = null;
 if (/^(Write|Edit|NotebookEdit)$/.test(tool)) reason = judge(ti.file_path || ti.notebook_path, ctx);
-else if (tool === 'Bash') {
+else if (tool === 'Bash' || tool === 'PowerShell') {   // PowerShell 도구도 같은 판정(O45 — settings matcher에 PowerShell)
   reason = judgeGitConfig(ti.command, ctx);
   if (!reason) for (const t of writeTargets(ti.command)) { reason = judge(t, ctx); if (reason) break; }
 }

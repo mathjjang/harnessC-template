@@ -11,7 +11,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseReferences, refPath, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { listRecords, recordDir } from './lib/records.mjs';
-import { hooksPathNote } from './lib/gates.mjs';
+import { hooksPathNote, gitConfigRisks } from './lib/gates.mjs';
 import { checkShape } from './lib/json-contract.mjs';
 
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -92,6 +92,7 @@ function alwaysOnKb(root) { return Math.round(rulesFiles(root).bytes / 1024); }
 export function gateLines(root, hy) {
   const out = [];
   const g0 = hooksPathNote(root); if (g0) out.push(g0);
+  out.push(...gitConfigRisks(root));   // G1 로컬 git 설정 위험 키(O45 — 쓰기 전 훅이 못 본 길의 결과)
   const dirty = dirtyReadOnlyRefs(root, hy);
   if (dirty.length) out.push(`⚠ 읽기 전용 참조 저장소에 고친 흔적: ${dirty.map((d) => `${d.path} ${d.count}건`).join(' · ')} — 커밋 전에 lint ㉑이 막는다. 되돌리거나 그 저장소 담당에게`);
   return out;
@@ -219,6 +220,16 @@ if (process.argv.includes('--self-test')) {
       const a = d.activeFdrs.find((f) => f.id === 'FDR-000000-a'); const b = d.activeFdrs.find((f) => f.id === 'FDR-000000-b');
       if (!a || a.status !== 'in-progress' || a.stage !== '2' || a.resume !== '§2 구현' || !b || b.stage !== null || b.resume !== null) jfail.push('activeFdrs 원소 값: ' + JSON.stringify(d.activeFdrs));
     } catch (e) { jfail.push('활성 FDR 모형 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
+    rm(t, { recursive: true, force: true }); }
+  // G1 연결 — 로컬 user.name이 전역과 다르면 세션 카드 gates에 경고가 실린다(O45 결과 쪽 하한 · 판정 자체는 lib/gates.mjs --self-test)
+  { const { mkdtempSync, writeFileSync: wf, rmSync: rm } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const t = mkdtempSync(join(tmpdir(), 'status-g1-')); const saved = { g: process.env.GIT_CONFIG_GLOBAL, n: process.env.GIT_CONFIG_NOSYSTEM };
+    try {
+      process.env.GIT_CONFIG_GLOBAL = join(t, 'global.cfg'); process.env.GIT_CONFIG_NOSYSTEM = '1'; wf(join(t, 'global.cfg'), '[user]\n\tname = kim\n');
+      execSync('git init -q && git config --local user.name reviewer', { cwd: t, stdio: 'ignore', shell: true });
+      if (!gateLines(t, '').some((l) => /user\.name\(reviewer\)/.test(l))) jfail.push('세션 카드 gates에 로컬 이름 경고 없음(G1 연결)');
+    } catch (e) { jfail.push('G1 연결 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
+    for (const [k, v] of [['GIT_CONFIG_GLOBAL', saved.g], ['GIT_CONFIG_NOSYSTEM', saved.n]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rm(t, { recursive: true, force: true }); }
   { const d = statusData(ROOT); jfail.push(...checkShape(d, 'harnessc.status/1'));   // 정확한 키 집합(중첩 포함) — lib/json-contract.mjs
     if (!d.rules.files.some((f) => f.path === '.harness/HARNESS.md' && f.kb > 0)) jfail.push('rules.files에 HARNESS.md 없음');
