@@ -101,21 +101,33 @@ if (process.argv.includes('--self-test')) {
   const env = { ...process.env, HARNESS_HOOK_NOLOG: '1' };
   const bad = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input: 'not json', encoding: 'utf8', env });
   if (bad.status !== 2 || !/fail-closed/.test(bad.stdout)) { fail++; console.error('FAIL 깨진 입력이 거부되지 않음', bad.status, bad.stdout); }
+  // 판정 불가 입력 — 빈 입력 · 공백 · {} · 도구 이름 없음 · 빈 도구 이름 · 배열 · null · 숫자(전에는 빈 입력과 {}가 허용 0이었다)
+  const undecidable = [['빈 입력', ''], ['공백만', '  \n'], ['{}', '{}'], ['도구 이름 없음', JSON.stringify({ tool_input: { file_path: '.tmp-x.log', content: 'x' } })], ['빈 도구 이름', JSON.stringify({ tool_name: ' ', tool_input: {} })], ['배열', '[]'], ['null', 'null'], ['숫자', '1']];
+  for (const [label, input] of undecidable) {
+    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input, encoding: 'utf8', env });
+    let o = {}; try { o = JSON.parse(r.stdout); } catch { /* */ }
+    if (r.status !== 2 || o.permissionDecision !== 'deny' || !/fail-closed/.test(o.permissionDecisionReason || '')) { fail++; console.error(`FAIL 판정 불가 입력이 거부되지 않음(${label})`, r.status, r.stdout); }
+  }
   const ok = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'claude'], { cwd: R, input: JSON.stringify({ tool_name: 'bash', tool_input: { command: 'git status' }, cwd: R }), encoding: 'utf8', env });
   if (ok.status !== 0) { fail++; console.error('FAIL 허용 종료 코드', ok.status, ok.stdout, ok.stderr); }
   const missing = judge([{ claudeTool: 'Write', input: { file_path: '.scratch/a.md' } }], R); GUARDS.write.push('guard-없음.mjs'); const m2 = judge([{ claudeTool: 'Write', input: { file_path: '.scratch/a.md' } }], R); GUARDS.write.pop();
   if (missing.deny || !m2.deny || !/판정 훅이 없다/.test(m2.reason)) { fail++; console.error('FAIL 코어 훅 없음 → 거부'); }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (형식 ${cases.length} — claude·vscode(절대 경로·apply_patch 다중)·copilot(camel·문자열 인자)·소문자 도구 이름 · 읽기 무판정 · 모르는 도구 · 깨진 입력·코어 훅 없음 fail-closed · 종료 코드)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (형식 ${cases.length} — claude·vscode(절대 경로·apply_patch 다중)·copilot(camel·문자열 인자)·소문자 도구 이름 · 읽기 무판정 · 모르는 도구 · 깨진·빈 입력·{}·도구 이름 없음·코어 훅 없음 fail-closed · 종료 코드)`);
   process.exit(fail ? 1 : 0);
 }
 
 // 본체
 let raw = ''; try { raw = readFileSync(0, 'utf8'); } catch { /* */ }
 const runtime = process.argv.includes('--runtime') ? process.argv[process.argv.indexOf('--runtime') + 1] : '?';
-let ev = null; try { ev = JSON.parse(raw || '{}'); } catch { /* 아래에서 거부 */ }
-const cwd = (ev && (ev.cwd || (Array.isArray(ev.workspace_roots) && ev.workspace_roots[0]))) || process.cwd();
+let ev = null; try { ev = JSON.parse(raw); } catch { /* 아래에서 거부 */ }
+const isObj = ev !== null && typeof ev === 'object' && !Array.isArray(ev);
+const cwd = (isObj && (ev.cwd || (Array.isArray(ev.workspace_roots) && ev.workspace_roots[0]))) || process.cwd();
 let verdict; let name = '';
-if (!ev) verdict = { deny: true, reason: '[harness] 입력이 JSON이 아니다 — 형식이 바뀌었을 수 있어 fail-closed' };
+// 판정 불가는 거부(ADR-261130-hook-standard) — 빈 입력 · JSON 아님 · 객체 아님 · 도구 이름 없음. 빈 입력과 {}를 허용하던 fail-open을 막는다
+if (!raw.trim()) verdict = { deny: true, reason: '[harness] 입력이 비었다 — 도구 호출을 알 수 없어 fail-closed' };
+else if (ev === null && raw.trim() !== 'null') verdict = { deny: true, reason: '[harness] 입력이 JSON이 아니다 — 형식이 바뀌었을 수 있어 fail-closed' };
+else if (!isObj) verdict = { deny: true, reason: '[harness] 입력이 JSON 객체가 아니다 — fail-closed' };
+else if (!String(ev.tool_name ?? ev.toolName ?? ev.tool ?? '').trim()) verdict = { deny: true, reason: '[harness] 도구 이름이 없다(tool_name · toolName · tool) — 판정할 수 없어 fail-closed' };
 else { try { const n = normalize(ev); name = n.name; verdict = judge(n.calls, cwd); } catch (e) { verdict = { deny: true, reason: `[harness] 판정 실패(${e.message}) — fail-closed` }; } }
 if (verdict.deny) {
   if (!process.env.HARNESS_HOOK_NOLOG) try { const root = repoRoot(cwd); mkdirSync(join(root, '.scratch'), { recursive: true }); appendFileSync(join(root, '.scratch', 'harness-hook.jsonl'), JSON.stringify({ at: new Date().toISOString(), runtime, tool: name, reason: verdict.reason }) + '\n'); } catch { /* 기록 실패는 판정에 영향 없음 */ }
