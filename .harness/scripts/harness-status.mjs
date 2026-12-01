@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseReferences, refPath, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { listRecords, recordDir } from './lib/records.mjs';
 import { hooksPathNote } from './lib/gates.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
@@ -26,7 +27,8 @@ function activeFdrs(root) {
     const status = yamlScalar(head, 'status') || '?';
     if (['closed', 'abandoned'].includes(status)) continue;
     const resume = ((rd(join(base, 'session-log.md')) || rd(join(base, 'fdr.md')).split(/^## 세션 로그[^\n]*$/m)[1] || '').match(/재개점[:：]\s*(.+)/g) || []).pop() || '';   // lite는 본문 안 표에서
-    out.push({ id: n.replace(/\.md$/, ''), status, stage: yamlScalar(head, 'current_stage'), resume: resume.replace(/재개점[:：]\s*/, '').slice(0, 60) });
+    // resume · stage: 없으면 null · 세션 로그 표 칸을 자른 찌꺼기(끝 「 |」)는 뗀다 — 계약 값이 되므로(리뷰 P2)
+    out.push({ id: n.replace(/\.md$/, ''), status, stage: yamlScalar(head, 'current_stage') || null, resume: resume.replace(/재개점[:：]\s*/, '').replace(/\s*\|.*$/, '').trim().slice(0, 60) || null });
   }
   return out;
 }
@@ -161,7 +163,7 @@ if (process.argv.includes('--self-test')) {
   const { mkdirSync, rmSync, writeFileSync, copyFileSync } = await import('node:fs');
   const t = join(ROOT, '.harness', '.status-selftest'); rmSync(t, { recursive: true, force: true });
   for (const d of ['.harness/scripts/lib', 'docs/queue', 'docs/specs']) mkdirSync(join(t, d), { recursive: true });
-  for (const f of ['build-index.mjs', 'lib/records.mjs', 'lib/generated-index.mjs']) copyFileSync(join(ROOT, '.harness', 'scripts', f), join(t, '.harness', 'scripts', f));
+  for (const f of ['build-index.mjs', 'lib/records.mjs', 'lib/generated-index.mjs', 'lib/json-contract.mjs']) copyFileSync(join(ROOT, '.harness', 'scripts', f), join(t, '.harness', 'scripts', f));
   writeFileSync(join(t, 'docs', 'specs', 'index.md'), '손댐\n'); refreshLocalIndexes(t);
   const made = existsSync(join(t, 'docs', 'INDEX.generated.md')) && existsSync(join(t, 'docs', 'queue', 'INDEX.generated.md')) && readFileSync(join(t, 'docs', 'specs', 'index.md'), 'utf8') === '손댐\n';
   rmSync(t, { recursive: true, force: true }); if (!made) ok = false;
@@ -198,12 +200,10 @@ if (process.argv.includes('--self-test')) {
   if (sfail.length) ok = false;
   // --json 계약(harnessc.status/1): 첫 키 schema · 필수 키 · 글 카드와 같은 원천 · CLI가 한 줄 JSON을 낸다
   const jfail = [];
-  { const d = statusData(ROOT); const KEYS = ['schema', 'harness', 'tier', 'rules', 'activeFdrs', 'queue', 'handoffs', 'collab', 'mockup', 'worktrees', 'clutter', 'gates', 'nextId'];
-    if (Object.keys(d)[0] !== 'schema' || d.schema !== 'harnessc.status/1') jfail.push('schema');
-    for (const k of KEYS) if (!(k in d)) jfail.push('키 ' + k);
+  { const d = statusData(ROOT); jfail.push(...checkShape(d, 'harnessc.status/1'));   // 정확한 키 집합(중첩 포함) — lib/json-contract.mjs
     if (card(ROOT, d) !== out) jfail.push('글 카드 ≠ 데이터로 그린 카드');
     try { const j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${ROOT}" --json`, { encoding: 'utf8', env: { ...process.env, HARNESS_NO_FETCH: '1' } }).trim());
-      if (j.schema !== 'harnessc.status/1' || !('sync' in j) || !KEYS.every((k) => k in j)) jfail.push('CLI --json 형식'); } catch (e) { jfail.push('CLI --json: ' + e.message.split('\n')[0]); } }
+      if (!('sync' in j)) jfail.push('CLI --json: sync 없음'); jfail.push(...checkShape(j, 'harnessc.status/1').map((e) => 'CLI ' + e)); } catch (e) { jfail.push('CLI --json: ' + e.message.split('\n')[0]); } }
   if (jfail.length) ok = false;
   console.log(ok ? `self-test OK (카드 ${n}줄 · 로컬 인덱스 생성·추적 생성물 그대로 · G0 3 · base 받기 7(최신·ff·앞섬·갈라짐·겹침·다른 브랜치·origin 없음·끔) · --json 계약 harnessc.status/1)` : 'self-test FAIL\n' + out + (made ? '' : '\n로컬 인덱스 미생성 또는 추적 생성물을 고침') + (sfail.length ? '\nbase 받기: ' + sfail.join(' · ') : '') + (jfail.length ? '\n--json: ' + jfail.join(' · ') : ''));
   process.exit(ok ? 0 : 1);

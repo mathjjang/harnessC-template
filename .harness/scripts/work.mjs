@@ -27,6 +27,7 @@ import { parseWork, nonProductOfYaml } from './check-branch-record.mjs';
 import { findMissing } from './check-session-log.mjs';   // finish의 session-log 보고 — Stop 훅과 같은 판정(훅 없는 런타임도 받는다)
 
 import { hooksPathNote } from './lib/gates.mjs';   // G0 — 세션 카드와 같은 판정
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
@@ -367,7 +368,7 @@ if (process.argv.includes('--self-test')) {
   const tmp = join(HERE, '..', '.work-selftest'); rmSync(tmp, { recursive: true, force: true });
   const RFC_DIR = RECORD_DIRS.RFC, FDR_DIR = RECORD_DIRS.FDR;
   mkdirSync(join(tmp, RFC_DIR), { recursive: true }); mkdirSync(join(tmp, '.harness', 'scripts'), { recursive: true });
-  for (const f of ['new-doc.mjs', 'build-index.mjs', 'lib/refs.mjs', 'lib/records.mjs', 'lib/upstream.mjs', 'lib/generated-index.mjs']) { mkdirSync(dirname(join(tmp, '.harness', 'scripts', f)), { recursive: true }); writeFileSync(join(tmp, '.harness', 'scripts', f), readFileSync(join(HERE, f))); }
+  for (const f of ['new-doc.mjs', 'build-index.mjs', 'lib/refs.mjs', 'lib/records.mjs', 'lib/upstream.mjs', 'lib/generated-index.mjs', 'lib/json-contract.mjs']) { mkdirSync(dirname(join(tmp, '.harness', 'scripts', f)), { recursive: true }); writeFileSync(join(tmp, '.harness', 'scripts', f), readFileSync(join(HERE, f))); }
   execSync(`xcopy /E /I /Q "${join(DEFAULT_ROOT, '.harness', 'templates')}" "${join(tmp, '.harness', 'templates')}" >nul 2>&1 || cp -r "${join(DEFAULT_ROOT, '.harness', 'templates')}" "${join(tmp, '.harness', 'templates')}"`, { shell: true, stdio: 'ignore' });
   writeFileSync(join(tmp, 'harness.yaml'), 'tier: S\nwork:   # 머리 줄 주석도 허용\n  dir: .worktrees\n  base: main\n  merge: ff\n  link: [.env.local]\n');
   writeFileSync(join(tmp, '.env.local'), 'SECRET=1\n'); writeFileSync(join(tmp, '.gitignore'), ['.env.local', ...LOCAL_INDEXES].join('\n') + '\n');
@@ -451,9 +452,10 @@ if (process.argv.includes('--self-test')) {
       if (!existsSync(wb.path) || !g(`branch --list "fdr/${b1.id}"`) || r1.some((x) => x.id === b1.id)) fails.push('gc: 기록이 브랜치에만 있는 활성 worktree를 지움 ' + JSON.stringify(r1));
       if (!/\(기록이 브랜치에만\)/.test((list(tmp).find((x) => x.id === b1.id) || {}).status || '')) fails.push('list: 브랜치에만 있는 기록 상태 미표시');
       { const j = JSON.parse(JSON.stringify(jsonOut('list', list(tmp), tmp))); const w = j.worktrees.find((x) => x.id === b1.id);
-        if (Object.keys(j)[0] !== 'schema' || j.schema !== 'harnessc.work-list/1' || !w || typeof w.dirty !== 'boolean' || typeof w.closed !== 'boolean' || !w.status) fails.push('--json list 형식');
+        if (checkShape(j, 'harnessc.work-list/1').length || !w) fails.push('--json list 형식: ' + checkShape(j, 'harnessc.work-list/1').join(' · '));
         const js = jsonOut('start', { id: 'FDR-1', branch: 'fdr/x', path: join(tmp, '.worktrees', 'FDR-1'), claimed: 'pushed' }, tmp); const jf = jsonOut('finish', { id: 'FDR-1', merged: 'pr' }, tmp);
-        if (js.schema !== 'harnessc.work-start/1' || js.path !== '.worktrees/FDR-1' || !Array.isArray(js.notes) || jf.schema !== 'harnessc.work-finish/1' || jf.note !== null || !Array.isArray(jf.notes)) fails.push('--json start·finish 형식'); }
+        const se = [...checkShape(js, 'harnessc.work-start/1'), ...checkShape(jf, 'harnessc.work-finish/1')];
+        if (se.length || js.path !== '.worktrees/FDR-1' || jf.note !== null) fails.push('--json start·finish 형식: ' + se.join(' · ')); }
       g(`rm -rq "${rel}"`, wb.path); g('commit -q -m "no record anywhere"', wb.path);
       const r2 = gc(tmp, { apply: true, merged: new Set() });
       if (!existsSync(wb.path) || !r2.some((x) => x.id === b1.id && /^skip\(기록 없음/.test(x.action))) fails.push('gc: 기록이 어디에도 없는 worktree를 건너뛰지 않음 ' + JSON.stringify(r2));

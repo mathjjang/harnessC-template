@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { execSync } from 'node:child_process';
 import { listRecords } from './lib/records.mjs';
 import { LOCAL_INDEXES, TRACKED_INDEXES, localIndexProblems } from './lib/generated-index.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(HERE, '..', '..');
@@ -93,7 +94,7 @@ if (process.argv.includes('--self-test')) {
     { const before = rd(join(tmp, 'docs/INDEX.generated.md')); writeFileSync(join(tmp, 'docs/INDEX.generated.md'), 'json 전\n');
       let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" --json`, { encoding: 'utf8' }).trim()); } catch { /* */ }
       const f = j && j.records.find((r) => r.id === 'FDR-260101-a'); const q = j && j.queue.find((r) => r.id === 'BL-260101-b');
-      if (!j || Object.keys(j)[0] !== 'schema' || j.schema !== 'harnessc.index/1' || !f || f.kind !== 'FDR' || f.status !== 'draft' || f.path !== 'docs/features/FDR-260101-a' || !q || q.state !== 'open' || q.blocking !== false || q.kind !== 'BL') fails.push('--json 형식: ' + JSON.stringify(j));
+      if (!j || checkShape(j, 'harnessc.index/1').length || !f || f.kind !== 'FDR' || f.status !== 'draft' || f.path !== 'docs/features/FDR-260101-a' || !q || q.state !== 'open' || q.blocking !== false || q.kind !== 'BL') fails.push('--json 형식: ' + JSON.stringify(j));
       if (rd(join(tmp, 'docs/INDEX.generated.md')) !== 'json 전\n') fails.push('--json이 파일을 썼다');
       writeFileSync(join(tmp, 'docs/INDEX.generated.md'), before); }
     writeFileSync(join(tmp, 'docs/INDEX.generated.md'), '낡음\n'); writeFileSync(join(tmp, 'docs/queue/INDEX.generated.md'), '낡음\n');

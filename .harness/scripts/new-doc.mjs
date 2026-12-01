@@ -10,6 +10,7 @@ import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findReference, refPath } from './lib/refs.mjs';
 import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner } from './lib/records.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
@@ -158,7 +159,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (!existsSync(reply(tmp, h.id, { agent: 'x', result: true }).path)) fails.push('result 미생성');
     try { reply(tmp, h.id, { result: true }); fails.push('result 중복 생성 통과'); } catch { /* 기대 */ }
     try { reply(tmp, 'HO-000000-none', {}); fails.push('없는 HO 통과'); } catch { /* 기대 */ }
-    { const j = jsonOut(h, tmp); if (Object.keys(j)[0] !== 'schema' || j.schema !== 'harnessc.new-doc/1' || j.id !== h.id || j.path !== `docs/handoffs/${h.id}` || j.collided !== false) fails.push('--json 형식: ' + JSON.stringify(j)); }
+    { const j = jsonOut(h, tmp); if (checkShape(j, 'harnessc.new-doc/1').length || j.id !== h.id || j.path !== `docs/handoffs/${h.id}` || j.collided !== false) fails.push('--json 형식: ' + JSON.stringify(j)); }
     const top = readdirSync(join(tmp, 'docs')).filter((d) => !DOCS_DIRS.includes(d));
     if (top.length) fails.push(`docs/ 폴더가 늘었다: ${top.join(',')}`);
   } catch (e) { fails.push('예외: ' + e.message); }
