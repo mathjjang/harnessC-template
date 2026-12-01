@@ -6,7 +6,7 @@
 //
 // 사용: node .harness/scripts/lib/mutate.mjs <변이 정의.json> [--root <저장소>] [--json]
 //   정의: [{ "label": "…", "file": "저장소 상대 경로", "from": "바꿀 글(정확히 한 번)", "to": "새 글", "cmd": ["시험 스크립트(상대)", "--self-test"] }]
-//   cmd는 node로 돌린다(사본이 cwd). 결과: 잡음 · 못 잡음 · 글 없음 · 모호(여러 번) — 하나라도 「잡음」이 아니면 종료 코드 1.
+//   cmd는 node로 돌린다(사본이 cwd · timeoutMs 기본 300000). 결과: 잡음 · 못 잡음 · 글 없음 · 모호(여러 번) · 시간 초과 — 하나라도 「잡음」이 아니면 종료 코드 1.
 // 자기 검사: node .harness/scripts/lib/mutate.mjs --self-test
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -65,7 +65,8 @@ export function runMutation(root, m) {
     const a = applyMutation(dir, root, m); if (a !== 'ok') return a;
     const env = { ...process.env, HARNESS_MUTATION_COPY: '1', HARNESS_NO_FETCH: '1' };
     for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[k];
-    const r = runResult(process.execPath, m.cmd, { cwd: dir, env, quiet: true });
+    const r = runResult(process.execPath, m.cmd, { cwd: dir, env, quiet: true, timeout: m.timeoutMs ?? 300000 });   // 변이가 시험을 멈추게 할 수 있다(실증: fd:: 거부를 뺀 판이 git fetch fd::3에서 멈춤)
+    if (r.error && /ETIMEDOUT/.test(String(r.error.code || r.error.message))) return '시간 초과';
     return r.status === 0 ? '못 잡음' : '잡음';
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -97,8 +98,9 @@ if (isMain && process.argv.includes('--self-test')) {
       { label: '검사 뺌', file: 'lib.mjs', from: 'x > 0', to: 'true', cmd: ['t.mjs'] },
       { label: '아무 영향 없음', file: 'lib.mjs', from: 'export const', to: 'export  const', cmd: ['t.mjs'] },
       { label: '글 없음', file: 'lib.mjs', from: 'NOPE', to: 'x', cmd: ['t.mjs'] },
+      { label: '멈춤', file: 'lib.mjs', from: 'export const check', to: 'await new Promise(() => setInterval(() => {}, 1000)); export const check', cmd: ['t.mjs'], timeoutMs: 3000 },
     ]).map((r) => r.result).join(',');
-    if (res !== '잡음,못 잡음,글 없음') fails.push('결과 ' + res);
+    if (res !== '잡음,못 잡음,글 없음,시간 초과') fails.push('결과 ' + res);
     if (readFileSync(join(orig, 'lib.mjs'), 'utf8') !== before) fails.push('원본 파일이 바뀜');
     if (existsSync(join(orig, 'ran.txt'))) fails.push('시험이 원본에서 돎');
     // 사본 성질
@@ -121,6 +123,6 @@ if (isMain && process.argv.includes('--self-test')) {
     if (!throwsWith(() => runMutation(orig, { label: 'x', file: 'lib.mjs', from: 'x > 0', to: 'true', cmd: ['../t.mjs'] }), /상대 경로만/)) fails.push('사본 밖 cmd를 받음');
   } catch (e) { fails.push('예외 ' + String(e.message).split('\n')[0]); }
   rmSync(orig, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (사본에서 잡음 · 못 잡음 · 글 없음 · 모호 · 원본 불변 · 원본에서 시험 안 돎 · 원격 없음 · 접합점 안 따라감 · 원본 경로 거부(표지 없음 · 겹침 · cmd) · 사본 밖 file/cmd 거부)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (사본에서 잡음 · 못 잡음 · 글 없음 · 모호 · 시간 초과 · 원본 불변 · 원본에서 시험 안 돎 · 원격 없음 · 접합점 안 따라감 · 원본 경로 거부(표지 없음 · 겹침 · cmd) · 사본 밖 file/cmd 거부)');
   process.exit(fails.length ? 1 : 0);
 }
