@@ -62,7 +62,7 @@ export function derive(a) {
   const reviews = a.concurrent >= 5 ? 2 : a.concurrent >= 2 ? 1 : 0; why.reviews = `Q2 동시 구현 ${a.concurrent}`;
   const gate_mode = a.signoff ? 'strict' : tier === 'L' ? 'strict' : 'standard'; why.gate_mode = a.signoff ? 'Q6 사인오프 영역' : tier === 'L' ? `티어 L(${why.tier})` : '기본';
   const human_touchpoints = a.signoff ? ['spec', 'review', 'signoff'] : ['spec', 'review']; why.human_touchpoints = a.signoff ? 'Q6 사인오프 영역' : '기본(사람 2접점)';
-  const always_on_kb = { S: 18, M: 25, L: 40 }[tier]; why.always_on_kb = `티어 ${tier}`;
+  const always_on_kb = { S: 22, M: 25, L: 40 }[tier];   // 티어 파일(.harness/tiers/S/harness.yaml 22)과 같게 — 18이면 새 프로젝트 첫 lint가 예산 초과(코어 규칙 ~20KB) why.always_on_kb = `티어 ${tier}`;
   const warnings = [];
   if (merge === 'pr' && a.visibility === 'private') warnings.push('Q7 비공개 + PR 모드 — GitHub Free 비공개 저장소는 브랜치 보호를 쓸 수 없다. CI(harness)는 실패를 표시하지만 병합을 막지 못한다(공개 또는 Team/Pro)');
   const actions = [];
@@ -246,6 +246,11 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   const D = (raw) => derive(normalize({ name: 'p', ...raw }).answers);
   const eq = (got, want, m) => { if (JSON.stringify(got) !== JSON.stringify(want)) fails.push(`${m}: ${JSON.stringify(got)}`); };
   eq([D({ concurrent: 1 }).tier, D({ concurrent: 1 }).merge, D({ concurrent: 1 }).reviews], ['S', 'ff', 0], '혼자·짧게');
+  // 규칙 예산은 티어 파일(.harness/tiers/<T>/harness.yaml always_on_kb)과 같아야 한다 — S가 18로 남아 새 프로젝트 첫 lint가 예산 초과였다
+  for (const [t, ans] of [['S', { concurrent: 1 }], ['M', { concurrent: 3 }], ['L', { concurrent: 6 }]]) {
+    const tf = rd(join(DEFAULT_ROOT, '.harness', 'tiers', t, 'harness.yaml')); const want = Number((tf.match(/^\s*always_on_kb:\s*(\d+)/m) || [])[1]);
+    if (want) eq(D(ans).always_on_kb, want, `티어 ${t} 규칙 예산 = 티어 파일`);
+  }
   eq([D({ concurrent: 3 }).tier, D({ concurrent: 3 }).merge, D({ concurrent: 3 }).reviews], ['M', 'pr', 1], '동시 3');
   eq([D({ concurrent: 1, duration_months: 6 }).tier, D({ concurrent: 1, duration_months: 6 }).merge], ['M', 'ff'], '혼자 6개월 = M이지만 ff');
   eq([D({ concurrent: 6 }).tier, D({ concurrent: 6 }).reviews, D({ concurrent: 6 }).gate_mode], ['L', 2, 'strict'], '동시 6');

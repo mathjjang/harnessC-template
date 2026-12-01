@@ -38,6 +38,7 @@ function parseArgs(argv) {
     else if (k === '--no-actions') a.noActions = true;
     else if (k === '--agent') a.agent = argv[++i];
     else if (k === '--json') a.json = true;
+    else if (k === '--owner') a.owner = argv[++i];
   }
   return a;
 }
@@ -132,9 +133,9 @@ async function selfTest() {
     writeFileSync(join(tmp2, '.scratch-answers.json'), JSON.stringify({ name: 'qa-proj', concurrent: 3, ui: 'none', duration_months: 4 }));
     try {
       const { execSync } = await import('node:child_process'); const { checkShape } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'json-contract.mjs')).href);
-      const out = execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest --json`, { cwd: tmp2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const out = execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest --owner st --json`, { cwd: tmp2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
       let j = null; try { j = JSON.parse(out.trim()); } catch { fails.push('--json 출력이 JSON 한 줄이 아님'); }
-      if (j) { const e = checkShape(j, 'harnessc.init/1'); if (e.length || j.name !== 'qa-proj' || j.tier !== 'M' || j.merge !== 'pr' || !/^ADR-\d{6}-project-setup$/.test(j.adr) || !j.files.length || typeof j.lint.ok !== 'boolean') fails.push('--json 계약 harnessc.init/1: ' + e.join(' · ') + ' ' + JSON.stringify({ name: j.name, tier: j.tier, merge: j.merge, adr: j.adr, files: j.files.length, lint: j.lint.ok })); }
+      if (j) { const e = checkShape(j, 'harnessc.init/1'); if (e.length || j.name !== 'qa-proj' || j.tier !== 'M' || j.merge !== 'pr' || !/^ADR-\d{6}-project-setup$/.test(j.adr) || !j.files.length || j.lint.ok !== true) fails.push('--json 계약 harnessc.init/1: ' + e.join(' · ') + ' ' + JSON.stringify({ name: j.name, tier: j.tier, merge: j.merge, adr: j.adr, files: j.files.length, lint: j.lint.ok })); }
       const y = readFileSync(join(tmp2, 'harness.yaml'), 'utf8');
       if (!/^tier: M\s+# 근거:/m.test(y) || !/^  merge: pr\s+# 근거: Q2/m.test(y) || !/^project: "qa-proj"$/m.test(y)) fails.push('질문 모드 harness.yaml');
       if (!readdirSync(join(tmp2, 'docs', 'decisions')).some((f) => /^ADR-\d{6}-project-setup\.md$/.test(f))) fails.push('질문 모드 ADR');
@@ -158,7 +159,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (problems.length) { console.error('답이 올바르지 않다:\n- ' + problems.join('\n- ')); process.exit(2); }
     const d = S.derive(answers);
     const r = run({ name: answers.name, tier: d.tier, prune: opts.prune, dryRun: false });
-    const s = await S.setup(ROOT, raw, { agent: opts.agent || process.env.HARNESS_AGENT || '(모델 미확인)', remote: opts.remote, actions: !opts.noActions });
+    // 담당을 붙여 넘긴다(setup.mjs CLI와 같게) — 없으면 첫 ADR(project-setup)에 담당이 빠져 새 프로젝트 첫 lint ⑤가 실패했다
+    const R = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'records.mjs')).href);
+    const agent = R.withOwner(opts.agent || process.env.HARNESS_AGENT || '(모델 미확인)', R.ownerOf(ROOT, opts.owner));
+    const s = await S.setup(ROOT, raw, { agent, remote: opts.remote, actions: !opts.noActions });
     if (opts.json) {   // 기계 출력(계약 harnessc.init/1 — ADR-261201-script-json): 판정 · 만든 파일 · 첫 ADR · 후속 · 적용 뒤 lint 결과
       let lint = { ok: false, violations: ['lint를 돌리지 못함'] };
       try { const { execFileSync } = await import('node:child_process'); let out; try { out = execFileSync(process.execPath, [join(ROOT, '.harness', 'scripts', 'lint.mjs'), '--json'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { out = String(e.stdout || ''); } const j = JSON.parse(out.trim()); lint = { ok: j.ok, violations: j.violations }; } catch { /* 위 기본값 */ }

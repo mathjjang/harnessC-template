@@ -97,7 +97,12 @@ if (process.argv.includes('--self-test')) {
       let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }).trim()); } catch (e) { fails.push('--list --json 실행: ' + e.message.split(/\r?\n/)[0]); }
       const a = j && j.runbooks.find((x) => x.entry === 'do-a'); const shape = j ? checkShape(j, 'harnessc.runbooks/1') : ['없음'];
       if (shape.length || !a || a.id !== 'RB-a' || a.trigger !== 't' || a.path !== '.harness/runbooks/a.md' || a.args !== '<x>' || j.runbooks.length !== 3) fails.push('--list --json 형식: ' + shape.join(' · ') + ' ' + JSON.stringify(a));
-      if (JSON.stringify(readdirSync(join(tmp, '.claude', 'skills')).sort()) !== before) fails.push('--list가 입구 파일을 바꿨다'); }
+      if (JSON.stringify(readdirSync(join(tmp, '.claude', 'skills')).sort()) !== before) fails.push('--list가 입구 파일을 바꿨다');
+      // 입구를 낡게 만든 뒤 --list — 파일을 쓰지 않으면 입구는 여전히 낡았다(build를 부르면 최신이 되어 이 단언이 실패 · 리뷰 지적)
+      writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: 낡게\nargs: "<x>"\n---\n# A\n');
+      const skillBefore = rd(join(tmp, '.claude', 'skills', 'do-a', 'SKILL.md'));
+      try { execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }); } catch { /* 위에서 잡음 */ }
+      if (rd(join(tmp, '.claude', 'skills', 'do-a', 'SKILL.md')) !== skillBefore || !build(tmp, { check: true }).changed.length) fails.push('--list가 입구를 다시 만들었다(파일을 쓰면 안 됨)'); }
     writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: 바뀜\n---\n# A\n'); if (!build(tmp, { check: true }).changed.length) fails.push('check: 변경 미검출');
     build(tmp);
     rmSync(join(tmp, 'rules', 'runbooks', 'p.md')); const r3 = build(tmp); if (r3.removed.length !== 3 || existsSync(join(tmp, '.claude', 'skills', 'proj-p'))) fails.push('고아 제거');
