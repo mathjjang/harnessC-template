@@ -3,13 +3,14 @@
 // 로그 자리: 폴더의 session-log.md(standard FDR) 또는 본문 안 "## 세션 로그" 표(lite fdr.md · rfc.md). 둘 다 없는 기록(HO·MTG)은 검사하지 않는다.
 // 차단하지 않는다(exit 0 + systemMessage). 강제 등급: report.
 import { existsSync, readFileSync } from 'node:fs';
+import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { git as runGit } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RECORD_PATH_RE } from './lib/records.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const today = new Date().toISOString().slice(0, 10);
+const today = localDate();
 
 export function findMissing(root, changedPaths, date = today, exists = existsSync, read = (p) => readFileSync(p, 'utf8')) {
   const touched = new Set();

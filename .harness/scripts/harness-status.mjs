@@ -6,6 +6,7 @@
 // --json: 기계 출력 한 줄(계약 harnessc.status/1 — ADR-261201-script-json). 글 카드는 그대로.
 // --self-test: 빈 저장소 모형에서 출력이 나오는지 · base 받기(받음 · 앞섬 · 갈라짐 · 겹침 · origin 없음 · 다른 브랜치)를 확인.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { localYymmdd } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseReferences, refPath, dirtyReadOnlyRefs } from './lib/refs.mjs';
@@ -104,7 +105,7 @@ export function statusData(root) {
   const hy = rd(join(root, 'harness.yaml'));
   const budget = Number(yamlScalar(hy, 'always_on_kb') || 25);
   const kb = alwaysOnKb(root);
-  const today = new Date().toISOString().slice(2, 10).replace(/-/g, '');
+  const today = localYymmdd();
   const wtDir = ((hy.match(/^work:[^\n]*\n((?:[ \t]+.*\n?)*)/m) || [])[1] || '').match(/^\s*dir:\s*(\S+)/m)?.[1] || '.worktrees';
   const wts = existsSync(join(root, wtDir)) ? readdirSync(join(root, wtDir)).filter((n) => existsSync(join(root, wtDir, n, '.git'))) : [];
   const stale = wts.filter((n) => { const h = rd(join(root, recordDir(n), n, 'manifest.yaml')) || rd(join(root, recordDir(n), n, 'fdr.md')) || rd(join(root, recordDir(n), n, 'rfc.md')); return /^(closed|abandoned|concluded)$/i.test(yamlScalar(h, 'status') || (h.match(/^- 상태:\s*(\S+)/m) || [])[1] || ''); });
@@ -172,7 +173,7 @@ if (process.argv.includes('--self-test')) {
   const { mkdirSync, rmSync, writeFileSync, copyFileSync } = await import('node:fs');
   const t = join(ROOT, '.harness', '.status-selftest'); rmSync(t, { recursive: true, force: true });
   for (const d of ['.harness/scripts/lib', 'docs/queue', 'docs/specs']) mkdirSync(join(t, d), { recursive: true });
-  for (const f of ['build-index.mjs', 'lib/records.mjs', 'lib/generated-index.mjs', 'lib/json-contract.mjs', 'lib/run.mjs']) copyFileSync(join(ROOT, '.harness', 'scripts', f), join(t, '.harness', 'scripts', f));
+  for (const f of ['build-index.mjs', 'lib/records.mjs', 'lib/generated-index.mjs', 'lib/json-contract.mjs', 'lib/run.mjs', 'lib/dates.mjs']) copyFileSync(join(ROOT, '.harness', 'scripts', f), join(t, '.harness', 'scripts', f));
   writeFileSync(join(t, 'docs', 'specs', 'index.md'), '손댐\n'); refreshLocalIndexes(t);
   const made = existsSync(join(t, 'docs', 'INDEX.generated.md')) && existsSync(join(t, 'docs', 'queue', 'INDEX.generated.md')) && readFileSync(join(t, 'docs', 'specs', 'index.md'), 'utf8') === '손댐\n';
   rmSync(t, { recursive: true, force: true }); if (!made) ok = false;

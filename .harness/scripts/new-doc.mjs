@@ -6,6 +6,7 @@
 //       node .harness/scripts/new-doc.mjs reply <HO-ID> --agent "<에이전트(모델)>" [--result]   핸드오프 응답(NN-<에이전트>.md) · 결과(result.md)
 // 폴더는 늘지 않는다 — 자리는 lib/records.mjs가 정한다. --self-test: 임시 루트에서 전 종류 생성 후 ID·치환·충돌(-2)·거부 확인.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { localDate, localYymmdd } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findReference, refPath } from './lib/refs.mjs';
@@ -33,7 +34,7 @@ const KINDS = {
   dec: { dir: 'decisions', prefix: 'DEC', tpl: 'DEC-template.md', ref: true },
 };
 
-const today = () => new Date().toISOString().slice(2, 10).replace(/-/g, '');
+const today = () => localYymmdd();
 const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
 const fill = (text, vars) => text.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
 
@@ -61,7 +62,7 @@ export function create(root, kind, slug, title, { agent = '(모델 미확인)', 
     if (!existsSync(target)) throw new Error(`협업 저장소 체크아웃 없음: ${target}`);
   }
   const base = k.ref ? target : root;
-  const date = new Date().toISOString().slice(0, 10);
+  const date = localDate();
   if (k.capability) {
     const out = join(root, k.dir, slug);
     if (existsSync(join(out, 'spec.md'))) throw new Error(`이미 있음: ${out}`);
@@ -99,7 +100,7 @@ export function create(root, kind, slug, title, { agent = '(모델 미확인)', 
 export function reply(root, hoId, { agent = '(모델 미확인)', result = false } = {}) {
   const dir = join(root, recordDir(hoId), hoId);
   if (!/^HO-/.test(hoId) || !existsSync(join(dir, 'request.md'))) throw new Error(`핸드오프 없음: ${recordDir(hoId)}/${hoId}/request.md`);
-  const date = new Date().toISOString().slice(0, 10);
+  const date = localDate();
   const tpl = join(root, '.harness', 'templates');
   if (result) {
     const out = join(dir, 'result.md');

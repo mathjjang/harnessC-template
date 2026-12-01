@@ -16,6 +16,7 @@
 //   도달 불가 상태는 excluded + 사유(침묵 축소 금지). 전 상태 excluded는 통과가 아니다. 승인된 차이는 mockup/deviations.json [{ state, reason, approved_by, date }].
 // --self-test: promote·설정 생성·기록기·check를 엔진 없이 검증한다.
 import { createHash } from 'node:crypto';
+import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,7 +34,7 @@ const isBinary = (buf) => { const n = Math.min(buf.length, 8000); for (let i = 0
 const sha = (buf) => createHash('sha256').update(Buffer.isBuffer(buf) && isBinary(buf) ? buf : Buffer.from(String(buf).replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
 const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim().replace(/^["']|["']$/g, '');
 const frontmatter = (t) => (t.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDate();
 const posix = (p) => p.split('\\').join('/');
 
 // ---------- 설정 ----------
