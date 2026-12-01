@@ -325,6 +325,13 @@ export function list(root) {
     return { id: n, status: r ? r.status : rb ? `${rb.status} (기록이 브랜치에만)` : '(기록 없음)', closed: r ? r.closed : false, unknown: !r && !rb, dirty: !clean(wt) };
   });
 }
+/** --json 기계 출력(ADR-261201-script-json) — 계약 harnessc.work-list/1 · work-start/1 · work-finish/1. 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2로 */
+export function jsonOut(cmd, r, root) {
+  if (cmd === 'list') return { schema: 'harnessc.work-list/1', worktrees: r.map((w) => ({ id: w.id, status: w.status, dirty: Boolean(w.dirty), closed: Boolean(w.closed) })) };
+  if (cmd === 'start') return { schema: 'harnessc.work-start/1', id: r.id, branch: r.branch, path: relative(root, r.path).split(sep).join('/'), claimed: r.claimed || null, notes: r.notes || [] };
+  if (cmd === 'finish') return { schema: 'harnessc.work-finish/1', id: r.id, merged: r.merged, note: r.note || null, notes: r.notes || [] };
+  throw new Error('--json 없는 명령: ' + cmd);
+}
 const onBranch = (root, b, id) => { try { return git(root, `ls-tree --name-only "${b}" -- "${recordRel(id)}"`, { quiet: true }).length > 0; } catch { return false; } };
 /**
  * 원격 기본 브랜치 보호(gh api) — 직접 push 금지 · 필수 검사 harness(.github/workflows/harness.yml) · 필수 승인 N(티어 기본 S 0 · M 1 · L 2) · force-push·삭제 금지.
@@ -443,6 +450,10 @@ if (process.argv.includes('--self-test')) {
       const r1 = gc(tmp, { apply: true, merged: new Set() });
       if (!existsSync(wb.path) || !g(`branch --list "fdr/${b1.id}"`) || r1.some((x) => x.id === b1.id)) fails.push('gc: 기록이 브랜치에만 있는 활성 worktree를 지움 ' + JSON.stringify(r1));
       if (!/\(기록이 브랜치에만\)/.test((list(tmp).find((x) => x.id === b1.id) || {}).status || '')) fails.push('list: 브랜치에만 있는 기록 상태 미표시');
+      { const j = JSON.parse(JSON.stringify(jsonOut('list', list(tmp), tmp))); const w = j.worktrees.find((x) => x.id === b1.id);
+        if (Object.keys(j)[0] !== 'schema' || j.schema !== 'harnessc.work-list/1' || !w || typeof w.dirty !== 'boolean' || typeof w.closed !== 'boolean' || !w.status) fails.push('--json list 형식');
+        const js = jsonOut('start', { id: 'FDR-1', branch: 'fdr/x', path: join(tmp, '.worktrees', 'FDR-1'), claimed: 'pushed' }, tmp); const jf = jsonOut('finish', { id: 'FDR-1', merged: 'pr' }, tmp);
+        if (js.schema !== 'harnessc.work-start/1' || js.path !== '.worktrees/FDR-1' || !Array.isArray(js.notes) || jf.schema !== 'harnessc.work-finish/1' || jf.note !== null || !Array.isArray(jf.notes)) fails.push('--json start·finish 형식'); }
       g(`rm -rq "${rel}"`, wb.path); g('commit -q -m "no record anywhere"', wb.path);
       const r2 = gc(tmp, { apply: true, merged: new Set() });
       if (!existsSync(wb.path) || !r2.some((x) => x.id === b1.id && /^skip\(기록 없음/.test(x.action))) fails.push('gc: 기록이 어디에도 없는 worktree를 건너뛰지 않음 ' + JSON.stringify(r2));
@@ -535,16 +546,20 @@ if (process.argv.includes('--self-test')) {
   } catch (e) { fails.push('예외: ' + e.message); }
   try { for (const w of (g('worktree list --porcelain').match(/^worktree (.+)$/gm) || []).slice(1)) g(`worktree remove --force "${w.slice(9)}"`); } catch { /* */ }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (--json list·start·finish · start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
   process.exit(fails.length ? 1 : 0);
 }
 
 const [cmd, a, b, c] = process.argv.slice(2);
 const opt = (f) => (process.argv.includes(f) ? process.argv[process.argv.indexOf(f) + 1] : undefined);
+const JSON_OUT = process.argv.includes('--json'); // 기계 출력(jsonOut) — list · start · finish
 try {
-  if (cmd === 'start') { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); for (const x of r.notes || []) console.log(x); console.log(`${r.id} → ${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}  (cd 해서 작업 · 끝나면 work.mjs finish ${r.id})${r.claimed === 'pushed' ? ' · origin에 브랜치를 올려 점유했다 — 커밋할 때마다 push' : r.claimed === 'remote' ? ' · origin 브랜치를 이어 연다' : ''}`); }
+  if (cmd === 'start' && JSON_OUT) { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); console.log(JSON.stringify(jsonOut('start', r, DEFAULT_ROOT))); }
+  else if (cmd === 'start') { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); for (const x of r.notes || []) console.log(x); console.log(`${r.id} → ${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}  (cd 해서 작업 · 끝나면 work.mjs finish ${r.id})${r.claimed === 'pushed' ? ' · origin에 브랜치를 올려 점유했다 — 커밋할 때마다 push' : r.claimed === 'remote' ? ' · origin 브랜치를 이어 연다' : ''}`); }
+  else if (cmd === 'finish' && JSON_OUT) { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(JSON.stringify(jsonOut('finish', r, DEFAULT_ROOT))); }
   else if (cmd === 'finish') { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(`${r.id}: ${r.merged}${r.note ? ' — ' + r.note : ''} · worktree·브랜치 ${r.merged === 'pr' ? '유지' : '제거'}`); for (const x of r.notes || []) console.log(x); }
   else if (cmd === 'promote') { const r = await promote(DEFAULT_ROOT, a, b, c, { agent: withOwner(opt('--agent') || process.env.HARNESS_AGENT || '(모델 미확인)', ownerOf(DEFAULT_ROOT, opt('--owner'))) }); console.log(`${r.from} → ${r.fdr} (${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}) — spike 커밋 1개로 재기반. 스펙 델타·테스트를 붙여 finish`); }
+  else if (cmd === 'list' && JSON_OUT) console.log(JSON.stringify(jsonOut('list', list(DEFAULT_ROOT), DEFAULT_ROOT)));
   else if (cmd === 'list') { const l = list(DEFAULT_ROOT); console.log(l.length ? l.map((w) => `${w.id}  ${w.status}${w.dirty ? '  (미커밋)' : ''}${w.closed ? '  ← 닫힘: gc 대상' : ''}`).join('\n') : '열린 worktree 없음'); }
   else if (cmd === 'protect') { const n = process.argv.includes('--reviews') ? Number(opt('--reviews')) : undefined; const r = protect(DEFAULT_ROOT, { reviews: n, dryRun: process.argv.includes('--dry-run') }); console.log(`${r.applied ? '보호 적용' : '[dry-run] 보호 규칙'} ${r.base}: 필수 검사 harness · 필수 승인 ${r.rule.required_pull_request_reviews ? r.rule.required_pull_request_reviews.required_approving_review_count : 0} · 직접 push·force-push·삭제 금지`); }
   else if (cmd === 'pr-body') { console.log(prBody(DEFAULT_ROOT, a)); }

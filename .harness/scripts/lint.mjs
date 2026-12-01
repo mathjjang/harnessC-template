@@ -15,6 +15,7 @@
 //       ⑯ 확정 목업(mockup/)이 있는 FDR — 승격 사본 정책·css 지문 불변 · 스펙이 정책(rev N)을 인용 · shipped·closed면 같은 rev의 대조 기록·상태 전수·초과 등재·캡처 해시 · 원본 재확정·reopen이면 거부 (mockup-diff.mjs checkMockup)
 //       ⑰ 개발 저장소 안에 둔 목업 저장소(references role: mockup, embedded: true)의 자체 게이트(scripts/validate.mjs)가 통과하는가 — embedded는 ⑧(gitignore) 대상이 아니다
 // 검사하지 않는 것: 증거의 내용이 맞는지, 리뷰 판정이 타당한지 — 형식·존재·연결만 본다. "lint OK"는 그 범위의 통과다.
+// --json: 기계 출력 한 줄(계약 harnessc.lint/1 — ADR-261201-script-json). 글 출력 · 종료 코드는 그대로.
 // --self-test: 위반 표본에서 각 검사가 실제로 잡히는지 확인.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'node:path';
@@ -317,6 +318,11 @@ if (process.argv.includes('--self-test')) {
     const c = catalogHookProblems(cat);
     if (c.length === 2 && /h1\.mjs: 훅으로 집행되는데 backstop/.test(c[0]) && /h2\.mjs: backstop none에 사유/.test(c[1])) p.push('㉓ 훅 backstop 검출 정상'); else console.error('㉓', c); }
   want.push('㉓ 훅 backstop 검출 정상');
+  // --json 계약(harnessc.lint/1): 첫 키 schema · ok · violations(글 출력과 같은 문장) · 종료 코드가 글 출력과 같다
+  { const r0 = join(HERE, '..', '..'); const v = lint(r0); let j, code = 0;
+    try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${r0}" --json`, { encoding: 'utf8' }).trim()); } catch (e) { code = e.status; try { j = JSON.parse(String(e.stdout).trim()); } catch { j = null; } }
+    if (j && Object.keys(j)[0] === 'schema' && j.schema === 'harnessc.lint/1' && j.ok === !v.length && Array.isArray(j.violations) && j.violations.join('\n') === v.join('\n') && code === (v.length ? 1 : 0)) p.push('--json 계약 harnessc.lint/1 정상'); else console.error('--json', j, code); }
+  want.push('--json 계약 harnessc.lint/1 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   const falsePos = p.filter((x) => x.includes('FDR-000000-ok') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cd]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
@@ -324,5 +330,7 @@ if (process.argv.includes('--self-test')) {
 }
 const root = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(HERE, '..', '..');
 const p = lint(root);
+// --json: 기계 출력 한 줄(계약 harnessc.lint/1 — ADR-261201-script-json) · 종료 코드는 글 출력과 같다
+if (process.argv.includes('--json')) { console.log(JSON.stringify({ schema: 'harnessc.lint/1', ok: !p.length, violations: p })); process.exit(p.length ? 1 : 0); }
 if (p.length) { console.log('harness lint 위반 ' + p.length + '건:\n- ' + p.join('\n- ')); process.exit(1); }
 console.log('harness lint OK');

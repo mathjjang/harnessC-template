@@ -3,6 +3,7 @@
 // 출력은 짧게(≤ 300 토큰). 활성 기록·큐·협업·규칙 예산·다음 ID 형식만. 상세는 각 파일로.
 // 세션 시작에 base 브랜치(harness.yaml work.base · 기본 main)를 origin에서 받는다 — fast-forward만. 로컬 커밋이 있거나 갈라졌거나 로컬 변경이 겹치면 받지 않고 경고 한 줄.
 //   다른 개발자가 병합한 기록 · 규칙 · 요구를 모른 채 시작하지 않게(ADR-261116-session-sync-base). 네트워크 없음 · 인증 실패 · 시간 초과(5초)는 한 줄 알리고 넘어간다. HARNESS_NO_FETCH=1이면 하지 않는다.
+// --json: 기계 출력 한 줄(계약 harnessc.status/1 — ADR-261201-script-json). 글 카드는 그대로.
 // --self-test: 빈 저장소 모형에서 출력이 나오는지 · base 받기(받음 · 앞섬 · 갈라짐 · 겹침 · origin 없음 · 다른 브랜치)를 확인.
 import { execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -29,17 +30,22 @@ function activeFdrs(root) {
   }
   return out;
 }
-function queueLine(root) {
+/** 큐(열림 · 차단)와 닫히지 않은 핸드오프 상태별 수 — queue는 docs/queue가 없으면 빈 객체 */
+function queueData(root) {
   const q = join(root, 'docs', 'queue');
-  const parts = [];
+  const queue = {};
   if (existsSync(q)) for (const k of ['PG', 'QA', 'HR', 'BL']) {
     let open = 0, blocking = 0;
     for (const f of readdirSync(q).filter((f) => f.startsWith(k + '-') && f.endsWith('.md'))) { const t = rd(join(q, f)); if (!/^state:\s*(decided|closed|done)/m.test(t)) { open++; if (/^blocking:\s*true/m.test(t)) blocking++; } }
-    parts.push(`${k} ${open}${blocking ? `(차단 ${blocking})` : ''}`);
+    queue[k] = { open, blocking };
   }
-  const ho = {};
-  for (const r of records(root).filter((r) => r.name.startsWith('HO-'))) { const s = (rd(join(r.path, 'request.md')).match(/^- 상태:\s*(\S+)/m) || [])[1] || '?'; if (s !== 'closed') ho[s] = (ho[s] || 0) + 1; }
-  if (Object.keys(ho).length) parts.push(`핸드오프 ${Object.entries(ho).map(([s, n]) => `${s} ${n}`).join('/')}`);
+  const handoffs = {};
+  for (const r of records(root).filter((r) => r.name.startsWith('HO-'))) { const s = (rd(join(r.path, 'request.md')).match(/^- 상태:\s*(\S+)/m) || [])[1] || '?'; if (s !== 'closed') handoffs[s] = (handoffs[s] || 0) + 1; }
+  return { queue, handoffs };
+}
+function queueLine({ queue, handoffs }) {
+  const parts = Object.entries(queue).map(([k, { open, blocking }]) => `${k} ${open}${blocking ? `(차단 ${blocking})` : ''}`);
+  if (Object.keys(handoffs).length) parts.push(`핸드오프 ${Object.entries(handoffs).map(([s, n]) => `${s} ${n}`).join('/')}`);
   return parts.length ? `큐: ${parts.join(' · ')}` : '큐: 비어 있음';
 }
 function collabLines(root, hy) {
@@ -83,24 +89,43 @@ export function gateLines(root, hy) {
   return out;
 }
 
-function card(root) {
+/** 카드의 데이터 — 글 카드(card)와 기계 출력(--json · 계약 harnessc.status/1 · ADR-261201-script-json)이 같은 원천을 쓴다.
+ *  키 추가는 같은 버전에서 허용, 제거 · 이름 · 뜻 변경은 /2로 */
+export function statusData(root) {
   const hy = rd(join(root, 'harness.yaml'));
   const budget = Number(yamlScalar(hy, 'always_on_kb') || 25);
   const kb = alwaysOnKb(root);
-  const fdrs = activeFdrs(root);
   const today = new Date().toISOString().slice(2, 10).replace(/-/g, '');
-  const lines = [];
-  lines.push(`harnessC ${yamlScalar(hy, 'harness') || '?'} · tier ${yamlScalar(hy, 'tier') || '?'} · 규칙 ${kb}KB/${budget}KB${kb > budget ? ' ⚠초과' : ''}`);
-  lines.push(fdrs.length ? `활성 FDR ${fdrs.length}: ` + fdrs.slice(0, 5).map((f) => `${f.id}(${f.status}${f.stage ? ' s' + f.stage : ''})${f.resume ? ' 재개점: ' + f.resume : ''}`).join(' · ') : '활성 FDR 없음');
-  lines.push(queueLine(root));
-  lines.push(...collabLines(root, hy));
-  lines.push(...mockupLines(root, hy));
   const wtDir = ((hy.match(/^work:[^\n]*\n((?:[ \t]+.*\n?)*)/m) || [])[1] || '').match(/^\s*dir:\s*(\S+)/m)?.[1] || '.worktrees';
   const wts = existsSync(join(root, wtDir)) ? readdirSync(join(root, wtDir)).filter((n) => existsSync(join(root, wtDir, n, '.git'))) : [];
-  if (wts.length) { const stale = wts.filter((n) => { const h = rd(join(root, recordDir(n), n, 'manifest.yaml')) || rd(join(root, recordDir(n), n, 'fdr.md')) || rd(join(root, recordDir(n), n, 'rfc.md')); return /^(closed|abandoned|concluded)$/i.test(yamlScalar(h, 'status') || (h.match(/^- 상태:\s*(\S+)/m) || [])[1] || ''); }); lines.push(`worktree ${wts.length}: ${wts.join(' · ')}${stale.length ? ` ⚠ 닫힌 기록 ${stale.length} → work.mjs gc --apply` : ''}`); }
-  try { lines.push(execSync('node .harness/scripts/check-clutter.mjs --report', { cwd: root, encoding: 'utf8' }).trim()); } catch { lines.push('잡동사니: (check-clutter 없음)'); }
-  lines.push(...gateLines(root, hy));
-  lines.push(`새 ID <TYPE>-${today}-<slug> (node .harness/scripts/new-doc.mjs) · 기록 docs/{decisions,research,features,handoffs,records} · 스펙 docs/specs/index.md · 규칙 .harness/HARNESS.md`);
+  const stale = wts.filter((n) => { const h = rd(join(root, recordDir(n), n, 'manifest.yaml')) || rd(join(root, recordDir(n), n, 'fdr.md')) || rd(join(root, recordDir(n), n, 'rfc.md')); return /^(closed|abandoned|concluded)$/i.test(yamlScalar(h, 'status') || (h.match(/^- 상태:\s*(\S+)/m) || [])[1] || ''); });
+  let clutter; try { clutter = execSync('node .harness/scripts/check-clutter.mjs --report', { cwd: root, encoding: 'utf8' }).trim(); } catch { clutter = '잡동사니: (check-clutter 없음)'; }
+  return {
+    schema: 'harnessc.status/1',
+    harness: yamlScalar(hy, 'harness') || null, tier: yamlScalar(hy, 'tier') || null,
+    rules: { kb, budgetKb: budget, over: kb > budget },
+    activeFdrs: activeFdrs(root),
+    ...queueData(root),
+    collab: collabLines(root, hy), mockup: mockupLines(root, hy),
+    worktrees: { open: wts, stale },
+    clutter, gates: gateLines(root, hy),
+    nextId: `<TYPE>-${today}-<slug>`,
+  };
+}
+
+function card(root, d = statusData(root)) {
+  const lines = [];
+  lines.push(`harnessC ${d.harness || '?'} · tier ${d.tier || '?'} · 규칙 ${d.rules.kb}KB/${d.rules.budgetKb}KB${d.rules.over ? ' ⚠초과' : ''}`);
+  const fdrs = d.activeFdrs;
+  lines.push(fdrs.length ? `활성 FDR ${fdrs.length}: ` + fdrs.slice(0, 5).map((f) => `${f.id}(${f.status}${f.stage ? ' s' + f.stage : ''})${f.resume ? ' 재개점: ' + f.resume : ''}`).join(' · ') : '활성 FDR 없음');
+  lines.push(queueLine(d));
+  lines.push(...d.collab);
+  lines.push(...d.mockup);
+  const { open: wts, stale } = d.worktrees;
+  if (wts.length) lines.push(`worktree ${wts.length}: ${wts.join(' · ')}${stale.length ? ` ⚠ 닫힌 기록 ${stale.length} → work.mjs gc --apply` : ''}`);
+  lines.push(d.clutter);
+  lines.push(...d.gates);
+  lines.push(`새 ID ${d.nextId} (node .harness/scripts/new-doc.mjs) · 기록 docs/{decisions,research,features,handoffs,records} · 스펙 docs/specs/index.md · 규칙 .harness/HARNESS.md`);
   return lines.join('\n');
 }
 
@@ -171,10 +196,21 @@ if (process.argv.includes('--self-test')) {
     } catch (e) { sfail.push('예외: ' + e.message.split('\n')[0]); }
     rmSync(w, { recursive: true, force: true }); }
   if (sfail.length) ok = false;
-  console.log(ok ? `self-test OK (카드 ${n}줄 · 로컬 인덱스 생성·추적 생성물 그대로 · G0 3 · base 받기 7(최신·ff·앞섬·갈라짐·겹침·다른 브랜치·origin 없음·끔))` : 'self-test FAIL\n' + out + (made ? '' : '\n로컬 인덱스 미생성 또는 추적 생성물을 고침') + (sfail.length ? '\nbase 받기: ' + sfail.join(' · ') : ''));
+  // --json 계약(harnessc.status/1): 첫 키 schema · 필수 키 · 글 카드와 같은 원천 · CLI가 한 줄 JSON을 낸다
+  const jfail = [];
+  { const d = statusData(ROOT); const KEYS = ['schema', 'harness', 'tier', 'rules', 'activeFdrs', 'queue', 'handoffs', 'collab', 'mockup', 'worktrees', 'clutter', 'gates', 'nextId'];
+    if (Object.keys(d)[0] !== 'schema' || d.schema !== 'harnessc.status/1') jfail.push('schema');
+    for (const k of KEYS) if (!(k in d)) jfail.push('키 ' + k);
+    if (card(ROOT, d) !== out) jfail.push('글 카드 ≠ 데이터로 그린 카드');
+    try { const j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${ROOT}" --json`, { encoding: 'utf8', env: { ...process.env, HARNESS_NO_FETCH: '1' } }).trim());
+      if (j.schema !== 'harnessc.status/1' || !('sync' in j) || !KEYS.every((k) => k in j)) jfail.push('CLI --json 형식'); } catch (e) { jfail.push('CLI --json: ' + e.message.split('\n')[0]); } }
+  if (jfail.length) ok = false;
+  console.log(ok ? `self-test OK (카드 ${n}줄 · 로컬 인덱스 생성·추적 생성물 그대로 · G0 3 · base 받기 7(최신·ff·앞섬·갈라짐·겹침·다른 브랜치·origin 없음·끔) · --json 계약 harnessc.status/1)` : 'self-test FAIL\n' + out + (made ? '' : '\n로컬 인덱스 미생성 또는 추적 생성물을 고침') + (sfail.length ? '\nbase 받기: ' + sfail.join(' · ') : '') + (jfail.length ? '\n--json: ' + jfail.join(' · ') : ''));
   process.exit(ok ? 0 : 1);
 }
 // base를 먼저 받는다(카드가 받은 뒤 상태를 보이게). 로컬 전용 생성 인덱스(docs/INDEX.generated.md 등 — git에 없다)를 세션마다 새로 만든다. 실패해도 카드는 낸다
 const synced = syncBase(ROOT);
 refreshLocalIndexes(ROOT);
-console.log((synced ? synced + '\n' : '') + card(ROOT));
+// --json: 기계 출력 한 줄(계약 harnessc.status/1 · sync = 원격 받기 한 줄 또는 null) — 글 카드와 같은 원천
+if (process.argv.includes('--json')) console.log(JSON.stringify({ ...statusData(ROOT), sync: synced || null }));
+else console.log((synced ? synced + '\n' : '') + card(ROOT));
