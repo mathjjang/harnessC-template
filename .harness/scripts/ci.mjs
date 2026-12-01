@@ -30,7 +30,8 @@ export const SUBAGENT = /서브\s*에이전트|sub-?agent/i;
 /** 표지를 찾는 자리 — 리뷰어 줄을 ·로 나눈 조각 중 첫 조각(이름)과 「라벨:」로 시작하지 않는 조각. 「· 일자: …」「· 메모: 서브에이전트 아님」 같은 메모 조각은 보지 않는다(오탐). 「reviewer · 서브에이전트 (m)」은 그대로 잡는다 */
 //  부정문 조각(「서브에이전트 아님」 · 「서브에이전트가 아니다」 · 「not a subagent」 · 「non-subagent」)도 표지가 아니다 — 라벨 없는 「· 서브에이전트 아님 ·」을 표지로 읽어 brief/report를 요구하던 결함(harnessC-vscode 조각 9 finish 3차)
 const NEG_SUBAGENT = /(서브\s*에이전트\s*(가|이|는)?\s*(아님|아니다|아닌|아니에요|아닙니다)|\bnot\s+(a\s+)?sub-?agent|\bnon-?sub-?agent|\bno\s+sub-?agent)/i;
-export const markerPart = (line) => line.split('·').filter((seg, i) => (i === 0 || !/^\s*[^\s:：]+\s*[:：]/.test(seg)) && !NEG_SUBAGENT.test(seg)).join('·');
+//  부정은 그 말만 지운다 — 조각 전체를 버리면 「리뷰 서브에이전트(m) — 하위 서브에이전트 아님」의 진짜 표지까지 사라진다(리뷰 #29 P1)
+export const markerPart = (line) => line.split('·').filter((seg, i) => i === 0 || !/^\s*[^\s:：]+\s*[:：]/.test(seg)).map((seg) => seg.replace(new RegExp(NEG_SUBAGENT.source, 'gi'), ' ')).join('·');
 /** 글이 있는지 — 보이는 글자(문자 L·숫자 N·문장 부호 P·기호 S)가 하나 이상이어야 한다(증거 파일·사인오프 칸). 먼저 Default_Ignorable_Code_Point(영폭, 한글 채움 U+3164·U+115F·U+1160·U+FFA0 — 이것들은 L로 분류된다)와 점자 공백 U+2800(S)을 지운다.
  *  그래서 공백 Z·제어 Cc·서식 Cf(U+0600처럼 보이는 Cf도 — 혼자서는 글이 아니다)·사용 영역 Co·미할당 Cn·비문자(U+FFFE)·결합 문자 M(U+0300·U+20DD)만 든 값은 빈 값이다. U+1D159(악보 빈 음표머리)는 기호 S라 글로 센다 — 일반 분류로 정하고 낱글자 목록을 두지 않는다.
  *  짝 없는 서로게이트(Cs)는 파일을 UTF-8로 읽을 때 U+FFFD(S)로 바뀌어 글로 센다 */
@@ -61,8 +62,12 @@ export function reviewOf(dir) {
 export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np = NON_PRODUCT) {
   // 기준점 = 판정 줄 · 리뷰어 · 「판정 기준」 줄 중 하나라도 마지막으로 바뀐 커밋. 재리뷰가 판정 기준(커밋)만 고쳐 적어도 그 커밋이 기준이 된다(실증 O25 — 기준이 1차 판정에 머물러 재리뷰 뒤에도 무효였다)
   const basisOf = (text) => ((text.match(/^\s*-\s*판정\s*기준[:：][^\n]*/m) || [''])[0]).trim();
-  let key = ''; let at = -1;
-  commits.forEach((c, i) => { if (!c.files.includes(reviewPath)) return; const raw = showAt(c.sha, reviewPath) || ''; const r = parseReview(raw, std); const k = r.verdictLine && r.reviewer ? `${r.verdictLine}|${r.reviewer}|${basisOf(raw)}` : ''; if (k !== key) { key = k; at = k ? i : -1; } });
+  //   판정 기준 줄만 바뀐 커밋은 같은 커밋에 리뷰 원문(<기록>/evidence/review/) 변경이 있을 때만 기준점으로 인정한다 — 구현 쪽이 기준 줄만 고쳐 판정을 옮기지 못하게(리뷰 #29 P2)
+  const evDir = reviewPath.replace(/[^/]+$/, '') + 'evidence/review/';
+  let key = ''; let basis = ''; let at = -1;
+  commits.forEach((c, i) => { if (!c.files.includes(reviewPath)) return; const raw = showAt(c.sha, reviewPath) || ''; const r = parseReview(raw, std); const k = r.verdictLine && r.reviewer ? `${r.verdictLine}|${r.reviewer}` : ''; const b = basisOf(raw);
+    if (k !== key) { key = k; basis = b; at = k ? i : -1; }
+    else if (k && b !== basis && c.files.some((f) => f.startsWith(evDir))) { basis = b; at = i; } });
   if (at < 0) return [];
   const product = (fs) => fs.filter((f) => !np.test(f)); const p = [];
   const mixed = product(commits[at].files); if (mixed.length) p.push(`리뷰: 판정과 제품 코드를 한 커밋(${commits[at].sha.slice(0, 7)})에 섞었다: ${mixed.slice(0, 3).join(', ')} — 판정 커밋에는 리뷰 기록만`);
@@ -71,7 +76,8 @@ export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np
   const later = commits.slice(at + 1).filter((c) => product(c.files).length);
   const headSha = commits[commits.length - 1].sha;
   const touched = [...new Set(later.flatMap((c) => product(c.files)))];
-  const differ = touched.filter((f) => (showAt(commits[at].sha, f) ?? '') !== (showAt(headSha, f) ?? ''));
+  const idAt = showAt.blob ?? ((sha, f) => showAt(sha, f));   // 실제 이력: git blob id(없음도 값) · 픽스처: 원문
+  const differ = touched.filter((f) => idAt(commits[at].sha, f) !== idAt(headSha, f));
   if (differ.length) { const by = later.filter((c) => c.files.some((f) => differ.includes(f))); p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} — ${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」 줄을 고쳐 적는다`); }
   if (roundDir) {   // 리뷰 서브에이전트 재판정 — 마지막 제품 코드 커밋 뒤에 새 report 경로가 있어야 한다. 판정 줄만 다시 쓴 재판정을 막는다
     const isReport = (f) => f.startsWith(roundDir + '/') && /^report(-[a-z0-9-]+)?\.md$/i.test(f.slice(roundDir.length + 1));
@@ -141,9 +147,11 @@ function planReview(root, id, { commits, changed, np }) {
 
 /** 판정 뒤 제품 코드(⑧)는 커밋 순서로 본다 — ranges 중 처음 되는 범위의 { commits(오래된 것부터 [{sha, files, added}] — added는 그 커밋이 새로 만든 경로), showAt }. CI(PR)와 work.mjs finish(ff)가 같이 쓴다 */
 export function commitHistory(root, ranges) {
-  const lg = ranges.map((r) => sh(`git -c core.quotepath=false log --reverse --no-renames --format=%x01%H --name-status "${r}"`, root)).find((x) => x.ok);
-  const commits = lg ? lg.out.split('\x01').filter((s) => s.trim()).map((s) => { const [sha, ...ls] = s.trim().split('\n'); const st = ls.map((l) => l.trim().match(/^([A-Z])[0-9]*\t(.+)$/)).filter(Boolean); return { sha: sha.trim(), files: st.map((x) => x[2]), added: st.filter((x) => x[1] === 'A').map((x) => x[2]) }; }) : null;
+  const lg = ranges.map((r) => sh(`git -c core.quotepath=false log --reverse --no-renames --cc --format=%x01%H --name-status "${r}"`, root)).find((x) => x.ok);
+  const commits = lg ? lg.out.split('\x01').filter((s) => s.trim()).map((s) => { const [sha, ...ls] = s.trim().split('\n'); const st = ls.map((l) => l.trim().match(/^([A-Z]+)[0-9]*\t(.+)$/)).filter(Boolean); /* 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다 */ return { sha: sha.trim(), files: st.map((x) => x[2]), added: st.filter((x) => x[1] === 'A').map((x) => x[2]) }; }) : null;
   const showAt = (sha, path) => { const r = sh(`git show "${sha}:${path}"`, root); return r.ok ? r.out : ''; };
+  // ⑧ 내용 비교는 blob id로 — 글(utf8 · 잘림 · 공백 정리)이 아니라 git 객체 이름. 없는 경로는 「(없음)」
+  showAt.blob = (sha, path) => { const r = sh(`git rev-parse -q --verify "${sha}:${path}"`, root); return r.ok && r.out.trim() ? r.out.trim() : '(없음)'; };
   return { commits, showAt };
 }
 
@@ -243,7 +251,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     // N3 — 리뷰어 줄 메모 조각의 표지는 보지 않는다 · D5 — 영폭 문자만 든 파일은 증거가 아니다
     lite('FDR-260101-subn', { verdict: '통과', reviewer: 'codex (다른 세션) · 메모: 서브에이전트 아님' }); if (PR('FDR-260101-subn').length) fails.push('메모 속 표지 오탐: ' + PR('FDR-260101-subn').join(' | '));
     // 라벨 없는 부정문 조각도 표지가 아니다(harnessC-vscode 조각 9) · 부정이 아닌 조각은 그대로 표지
-    for (const [rv, want] of [['claude (다른 세션) · 서브에이전트 아님 · 2026-01-02', false], ['claude · 서브에이전트가 아닙니다', false], ['codex · not a subagent', false], ['codex · non-subagent review', false], ['reviewer · 서브에이전트 (haiku)', true], ['reviewer 서브에이전트 (haiku) · 메모: 아님 아님', true]]) {
+    for (const [rv, want] of [['claude (다른 세션) · 서브에이전트 아님 · 2026-01-02', false], ['claude · 서브에이전트가 아닙니다', false], ['codex · not a subagent', false], ['codex · non-subagent review', false], ['reviewer · 서브에이전트 (haiku)', true], ['reviewer 서브에이전트 (haiku) · 메모: 아님 아님', true], ['리뷰 서브에이전트(haiku) — 하위 서브에이전트 아님', true], ['codex · 서브에이전트 아님 · 리뷰 서브에이전트 보고', true]]) {
       if (SUBAGENT.test(markerPart(rv)) !== want) fails.push(`서브에이전트 표지 판별 「${rv}」: 기대 ${want}`);
     }
     lite('FDR-260101-subz', { verdict: '통과', reviewer: 'reviewer 서브에이전트 (m)' }); SUBEV('FDR-260101-subz', 'brief.md', '\u200B\u200C\u2060\uFEFF\n'); SUBEV('FDR-260101-subz', 'report.md'); if (!NOEV('FDR-260101-subz')) fails.push('영폭 문자만인 파일을 증거로 셈');
@@ -302,8 +310,34 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       const PRd = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show2 });
       if (PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('a3', 'src/a/x.ts')]).length) fails.push('O25 판정 뒤 고쳤다 되돌림(내용 같음) 오탐');
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts')]).some((x) => /판정 뒤.*src\/a\/x\.ts/.test(x))) fails.push('O48 판정 뒤 반영(내용 다름) 미차단');
-      if (PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP)]).length) fails.push('O25 재리뷰가 판정 기준 줄만 고쳐도 기준이 옮겨져야');
-      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP), c('b4', 'src/a/x.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('재리뷰 뒤 다시 바꾼 코드 미차단'); }
+      const EV = 'docs/features/FDR-260101-ok/evidence/review/re-review.md';
+      if (PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP, EV)]).length) fails.push('O25 재리뷰(판정 기준 줄 + 리뷰 원문)면 기준이 옮겨져야');
+      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 리뷰 원문 없이 판정 기준 줄만 고친 커밋이 기준점을 옮김');
+      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP, EV), c('b4', 'src/a/x.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('재리뷰 뒤 다시 바꾼 코드 미차단'); }
+    // #29 P1 ① · ② — 실제 이력(commitHistory): 내용 비교는 blob id · 병합 커밋의 충돌 해소/evil 변경도 본다 · main 받기만은 통과
+    { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+      const r = mkdtempSync(join(tmpdir(), 'ci-o25-')); const G = (x) => execSync(`git ${x}`, { cwd: r, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      const W = (p, b) => { mkdirSync(dirname(join(r, p)), { recursive: true }); writeFileSync(join(r, p), b); };
+      const AV = (from) => { const h = commitHistory(r, [`${from}..HEAD`]); return afterVerdict(h.commits, RP, false, h.showAt); };
+      try {
+        G('init -q -b main'); G('config user.email t@t'); G('config user.name t'); G('config core.autocrlf false');
+        W('src/a.ts', 'x'); W('src/m.ts', 'm'); W('src/big.bin', Buffer.alloc(1100000, 1)); G('add -A'); G('commit -q -m base'); const base = G('rev-parse HEAD');
+        G('switch -q -c fdr/x'); W('src/a.ts', 'x1'); W('src/b.ts', 'b'); G('add -A'); G('commit -q -m impl'); W(RP, judged); G('add -A'); G('commit -q -m verdict');
+        W('src/a.ts', 'x1 '); G('add -A'); G('commit -q -m ws');   // 끝 공백 하나
+        if (!AV('main').some((x) => /판정 뒤.*src\/a\.ts/.test(x))) fails.push('#29 P1 앞뒤 공백 변경을 같음으로 봄');
+        W('src/a.ts', 'x1'); G('add -A'); G('commit -q -m revert'); if (AV('main').length) fails.push('#29 되돌림(같은 blob) 오탐: ' + AV('main').join(' | '));
+        const big = Buffer.alloc(1100000, 1); big[1099999] = 2; W('src/big.bin', big); G('add -A'); G('commit -q -m big');
+        if (!AV('main').some((x) => /src\/big\.bin/.test(x))) fails.push('#29 P1 1MB 넘는 · 바이너리 변경을 같음으로 봄');
+        W('src/big.bin', Buffer.alloc(1100000, 1)); G('add -A'); G('commit -q -m big-revert');
+        W('src/e.ts', ''); G('add -A'); G('commit -q -m empty'); if (!AV('main').some((x) => /src\/e\.ts/.test(x))) fails.push('#29 P1 빈 파일 생성을 같음으로 봄');
+        G('rm -q src/e.ts'); G('commit -q -m rm-empty');
+        // main 받기(충돌 없음) — 통과 / evil merge(병합하며 제품 파일을 고침) — 무효
+        G('switch -q main'); W('src/m.ts', 'm2'); G('add -A'); G('commit -q -m main2'); G('switch -q fdr/x'); G('merge -q --no-edit main');
+        if (AV('main').length) fails.push('#29 main 받기(깨끗한 병합) 오탐: ' + AV('main').join(' | '));
+        G('switch -q main'); W('src/m.ts', 'm3'); G('add -A'); G('commit -q -m main3'); G('switch -q fdr/x'); G('merge -q --no-commit main'); W('src/b.ts', 'evil'); G('add -A'); G('commit -q -m evil-merge');   // b.ts는 판정 뒤 다른 커밋이 건드리지 않았다 — 병합 커밋만 본다
+        if (!AV('main').some((x) => /판정 뒤.*src\/b\.ts/.test(x))) fails.push('#29 P1 evil merge(병합하며 바꾼 제품 코드) 미차단');
+      } catch (e) { fails.push('#29 이력 시험 예외 ' + String(e.message).split('\n')[0]); }
+      rmSync(r, { recursive: true, force: true }); }
     // #7 서브에이전트 재판정 — 마지막 제품 코드 커밋 뒤에 새 report 경로. sha 첫 글자 w = 다시 쓴 판정 줄
     const SP = 'docs/features/FDR-260101-sub/fdr.md'; const EVD = 'docs/features/FDR-260101-sub/evidence/review'; const sj = readFileSync(join(t, SP), 'utf8');
     const sShow = (sha) => (sha[0] === 'v' ? sj : sha[0] === 'w' ? sj.replace('- 판정: 통과', '- 판정: 통과 (재판정)') : sj.replace('- 판정: 통과', '- 판정: 통과 | 재작업 | 조건부'));
