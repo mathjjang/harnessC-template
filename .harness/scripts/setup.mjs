@@ -62,7 +62,8 @@ export function derive(a) {
   const reviews = a.concurrent >= 5 ? 2 : a.concurrent >= 2 ? 1 : 0; why.reviews = `Q2 동시 구현 ${a.concurrent}`;
   const gate_mode = a.signoff ? 'strict' : tier === 'L' ? 'strict' : 'standard'; why.gate_mode = a.signoff ? 'Q6 사인오프 영역' : tier === 'L' ? `티어 L(${why.tier})` : '기본';
   const human_touchpoints = a.signoff ? ['spec', 'review', 'signoff'] : ['spec', 'review']; why.human_touchpoints = a.signoff ? 'Q6 사인오프 영역' : '기본(사람 2접점)';
-  const always_on_kb = { S: 22, M: 25, L: 40 }[tier];   // 티어 파일(.harness/tiers/S/harness.yaml 22)과 같게 — 18이면 새 프로젝트 첫 lint가 예산 초과(코어 규칙 ~20KB) why.always_on_kb = `티어 ${tier}`;
+  // 티어 파일(.harness/tiers/<T>/harness.yaml)과 같게 — S가 18이면 새 프로젝트 첫 lint가 예산 초과(코어 규칙 ~20KB)
+  const always_on_kb = { S: 22, M: 25, L: 40 }[tier]; why.always_on_kb = `티어 ${tier}`;
   const warnings = [];
   if (merge === 'pr' && a.visibility === 'private') warnings.push('Q7 비공개 + PR 모드 — GitHub Free 비공개 저장소는 브랜치 보호를 쓸 수 없다. CI(harness)는 실패를 표시하지만 병합을 막지 못한다(공개 또는 Team/Pro)');
   const actions = [];
@@ -251,6 +252,11 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     const tf = rd(join(DEFAULT_ROOT, '.harness', 'tiers', t, 'harness.yaml')); const want = Number((tf.match(/^\s*always_on_kb:\s*(\d+)/m) || [])[1]);
     if (want) eq(D(ans).always_on_kb, want, `티어 ${t} 규칙 예산 = 티어 파일`);
   }
+  // 판정한 설정마다 근거가 있다 — 근거가 빠지면 harness.yaml에 「# 근거: undefined」 · ADR 근거 칸이 빈다(리뷰 delta-2: 주석에 먹힌 why.always_on_kb)
+  for (const ans of [{ concurrent: 1 }, { concurrent: 3 }, { concurrent: 6, external: true, signoff: true }]) {
+    const d = D(ans); const miss = ['tier', 'merge', 'reviews', 'gate_mode', 'human_touchpoints', 'always_on_kb'].filter((k) => typeof d.why[k] !== 'string' || !d.why[k].trim());
+    if (miss.length) fails.push(`근거 없음(${JSON.stringify(ans)}): ${miss.join(' · ')}`);
+  }
   eq([D({ concurrent: 3 }).tier, D({ concurrent: 3 }).merge, D({ concurrent: 3 }).reviews], ['M', 'pr', 1], '동시 3');
   eq([D({ concurrent: 1, duration_months: 6 }).tier, D({ concurrent: 1, duration_months: 6 }).merge], ['M', 'ff'], '혼자 6개월 = M이지만 ff');
   eq([D({ concurrent: 6 }).tier, D({ concurrent: 6 }).reviews, D({ concurrent: 6 }).gate_mode], ['L', 2, 'strict'], '동시 6');
@@ -266,6 +272,8 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     for (const n of ['harness.yaml', '.harness']) cpSync(join(DEFAULT_ROOT, n), join(t, n), { recursive: true, filter: (s) => !/init-manifest\.json$|[\\/]\.[a-z-]+-selftest/.test(s) });
     mkdirSync(join(t, 'docs', 'decisions'), { recursive: true });
     const r1 = await setup(t, { name: 'shop', concurrent: 3, ui: 'none', duration_months: 4 }, { agent: 'setup(st)' });
+    { const outs = [rd(join(t, 'harness.yaml')), ...readdirSync(join(t, 'docs', 'decisions')).map((n) => rd(join(t, 'docs', 'decisions', n)))].join('\n');
+      if (/undefined/.test(outs)) fails.push('처음 설정 결과에 undefined(근거 빠짐): ' + (outs.split('\n').find((l) => /undefined/.test(l)) || '').trim()); }
     const y = rd(join(t, 'harness.yaml'));
     if (!/^tier: M\s+# 근거: .*Q2 동시 구현 3/m.test(y) || !/^  merge: pr\s+# 근거: Q2/m.test(y) || !/^setup:.*ADR-\d{6}-project-setup/m.test(y) || !/^  concurrent: 3$/m.test(y) || !/^project: "shop"$/m.test(y)) fails.push('harness.yaml:\n' + y.split('\n').filter((l) => /^(tier|project|setup)|merge:|concurrent/.test(l)).join('\n'));
     const adr = rd(r1.adr.path); if (!/\| Q2 \| .* \| 3 \|/.test(adr) || !/\| work\.merge \| pr \|/.test(adr) || !/비공개 \+ PR 모드/.test(adr)) fails.push('ADR 본문');
