@@ -15,6 +15,7 @@ import { execSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ownerOf, withOwner } from './lib/records.mjs';
 import { badProductEntry } from './check-branch-record.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
@@ -279,8 +280,18 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (n2.problems.length || got.name !== 'demo' || Number(got.concurrent) !== 2 || got.ui !== 'self' || Number(got.duration_months) !== 5 || got.scale !== 'medium' || n2.answers.external !== true || got.visibility !== 'public') fails.push('ask: ' + JSON.stringify(got) + ' ' + n2.problems.join(','));
   } catch (e) { fails.push('예외: ' + e.stack.split('\n').slice(0, 2).join(' ')); }
   rmSync(t, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문)');
+  // --questions --json 계약(harnessc.setup-questions/1): 정확한 키 집합 · QUESTIONS 전부 · 선택지 · 기본값
+  { const j = questionsJson(); const e = checkShape(j, 'harnessc.setup-questions/1'); const by = Object.fromEntries(j.questions.map((q) => [q.key, q]));
+    if (e.length || j.questions.length !== QUESTIONS.length || by.name?.required !== true || by.ui?.options?.join() !== 'none,self,separate' || by.signoff?.default !== false || by.signoff?.kind !== 'bool' || by.name?.default !== null) fails.push('--questions --json: ' + e.join(' · ')); }
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문 · --questions 계약 harnessc.setup-questions/1)');
   process.exit(fails.length ? 1 : 0);
+}
+/** --questions --json 기계 출력(계약 harnessc.setup-questions/1 — ADR-261201-script-json) — 런타임이 자기 질문 도구로 물을 수 있게. 답은 --answers 파일의 같은 key로 */
+export function questionsJson() { return { schema: 'harnessc.setup-questions/1', questions: QUESTIONS.map((q) => ({ key: q.key, text: q.q, kind: q.type, required: Boolean(q.required), default: 'def' in q ? q.def : null, options: q.choices ? [...q.choices] : null })) }; }
+if (IS_MAIN && !process.argv.includes('--self-test') && process.argv.includes('--questions')) {
+  const j = questionsJson();
+  if (process.argv.includes('--json')) console.log(JSON.stringify(j)); else for (const q of j.questions) console.log(`${q.key}${q.required ? '*' : ''} (${q.kind}${q.options ? ': ' + q.options.join('|') : ''}${q.default !== null ? ` · 기본 ${q.default}` : ''}) — ${q.text}`);
+  process.exit(0);
 }
 if (IS_MAIN && !process.argv.includes('--self-test')) {
   const a = process.argv.slice(2); const opt = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : undefined);

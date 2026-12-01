@@ -37,6 +37,7 @@ function parseArgs(argv) {
     else if (k === '--remote') a.remote = true;
     else if (k === '--no-actions') a.noActions = true;
     else if (k === '--agent') a.agent = argv[++i];
+    else if (k === '--json') a.json = true;
   }
   return a;
 }
@@ -74,6 +75,13 @@ function substituteAll(root, vars, log) {
 function updateHarnessYaml(root, { name, tier }) {
   const p = join(root, 'harness.yaml');
   writeFileSync(p, readFileSync(p, 'utf8').replace(/^project:.*$/m, `project: "${name}"`).replace(/^tier:.*$/m, `tier: ${tier}`));
+}
+
+/** --answers … --json 기계 출력 모양(계약 harnessc.init/1) */
+export function initJson(answers, d, r, s, lint) {
+  return { schema: 'harnessc.init/1', name: answers.name, tier: d.tier, profile: d.profile, merge: d.merge, reviews: d.reviews, gateMode: d.gate_mode, alwaysOnKb: d.always_on_kb,
+    coreFiles: Object.keys(r.manifest.core).length, files: r.log.map((l) => ({ path: l.path, status: l.status })), adr: s.adr.id,
+    warnings: [...d.warnings], actions: d.actions.map((x) => ({ kind: x.kind, why: x.why, cmd: x.cmd, done: x.done || null, remote: Boolean(x.remote) })), lint };
 }
 
 export function run(opts, root = ROOT) {
@@ -123,8 +131,10 @@ async function selfTest() {
     for (const name of readdirSync(ROOT)) if (!['.git', 'node_modules', '.init-selftest', '.init-selftest-q', '.scratch', 'mockup-template'].includes(name)) cpSync(join(ROOT, name), join(tmp2, name), { recursive: true });
     writeFileSync(join(tmp2, '.scratch-answers.json'), JSON.stringify({ name: 'qa-proj', concurrent: 3, ui: 'none', duration_months: 4 }));
     try {
-      const { execSync } = await import('node:child_process');
-      execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest`, { cwd: tmp2, stdio: 'ignore' });
+      const { execSync } = await import('node:child_process'); const { checkShape } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'json-contract.mjs')).href);
+      const out = execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest --json`, { cwd: tmp2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      let j = null; try { j = JSON.parse(out.trim()); } catch { fails.push('--json 출력이 JSON 한 줄이 아님'); }
+      if (j) { const e = checkShape(j, 'harnessc.init/1'); if (e.length || j.name !== 'qa-proj' || j.tier !== 'M' || j.merge !== 'pr' || !/^ADR-\d{6}-project-setup$/.test(j.adr) || !j.files.length || typeof j.lint.ok !== 'boolean') fails.push('--json 계약 harnessc.init/1: ' + e.join(' · ') + ' ' + JSON.stringify({ name: j.name, tier: j.tier, merge: j.merge, adr: j.adr, files: j.files.length, lint: j.lint.ok })); }
       const y = readFileSync(join(tmp2, 'harness.yaml'), 'utf8');
       if (!/^tier: M\s+# 근거:/m.test(y) || !/^  merge: pr\s+# 근거: Q2/m.test(y) || !/^project: "qa-proj"$/m.test(y)) fails.push('질문 모드 harness.yaml');
       if (!readdirSync(join(tmp2, 'docs', 'decisions')).some((f) => /^ADR-\d{6}-project-setup\.md$/.test(f))) fails.push('질문 모드 ADR');
@@ -133,7 +143,7 @@ async function selfTest() {
     rmSync(tmp2, { recursive: true, force: true });
   } catch (e) { fails.push(`예외: ${e.message}`); }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? `self-test FAIL: ${fails.join(' · ')}` : 'self-test OK (적용·치환·템플릿 원본 보존·core 해시·prune·docs 고정·거부 · 질문 모드(답→티어·근거·ADR))');
+  console.log(fails.length ? `self-test FAIL: ${fails.join(' · ')}` : 'self-test OK (적용·치환·템플릿 원본 보존·core 해시·prune·docs 고정·거부 · --json 계약 harnessc.init/1 · 질문 모드(답→티어·근거·ADR))');
   process.exit(fails.length ? 1 : 0);
 }
 
@@ -149,6 +159,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const d = S.derive(answers);
     const r = run({ name: answers.name, tier: d.tier, prune: opts.prune, dryRun: false });
     const s = await S.setup(ROOT, raw, { agent: opts.agent || process.env.HARNESS_AGENT || '(모델 미확인)', remote: opts.remote, actions: !opts.noActions });
+    if (opts.json) {   // 기계 출력(계약 harnessc.init/1 — ADR-261201-script-json): 판정 · 만든 파일 · 첫 ADR · 후속 · 적용 뒤 lint 결과
+      let lint = { ok: false, violations: ['lint를 돌리지 못함'] };
+      try { const { execFileSync } = await import('node:child_process'); let out; try { out = execFileSync(process.execPath, [join(ROOT, '.harness', 'scripts', 'lint.mjs'), '--json'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { out = String(e.stdout || ''); } const j = JSON.parse(out.trim()); lint = { ok: j.ok, violations: j.violations }; } catch { /* 위 기본값 */ }
+      console.log(JSON.stringify(initJson(answers, d, r, s, lint))); process.exit(0);
+    }
     console.log(`적용 완료 — ${answers.name} · tier ${d.tier}(FDR ${d.profile}) · merge ${d.merge} · 필수 승인 ${d.reviews} · gate ${d.gate_mode} · 규칙 상한 ${d.always_on_kb}KB · 코어 ${Object.keys(r.manifest.core).length}파일 해시`);
     for (const w of d.warnings) console.log(`주의: ${w}`);
     for (const x of d.actions) console.log(`후속: ${x.why} — ${x.done || (x.remote ? `사람이: ${x.cmd} (또는 --remote)` : x.cmd)}`);
