@@ -73,13 +73,19 @@ function mockupLines(root, hy) {
     return `목업: ${r.path} · 확정 ${st.confirmed} · 확정 대기 ${st.ready} · 초안 ${st.draft}${st.reopened ? ` · 재개 ${st.reopened}` : ''}${open ? ` · QA 열림 ${open}` : ''}`;
   });
 }
-function alwaysOnKb(root) {
-  let bytes = 0;
-  for (const f of ['.harness/HARNESS.md', 'rules/product.md', 'AGENTS.md', 'CLAUDE.md']) if (existsSync(join(root, f))) bytes += statSync(join(root, f)).size;
+/** 상시 규칙의 파일별 크기와 경로 범위 규칙 — files: 상시 로드(예산에 듦) · scoped: 머리말 paths가 있는 .claude/rules/*.md(그 경로를 다룰 때만 로드 · 예산 밖) */
+function rulesFiles(root) {
+  const files = []; const scoped = []; const kb1 = (n) => Math.round(n / 102.4) / 10;
+  for (const f of ['.harness/HARNESS.md', 'rules/product.md', 'AGENTS.md', 'CLAUDE.md']) if (existsSync(join(root, f))) files.push({ path: f, bytes: statSync(join(root, f)).size });
   const rules = join(root, '.claude', 'rules');
-  if (existsSync(rules)) for (const f of readdirSync(rules)) if (f.endsWith('.md')) { const t = rd(join(rules, f)); if (!/^paths:/m.test(t.split('---')[1] || '')) bytes += t.length; }
-  return Math.round(bytes / 1024);
+  if (existsSync(rules)) for (const f of readdirSync(rules).filter((n) => n.endsWith('.md')).sort()) {
+    const t = rd(join(rules, f)); const head = t.startsWith('---') ? t.split('---')[1] || '' : '';
+    if (/^paths:/m.test(head)) scoped.push({ path: `.claude/rules/${f}`, paths: [...(head.split(/^paths:\s*$/m)[1] || '').matchAll(/^\s*-\s*["']?([^"'\n]+?)["']?\s*$/gm)].map((m) => m[1]) });
+    else files.push({ path: `.claude/rules/${f}`, bytes: t.length });
+  }
+  return { bytes: files.reduce((a, x) => a + x.bytes, 0), files: files.map((x) => ({ path: x.path, kb: kb1(x.bytes) })), scoped };
 }
+function alwaysOnKb(root) { return Math.round(rulesFiles(root).bytes / 1024); }
 
 /** 런타임과 무관한 하한의 상태(ADR-261130-runtime-neutral-gates) — 문제가 있을 때만 줄을 낸다.
  *  G0 pre-commit이 꺼져 있으면(core.hooksPath 미설정) 게이트 없이 일하게 된다 · R3 읽기 전용 참조 저장소가 더럽다(lint ㉑과 같은 판정) */
@@ -105,7 +111,7 @@ export function statusData(root) {
   return {
     schema: 'harnessc.status/1',
     harness: yamlScalar(hy, 'harness') || null, tier: yamlScalar(hy, 'tier') || null,
-    rules: { kb, budgetKb: budget, over: kb > budget },
+    rules: (() => { const rf = rulesFiles(root); return { kb, budgetKb: budget, over: kb > budget, files: rf.files, scoped: rf.scoped }; })(),
     activeFdrs: activeFdrs(root),
     ...queueData(root),
     collab: collabLines(root, hy), mockup: mockupLines(root, hy),
@@ -215,6 +221,9 @@ if (process.argv.includes('--self-test')) {
     } catch (e) { jfail.push('활성 FDR 모형 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
     rm(t, { recursive: true, force: true }); }
   { const d = statusData(ROOT); jfail.push(...checkShape(d, 'harnessc.status/1'));   // 정확한 키 집합(중첩 포함) — lib/json-contract.mjs
+    if (!d.rules.files.some((f) => f.path === '.harness/HARNESS.md' && f.kb > 0)) jfail.push('rules.files에 HARNESS.md 없음');
+    if (existsSync(join(ROOT, '.claude', 'rules', 'docs.md')) && !d.rules.scoped.some((s) => s.path === '.claude/rules/docs.md' && s.paths.includes('docs/**'))) jfail.push('rules.scoped에 docs.md(docs/**) 없음');
+    if (d.rules.files.some((f) => d.rules.scoped.some((s) => s.path === f.path))) jfail.push('scoped 규칙이 files(예산)에도 듦');
     if (card(ROOT, d) !== out) jfail.push('글 카드 ≠ 데이터로 그린 카드');
     try { const j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${ROOT}" --json`, { encoding: 'utf8', env: { ...process.env, HARNESS_NO_FETCH: '1' } }).trim());
       if (!('sync' in j)) jfail.push('CLI --json: sync 없음'); jfail.push(...checkShape(j, 'harnessc.status/1').map((e) => 'CLI ' + e)); } catch (e) { jfail.push('CLI --json: ' + e.message.split('\n')[0]); } }

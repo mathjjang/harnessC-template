@@ -15,6 +15,7 @@ import { execSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ownerOf, withOwner } from './lib/records.mjs';
 import { badProductEntry } from './check-branch-record.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
@@ -61,7 +62,8 @@ export function derive(a) {
   const reviews = a.concurrent >= 5 ? 2 : a.concurrent >= 2 ? 1 : 0; why.reviews = `Q2 동시 구현 ${a.concurrent}`;
   const gate_mode = a.signoff ? 'strict' : tier === 'L' ? 'strict' : 'standard'; why.gate_mode = a.signoff ? 'Q6 사인오프 영역' : tier === 'L' ? `티어 L(${why.tier})` : '기본';
   const human_touchpoints = a.signoff ? ['spec', 'review', 'signoff'] : ['spec', 'review']; why.human_touchpoints = a.signoff ? 'Q6 사인오프 영역' : '기본(사람 2접점)';
-  const always_on_kb = { S: 18, M: 25, L: 40 }[tier]; why.always_on_kb = `티어 ${tier}`;
+  // 티어 파일(.harness/tiers/<T>/harness.yaml)과 같게 — S가 18이면 새 프로젝트 첫 lint가 예산 초과(코어 규칙 ~20KB)
+  const always_on_kb = { S: 22, M: 25, L: 40 }[tier]; why.always_on_kb = `티어 ${tier}`;
   const warnings = [];
   if (merge === 'pr' && a.visibility === 'private') warnings.push('Q7 비공개 + PR 모드 — GitHub Free 비공개 저장소는 브랜치 보호를 쓸 수 없다. CI(harness)는 실패를 표시하지만 병합을 막지 못한다(공개 또는 Team/Pro)');
   const actions = [];
@@ -245,6 +247,16 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   const D = (raw) => derive(normalize({ name: 'p', ...raw }).answers);
   const eq = (got, want, m) => { if (JSON.stringify(got) !== JSON.stringify(want)) fails.push(`${m}: ${JSON.stringify(got)}`); };
   eq([D({ concurrent: 1 }).tier, D({ concurrent: 1 }).merge, D({ concurrent: 1 }).reviews], ['S', 'ff', 0], '혼자·짧게');
+  // 규칙 예산은 티어 파일(.harness/tiers/<T>/harness.yaml always_on_kb)과 같아야 한다 — S가 18로 남아 새 프로젝트 첫 lint가 예산 초과였다
+  for (const [t, ans] of [['S', { concurrent: 1 }], ['M', { concurrent: 3 }], ['L', { concurrent: 6 }]]) {
+    const tf = rd(join(DEFAULT_ROOT, '.harness', 'tiers', t, 'harness.yaml')); const want = Number((tf.match(/^\s*always_on_kb:\s*(\d+)/m) || [])[1]);
+    if (want) eq(D(ans).always_on_kb, want, `티어 ${t} 규칙 예산 = 티어 파일`);
+  }
+  // 판정한 설정마다 근거가 있다 — 근거가 빠지면 harness.yaml에 「# 근거: undefined」 · ADR 근거 칸이 빈다(리뷰 delta-2: 주석에 먹힌 why.always_on_kb)
+  for (const ans of [{ concurrent: 1 }, { concurrent: 3 }, { concurrent: 6, external: true, signoff: true }]) {
+    const d = D(ans); const miss = ['tier', 'merge', 'reviews', 'gate_mode', 'human_touchpoints', 'always_on_kb'].filter((k) => typeof d.why[k] !== 'string' || !d.why[k].trim());
+    if (miss.length) fails.push(`근거 없음(${JSON.stringify(ans)}): ${miss.join(' · ')}`);
+  }
   eq([D({ concurrent: 3 }).tier, D({ concurrent: 3 }).merge, D({ concurrent: 3 }).reviews], ['M', 'pr', 1], '동시 3');
   eq([D({ concurrent: 1, duration_months: 6 }).tier, D({ concurrent: 1, duration_months: 6 }).merge], ['M', 'ff'], '혼자 6개월 = M이지만 ff');
   eq([D({ concurrent: 6 }).tier, D({ concurrent: 6 }).reviews, D({ concurrent: 6 }).gate_mode], ['L', 2, 'strict'], '동시 6');
@@ -260,6 +272,8 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     for (const n of ['harness.yaml', '.harness']) cpSync(join(DEFAULT_ROOT, n), join(t, n), { recursive: true, filter: (s) => !/init-manifest\.json$|[\\/]\.[a-z-]+-selftest/.test(s) });
     mkdirSync(join(t, 'docs', 'decisions'), { recursive: true });
     const r1 = await setup(t, { name: 'shop', concurrent: 3, ui: 'none', duration_months: 4 }, { agent: 'setup(st)' });
+    { const outs = [rd(join(t, 'harness.yaml')), ...readdirSync(join(t, 'docs', 'decisions')).map((n) => rd(join(t, 'docs', 'decisions', n)))].join('\n');
+      if (/undefined/.test(outs)) fails.push('처음 설정 결과에 undefined(근거 빠짐): ' + (outs.split('\n').find((l) => /undefined/.test(l)) || '').trim()); }
     const y = rd(join(t, 'harness.yaml'));
     if (!/^tier: M\s+# 근거: .*Q2 동시 구현 3/m.test(y) || !/^  merge: pr\s+# 근거: Q2/m.test(y) || !/^setup:.*ADR-\d{6}-project-setup/m.test(y) || !/^  concurrent: 3$/m.test(y) || !/^project: "shop"$/m.test(y)) fails.push('harness.yaml:\n' + y.split('\n').filter((l) => /^(tier|project|setup)|merge:|concurrent/.test(l)).join('\n'));
     const adr = rd(r1.adr.path); if (!/\| Q2 \| .* \| 3 \|/.test(adr) || !/\| work\.merge \| pr \|/.test(adr) || !/비공개 \+ PR 모드/.test(adr)) fails.push('ADR 본문');
@@ -279,8 +293,18 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (n2.problems.length || got.name !== 'demo' || Number(got.concurrent) !== 2 || got.ui !== 'self' || Number(got.duration_months) !== 5 || got.scale !== 'medium' || n2.answers.external !== true || got.visibility !== 'public') fails.push('ask: ' + JSON.stringify(got) + ' ' + n2.problems.join(','));
   } catch (e) { fails.push('예외: ' + e.stack.split('\n').slice(0, 2).join(' ')); }
   rmSync(t, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문)');
+  // --questions --json 계약(harnessc.setup-questions/1): 정확한 키 집합 · QUESTIONS 전부 · 선택지 · 기본값
+  { const j = questionsJson(); const e = checkShape(j, 'harnessc.setup-questions/1'); const by = Object.fromEntries(j.questions.map((q) => [q.key, q]));
+    if (e.length || j.questions.length !== QUESTIONS.length || by.name?.required !== true || by.ui?.options?.join() !== 'none,self,separate' || by.signoff?.default !== false || by.signoff?.kind !== 'bool' || by.name?.default !== null) fails.push('--questions --json: ' + e.join(' · ')); }
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (판정 9 · 검증 · 처음 설정(harness.yaml 근거·setup 블록·ADR) · 재설정(같은 ADR 개정) · L 승격(FDR-full) · 터미널 질문 · --questions 계약 harnessc.setup-questions/1)');
   process.exit(fails.length ? 1 : 0);
+}
+/** --questions --json 기계 출력(계약 harnessc.setup-questions/1 — ADR-261201-script-json) — 런타임이 자기 질문 도구로 물을 수 있게. 답은 --answers 파일의 같은 key로 */
+export function questionsJson() { return { schema: 'harnessc.setup-questions/1', questions: QUESTIONS.map((q) => ({ key: q.key, text: q.q, kind: q.type, required: Boolean(q.required), default: 'def' in q ? q.def : null, options: q.choices ? [...q.choices] : null })) }; }
+if (IS_MAIN && !process.argv.includes('--self-test') && process.argv.includes('--questions')) {
+  const j = questionsJson();
+  if (process.argv.includes('--json')) console.log(JSON.stringify(j)); else for (const q of j.questions) console.log(`${q.key}${q.required ? '*' : ''} (${q.kind}${q.options ? ': ' + q.options.join('|') : ''}${q.default !== null ? ` · 기본 ${q.default}` : ''}) — ${q.text}`);
+  process.exit(0);
 }
 if (IS_MAIN && !process.argv.includes('--self-test')) {
   const a = process.argv.slice(2); const opt = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : undefined);

@@ -7,6 +7,7 @@ tools:
     enforcement: generate
     self_test: node init.mjs --self-test
     rule: 템플릿 적용은 결정론 복사·치환·코어 해시 manifest (템플릿 저장소에만 있음)
+    json: harnessc.init/1 (--answers <파일> --json) — 기계 출력 계약(ADR-261201-script-json · 모양 정본 lib/json-contract.mjs · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
   - name: sync-core.mjs
     status: active
     command: node .harness/scripts/sync-core.mjs [--from <경로 | 주소@태그 | owner/repo@태그>] [--dry-run]   # 기본은 harness.yaml upstream.repo@ref
@@ -24,14 +25,14 @@ tools:
     command: node .harness/scripts/harness-status.mjs
     enforcement: report
     self_test: node .harness/scripts/harness-status.mjs --self-test
-    json: harnessc.status/1 (--json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
+    json: harnessc.status/1 (--json · rules.files · rules.scoped 포함) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §1 라우터 — 세션 시작 카드 · §11 base(work.base)를 origin에서 ff로 받기(5초 · 갈라짐·겹침·다른 브랜치는 경고만 · HARNESS_NO_FETCH=1 끔)
   - name: new-doc.mjs
     status: active
     command: node .harness/scripts/new-doc.mjs <kind> <slug> "<제목>" [--owner <담당>] | reply <HO-ID> --agent "<에이전트(모델)>" [--result]
     enforcement: generate
     self_test: node .harness/scripts/new-doc.mjs --self-test
-    json: harnessc.new-doc/1 (--json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
+    json: harnessc.new-doc/1 (--json) · harnessc.new-doc-kinds/1 (--kinds --json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §3·§8 — ID 채번·귀속(에이전트 · 담당 = git user.name — 모르면 거부 · 협업 저장소 기록 제외)·manifest·세션 로그·evidence 생성. 폴더를 늘리지 않는다
   - name: lint.mjs
     status: active
@@ -179,6 +180,7 @@ tools:
     enforcement: generate
     self_test: node .harness/scripts/setup.mjs --self-test
     rule: runbooks/init.md — 프로젝트 조건(동시 구현자·화면·기간·규모·외부·사인오프·공개)을 물어 티어·병합·게이트를 정하고 harness.yaml 근거 주석·setup 블록·ADR project-setup을 남긴다. 처음은 init.mjs --interactive|--answers
+    json: harnessc.setup-questions/1 (--questions --json) — 기계 출력 계약(ADR-261201-script-json · 모양 정본 lib/json-contract.mjs · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
   - name: harness-build.mjs
     status: active
     command: node .harness/scripts/harness-build.mjs [--check]
@@ -186,6 +188,7 @@ tools:
     self_test: node .harness/scripts/harness-build.mjs --self-test
     rule: .harness/HARNESS.md 원칙 10 — 런북 머리말 entry:로 .claude/skills · .agents/skills · .gemini/commands 입구 생성(포인터). pre-commit이 --check로 신선도 검사
   # planned (규칙 본문에서 참조 금지 — 도입 시 active로)
+    json: harnessc.runbooks/1 (--list --json — 파일을 쓰지 않음) — 기계 출력 계약(ADR-261201-script-json · 모양 정본 lib/json-contract.mjs · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
   - name: harness-run.mjs
     status: planned
     rule: RUN 원장(명령·커밋·종료코드·출력 해시) — .harness/HARNESS.md §6 "RUN ID 인용"의 집행 수단

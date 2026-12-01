@@ -164,8 +164,26 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (top.length) fails.push(`docs/ 폴더가 늘었다: ${top.join(',')}`);
   } catch (e) { fails.push('예외: ' + e.message); }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : `self-test OK (${Object.keys(KINDS).length}종 생성·자리·치환·충돌·거부·핸드오프 응답·docs 폴더 불변·--json 계약 harnessc.new-doc/1)`);
+  { const k = kindsJson(); const e = checkShape(k, 'harnessc.new-doc-kinds/1'); const names = k.kinds.map((x) => x.kind);
+    if (e.length || !Object.keys(KINDS).every((n) => names.includes(n)) || !names.includes('reply') || !k.kinds.find((x) => x.kind === 'fdr').options.includes('--profile') || !k.kinds.find((x) => x.kind === 'mtg').requiresRef) fails.push('--kinds --json: ' + e.join(' · ')); }
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : `self-test OK (${Object.keys(KINDS).length}종 생성·자리·치환·충돌·거부·핸드오프 응답·docs 폴더 불변·--json 계약 harnessc.new-doc/1 · --kinds harnessc.new-doc-kinds/1)`);
   process.exit(fails.length ? 1 : 0);
+}
+
+/** --kinds --json 기계 출력(계약 harnessc.new-doc-kinds/1 — ADR-261201-script-json) — 만들 수 있는 종류와 필요한 인자 */
+export function kindsJson() {
+  const base = ['--agent', '--owner'];
+  return { schema: 'harnessc.new-doc-kinds/1', kinds: [
+    ...Object.entries(KINDS).map(([kind, k]) => ({ kind, prefix: k.prefix, dir: k.dir, args: ['slug', 'title'],
+      options: [...(k.ref ? ['--ref'] : base), ...(kind === 'fdr' ? ['--profile'] : [])], requiresRef: Boolean(k.ref), external: Boolean(k.ref) })),
+    { kind: 'reply', prefix: null, dir: `${RECORD_DIRS.HO}/<HO-ID>`, args: ['ho-id'], options: [...base, '--result'], requiresRef: false, external: false },
+  ] };
+}
+
+if (IS_MAIN && !process.argv.includes('--self-test') && process.argv.includes('--kinds')) {
+  const j = kindsJson();
+  if (process.argv.includes('--json')) console.log(JSON.stringify(j)); else for (const k of j.kinds) console.log(`${k.kind} ${k.args.map((a) => `<${a}>`).join(' ')} ${k.options.map((o) => `[${o}]`).join(' ')} → ${k.dir}`);
+  process.exit(0);
 }
 
 if (IS_MAIN && !process.argv.includes('--self-test')) {
