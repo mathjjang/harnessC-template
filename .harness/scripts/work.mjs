@@ -28,6 +28,7 @@ import { findMissing } from './check-session-log.mjs';   // finish의 session-lo
 import { hooksPathNote } from './lib/gates.mjs';   // G0 — 세션 카드와 같은 판정
 import { checkShape } from './lib/json-contract.mjs';
 import { git as runGit, gh as runGh, node as runNode, assertRef, assertDir, SAFE_REF, SAFE_DIR } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { runProjectSetup } from './lib/project-command.mjs';   // harness.yaml work.setup 원문만(㉔ 예외 · 들이는 파일은 work.mjs 하나)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
@@ -126,7 +127,7 @@ export function start(root, id, { base, claim = true, takeover = false } = {}) {
     }
   } else if (remote) { try { git(root, ['branch', '-q', `--set-upstream-to=origin/${branch}`, branch], { quiet: true }); } catch { /* */ } }
   linkMaterials(root, wt, c.link);
-  if (c.setup) runProjectCommand(c.setup, wt);   // harness.yaml work.setup — 프로젝트가 정한 셸 명령(lib/project-command.mjs · ㉔ 예외 파일)
+  if (c.setup) runProjectSetup(root, wt);   // harness.yaml work.setup 원문을 그대로(lib/project-command.mjs — 명령을 인자로 받지 않는다 · ㉔ 예외 · 들이는 파일은 work.mjs 하나)
   return { id, branch, path: wt, claimed, notes: [hooksPathNote(root)].filter(Boolean) };
 }
 
