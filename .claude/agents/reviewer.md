@@ -13,7 +13,7 @@ hooks:
     - matcher: Bash
       hooks:
         - type: command
-          command: "node .claude/hooks/guard-role-write.mjs --role reviewer"
+          command: "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/guard-role-write.mjs --role reviewer"
           timeout: 10
 ---
 
