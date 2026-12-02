@@ -230,7 +230,7 @@ if (process.argv.includes('--self-test')) {
     try {
       process.env.GIT_CONFIG_GLOBAL = join(t, 'global.cfg'); process.env.GIT_CONFIG_NOSYSTEM = '1'; wf(join(t, 'global.cfg'), '[user]\n\tname = kim\n');
       execSync('git init -q && git config --local user.name reviewer', { cwd: t, stdio: 'ignore', shell: true });   // shell-ok: self-test 임시 저장소 · 고정 값
-      if (!gateLines(t, '').some((l) => /user\.name\(reviewer\)/.test(l))) jfail.push('세션 카드 gates에 로컬 이름 경고 없음(G1 연결)');
+      if (!gateLines(t, '').some((l) => /유효 user\.name가 전역과 다르다/.test(l) && !l.includes('reviewer'))) jfail.push('세션 카드 gates에 로컬 이름 경고 없음(G1 연결)');
     } catch (e) { jfail.push('G1 연결 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
     for (const [k, v] of [['GIT_CONFIG_GLOBAL', saved.g], ['GIT_CONFIG_NOSYSTEM', saved.n]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rm(t, { recursive: true, force: true }); }
