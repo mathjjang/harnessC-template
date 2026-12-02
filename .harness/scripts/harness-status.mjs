@@ -191,6 +191,7 @@ if (process.argv.includes('--self-test')) {
       if (gateLines(me, '').length) sfail.push('G0: 게이트 파일 없는 저장소에 경고');
       mkdirSync(join(me, '.harness', 'scripts', 'git-hooks'), { recursive: true }); writeFileSync(join(me, '.harness', 'scripts', 'git-hooks', 'pre-commit'), '#!/bin/sh\n');
       if (!/pre-commit 꺼짐/.test(gateLines(me, '').join(''))) sfail.push('G0: 꺼짐을 못 봄');
+      x('config core.hooksPath C:/Users/SECRETUSER/hooks', me); { const l = gateLines(me, '').join(''); if (!/pre-commit 꺼짐/.test(l) || /SECRETUSER/.test(l)) sfail.push('G0: 다른 자리를 못 보거나 값(경로)을 실음(값 0): ' + l); }
       x('config core.hooksPath .harness/scripts/git-hooks', me); if (gateLines(me, '').length) sfail.push('G0: 켜졌는데 경고');
       rmSync(join(me, '.harness'), { recursive: true, force: true }); x('config --unset core.hooksPath', me);
       commit(you, 'a.md', 'a\n'); x('push -q origin main', you);

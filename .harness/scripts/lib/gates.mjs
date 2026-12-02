@@ -13,7 +13,7 @@ export function hooksPathNote(root) {
   if (!existsSync(join(root, '.harness', 'scripts', 'git-hooks', 'pre-commit'))) return '';
   try { runGit(root, ['rev-parse', '--git-dir'], { quiet: true }); } catch { return ''; }
   let hp = ''; try { hp = runGit(root, ['config', '--get', 'core.hooksPath'], { quiet: true }).replace(/\\/g, '/'); } catch { /* 미설정 */ }
-  return /(^|\/)\.harness\/scripts\/git-hooks\/?$/.test(hp) ? '' : `⚠ pre-commit 꺼짐(core.hooksPath ${hp || '미설정'}) — 게이트 없이 커밋된다. git config core.hooksPath .harness/scripts/git-hooks`;
+  return /(^|\/)\.harness\/scripts\/git-hooks\/?$/.test(hp) ? '' : `⚠ pre-commit 꺼짐(core.hooksPath ${hp ? '다른 자리' : '미설정'} — 값은 싣지 않는다) — 게이트 없이 커밋된다. git config core.hooksPath .harness/scripts/git-hooks`;
 }
 
 /**

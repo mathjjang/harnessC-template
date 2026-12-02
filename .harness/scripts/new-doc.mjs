@@ -12,6 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { runResult } from './lib/run.mjs';   // 외부 명령은 셸 없이 인자 배열(lint ㉔)
 import { findReference, refPath } from './lib/refs.mjs';
 import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner, ownerConfigMismatch } from './lib/records.mjs';
+/** 로컬 ≠ 전역 이름 경고 — 이름 값은 싣지 않는다(출력이 익스텐션 화면에 오를 수 있다 · 값 0 · lib/records.mjs self-test가 값 없음을 본다) */
+const s0OwnerSrc = () => { const t = readFileSync(fileURLToPath(import.meta.url), 'utf8'); const i = t.indexOf('if (mm) console.error('); return t.slice(i, t.indexOf(';', i)); };
+export const OWNER_MISMATCH_WARN = `경고: 이 저장소의 로컬 git user.name이 전역과 다르다 — 담당을 로컬 이름으로 적는다(값은 싣지 않는다 — 출력은 화면에 오를 수 있다 · 값 0). 의도한 것이 아니면 사람이 \`git config --local --unset user.name\` 후 다시 만들거나 --owner로 정한다 (실증 O45)`;
 import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -167,6 +170,8 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     const top = readdirSync(join(tmp, 'docs')).filter((d) => !DOCS_DIRS.includes(d));
     if (top.length) fails.push(`docs/ 폴더가 늘었다: ${top.join(',')}`);
   } catch (e) { fails.push('예외: ' + e.message); }
+  // 값 0 — 로컬 ≠ 전역 이름 경고는 고정 문구(이름 값을 받지 않는다 · 출력이 익스텐션 화면에 오를 수 있다)
+  if (!/user.name이 전역과 다르다/.test(OWNER_MISMATCH_WARN) || /mm.|${/.test(s0OwnerSrc())) fails.push('담당 이름 경고에 값이 실림(값 0)');
   // O51 — Git Bash 경로 변환 흔적
   for (const [s, want] of [['C:/Program Files/Git/init 정리', true], ['D:\\Tools\\Git\\usr\\bin\\x 정리', true], ['C:/Program Files/Git/mingw64/x', true], ['/init 정리', false], ['GitHub 연동 · C:/work 경로', false], ['init-setup', false]]) if (Boolean(msysMangled(s)) !== want) fails.push(`O51 msysMangled 「${s}」 기대 ${want}`);
   { const code = runResult(process.execPath, [fileURLToPath(import.meta.url), 'adr', 'x', 'C:/Program Files/Git/init 정리', '--owner', 't'], { quiet: true }).status; if (code !== 2) fails.push('O51 CLI가 바뀐 제목을 거부하지 않음(' + code + ')'); }
@@ -204,7 +209,7 @@ if (IS_MAIN && !process.argv.includes('--self-test')) {
   const external = !!(KINDS[kind] && KINDS[kind].ref);
   const agent = external ? bare : withOwner(bare, ownerOf(DEFAULT_ROOT, opt('--owner')));
   // 담당을 git에서 읽었고 저장소 로컬 이름이 전역과 다르면 경고(실증 O45 — 세션이 심은 로컬 이름이 담당이 됐다). 막지는 않는다
-  if (!external && !opt('--owner') && !process.env.HARNESS_OWNER) { const mm = ownerConfigMismatch(DEFAULT_ROOT); if (mm) console.error(`경고: 이 저장소의 로컬 git user.name(${mm.local})이 전역(${mm.global})과 다르다 — 담당 ${mm.local}로 적는다. 의도한 것이 아니면 사람이 \`git config --local --unset user.name\` 후 다시 만들거나 --owner로 정한다 (실증 O45)`); }
+  if (!external && !opt('--owner') && !process.env.HARNESS_OWNER) { const mm = ownerConfigMismatch(DEFAULT_ROOT); if (mm) console.error(OWNER_MISMATCH_WARN); }
   if (!external && (kind === 'reply' || (kind && slug && title)) && !/·\s*담당\s+\S/.test(agent)) { console.error('담당을 알 수 없다 — git config user.name을 정하거나 --owner <담당>(또는 HARNESS_OWNER)을 준다. 기록 머리에 누가 한 일인지 남긴다(HARNESS §8)'); process.exit(2); }
   if (kind === 'reply') {
     try { const r = reply(DEFAULT_ROOT, slug, { agent, result: argv.includes('--result') }); console.log(argv.includes('--json') ? JSON.stringify(jsonOut(r, DEFAULT_ROOT)) : `${r.id} → ${r.path}`); } catch (e) { console.error(e.message); process.exit(2); }
