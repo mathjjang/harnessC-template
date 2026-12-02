@@ -92,6 +92,26 @@ export const SAFE_DIR = /^(?!.*(^|\/)\.\.?(\/|$))(?!.*(^|\/)-)[A-Za-z0-9._-]+(\/
 export function assertRef(v, what) { if (!SAFE_REF.test(String(v))) throw new Error(`${what} 값이 브랜치 이름 꼴이 아니다(${JSON.stringify(v)}) — 영문 · 숫자 · . _ / -만, -로 시작하지 않는다`); return v; }
 export function assertDir(v, what) { if (!SAFE_DIR.test(String(v))) throw new Error(`${what} 값이 저장소 안 폴더 이름 꼴이 아니다(${JSON.stringify(v)}) — 영문 · 숫자 · . _ -만(마디마다), ..와 -로 시작하는 마디 금지`); return v; }
 
+/** git이 줄 단위 출력에서 C 꼴로 감싼 경로("a\"b\\c\tx\303\251")를 원래 이름으로(O57). core.quotepath=false여도 " \ 제어 문자가 든 이름은 감싸진다.
+ *  가능하면 -z를 쓴다(gitPaths) — 이것은 -z로 읽기 어려운 출력(log --name-status 등)의 경로 칸에 쓴다 */
+export function unquotePath(s) {
+  const t = String(s); if (!(t.length >= 2 && t.startsWith('"') && t.endsWith('"'))) return t;
+  const bytes = []; const MAP = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  for (let i = 1; i < t.length - 1; i++) {
+    const ch = t[i];
+    if (ch !== '\\') { bytes.push(...Buffer.from(ch, 'utf8')); continue; }
+    const n = t[++i];
+    if (/[0-7]/.test(n)) { const o = t.slice(i, i + 3); bytes.push(parseInt(o, 8)); i += 2; }
+    else bytes.push(MAP[n] ?? n.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+/** 경로 목록을 내는 git 명령을 -z로 — args에 -z를 넣지 않아도 하위 명령 바로 뒤에 넣는다. NUL로 잘라 빈 것을 뺀다(O57 — 줄 단위 읽기는 " \ 줄바꿈 든 이름을 잘못 읽는다) */
+export function gitPaths(cwd, args, opts = {}) {
+  const a = [...args]; if (!a.includes('-z')) { let i = 0; while (i < a.length && a[i].startsWith('-')) i += a[i] === '-c' || a[i] === '-C' ? 2 : 1; a.splice(i + 1, 0, '-z'); }
+  return String(git(cwd, a, { ...opts, raw: true })).split('\0').filter(Boolean);
+}
+
 if (process.argv[1] && /(^|[\\/])run\.mjs$/i.test(process.argv[1]) && process.argv.includes('--self-test')) {
   const fails = []; const throws = (fn) => { try { fn(); return false; } catch { return true; } };
   // 메타 문자가 든 파일 이름 · 커밋 메시지를 git에 넘겨도 셸로 해석되지 않는다 — 실행되면 표식 폴더(pwn*)가 생긴다(무해한 mkdir)
@@ -103,6 +123,15 @@ if (process.argv[1] && /(^|[\\/])run\.mjs$/i.test(process.argv[1]) && process.ar
     git(t, ['add', '--', ...names]); git(t, ['commit', '-q', '-m', 'msg "$(mkdir pwn6)" `mkdir pwn7`; mkdir pwn8']);
     const listed = git(t, ['ls-files', '-z'], { raw: true }).split('\0').filter(Boolean);   // -z: 따옴표 · 탈출 없이(리눅스 git은 " 든 이름을 C 꼴로 감싼다 — quotepath=false여도 · CI 46774522198)
     if (!names.every((n) => listed.includes(n))) fails.push('메타 문자 이름이 그대로 넘어가지 않음: ' + listed.join(' | '));
+    // O57 — 경로 읽기 도우미: gitPaths(-z를 넣어 NUL로) · unquotePath(줄 단위 출력의 C 꼴 감싸기 풀기)
+    if (!names.every((n) => gitPaths(t, ['ls-files']).includes(n))) fails.push('gitPaths가 메타 문자 이름을 잃음');
+    if (!names.every((n) => gitPaths(t, ['-c', 'core.quotepath=false', 'diff', '--name-only', '4b825dc642cb6eb9a060e54bf8d69288fbee4904', 'HEAD']).includes(n))) fails.push('gitPaths(전역 -c 뒤 하위 명령)가 -z를 잘못 넣음');
+    for (const [q, want] of [['"f\\"$(mkdir pwn4)\\".txt"', 'f"$(mkdir pwn4)".txt'], ['"a\\\\b.txt"', 'a\\b.txt'], ['"tab\\there"', 'tab\there'], ['"\\354\\235\\264\\353\\246\\204.md"', '이름.md'], ['plain.txt', 'plain.txt'], ['"nl\\nx"', 'nl\nx']]) if (unquotePath(q) !== want) fails.push(`unquotePath ${q} → ${JSON.stringify(unquotePath(q))}`);
+    { const raw = git(t, ['ls-files'], { raw: true }).split('\n').filter(Boolean).map(unquotePath); if (!names.every((n) => raw.includes(n))) fails.push('unquotePath가 실제 git 줄 단위 출력을 못 풂: ' + raw.join(' | ')); }
+    { writeFileSync(join(t, '이름 한글.md'), 'x'); git(t, ['add', '--', '이름 한글.md']);   // 모든 OS에서 감싸지는 꼴 — quotepath=true면 한글이 8진수로
+      const q = git(t, ['-c', 'core.quotepath=true', 'ls-files', '--', '이름 한글.md']); if (!/^"\\\d{3}/.test(q) || unquotePath(q) !== '이름 한글.md') fails.push(`unquotePath 8진수 실제 출력 ${q} → ${unquotePath(q)}`);
+      // gitPaths는 -z라 감싸지 않는다 — quotepath=true여도 이름 그대로(줄 단위로 읽으면 8진수 꼴이 된다 · 모든 OS에서 재현)
+      if (!gitPaths(t, ['-c', 'core.quotepath=true', 'ls-files']).includes('이름 한글.md')) fails.push('gitPaths가 감싼 꼴을 돌려줌(-z 아님)'); }
     if (git(t, ['log', '-1', '--format=%s']) !== 'msg "$(mkdir pwn6)" `mkdir pwn7`; mkdir pwn8') fails.push('커밋 메시지가 그대로 남지 않음');
     if (git(t, ['show', `HEAD:${names[0]}`]) !== names[0]) fails.push('show <sha>:<메타 문자 경로> 실패');
     const pwn = readdirSync(t).filter((n) => /^pwn/.test(n)); if (pwn.length) fails.push('셸로 해석됨: ' + pwn.join(','));

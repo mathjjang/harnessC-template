@@ -28,7 +28,7 @@ import { findMissing } from './check-session-log.mjs';   // finish의 session-lo
 
 import { hooksPathNote } from './lib/gates.mjs';   // G0 — 세션 카드와 같은 판정
 import { checkShape } from './lib/json-contract.mjs';
-import { git as runGit, gh as runGh, node as runNode, assertRef, assertDir, SAFE_REF, SAFE_DIR } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { git as runGit, gitPaths, gh as runGh, node as runNode, assertRef, assertDir, SAFE_REF, SAFE_DIR } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { runProjectSetup } from './lib/project-command.mjs';   // harness.yaml work.setup 원문만(㉔ 예외 · 들이는 파일은 work.mjs 하나)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -240,7 +240,7 @@ function rebaseOnto(root, wt, base) {
   const env = { GIT_EDITOR: 'true' };
   const stop = () => { try { git(wt, ['rebase', '--abort'], { quiet: true }); } catch { /* */ } return new Error(`${base} 위로 rebase 충돌 — worktree ${relative(root, wt)}에서 풀고 다시 finish`); };
   const inRebase = () => ['rebase-merge', 'rebase-apply'].some((d) => existsSync(resolve(wt, git(wt, ['rev-parse', '--git-path', d]))));
-  const list = (cmd) => git(wt, cmd).split('\n').filter(Boolean);
+  const list = (cmd) => gitPaths(wt, cmd);   // -z(O57)
   try { git(wt, ['rebase', base], { quiet: true }); return 'rebase'; } catch { if (!inRebase()) throw stop(); }   // 시작 전 거부(덮어쓸 미추적 파일 등)는 충돌이 아니다 — 넘기지 않는다
   let regen = false;
   for (let i = 0; i < 1000 && inRebase(); i++) {
@@ -297,7 +297,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
   }
   // R11 — 이 브랜치가 고친 기록에 오늘 세션 로그 행이 없으면 보고(막지 않는다 · 강제 등급 report). Stop 훅이 없는 런타임도 여기서 받는다
   let logMissing = [];
-  try { logMissing = findMissing(wt, git(root, ['diff', '--name-only', `${c.base}...${branchOf(id)}`], { quiet: true }).split('\n').filter(Boolean)); } catch { /* base가 없음 등 — 보고만이라 넘어간다 */ }
+  try { logMissing = findMissing(wt, gitPaths(root, ['diff', '--name-only', `${c.base}...${branchOf(id)}`], { quiet: true })); } catch { /* base가 없음 등 — 보고만이라 넘어간다 */ }
   const notes = [hooksPathNote(root), logMissing.length ? `세션 로그 미기록: ${logMissing.join(', ')} — 오늘 행(완료·가설·미결·재개점)을 남기면 다음 세션이 이어받는다` : '', ...rootNotes].filter(Boolean);
   const env = { HARNESS_WORK_FINISH: '1' };
   let merged = 'none';

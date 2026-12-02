@@ -10,7 +10,7 @@
 // 제품 경로가 아닌 것(nonProductOf · 기본 판정): 문서·규칙·목업·장치 폴더와, 루트 파일 중 코어 기본 목록(CORE_ROOT_FILES) + harness.yaml work.root_files(프로젝트 확장 · 등재는 ADR). 그 밖의 루트 파일(package.json·main.py …)은 제품 경로다
 // 기록 자리는 lib/records.mjs(ADR→docs/decisions · RFC→research · FDR→features · HO→handoffs · 그 밖→records)
 // 선언은 없다 — 브랜치 이름이 곧 기록이다. 우회 플래그 없음. 자기 검사: --self-test
-import { git as runGit } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { git as runGit, gitPaths } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -134,7 +134,7 @@ export function judge({ branch, base = 'main', staged, scope = [], finishing = f
 
 /** 스테이징된 경로 — 삭제·이동 전 경로까지(--no-renames: 이동은 삭제+추가). 제품 파일을 지우거나 docs/로 옮기는 것도 제품 변경이다(ci.mjs changedFiles와 같은 기준) */
 export function stagedPaths(cwd, base = 'main') {
-  const list = (extra = []) => runGit(cwd, ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '--no-renames', ...extra], { quiet: true }).split('\n').filter(Boolean);   // 인자 배열(셸 없음)
+  const list = (extra = []) => gitPaths(cwd, ['diff', '--cached', '--name-only', '--no-renames', ...extra], { quiet: true });   // -z(O57 — " \ 줄바꿈 든 이름)   // 인자 배열(셸 없음)
   const all = list();
   // 병합 커밋(MERGE_HEAD) 중이고 들어오는 쪽이 기준 브랜치(base · origin/base)면, 그 판과 같은 파일(main에서 그대로 들어온 남의 기록 · 코드)은
   // 이 브랜치의 변경이 아니다 — 들어오는 판 대비로 달라진 것(이 브랜치 몫 · 충돌 해소 · 들어온 것을 되돌리거나 뺀 것)을 판정한다(실증 O27: 쌓은 브랜치가 main을 merge로 받는 길이 막혔다).

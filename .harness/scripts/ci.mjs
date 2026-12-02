@@ -10,7 +10,7 @@
 //   Claude Code의 리뷰어 쓰기 차단(guard-role-write)이 없는 Codex·Gemini에서도 「리뷰어가 고치고 통과」는 병합되지 않는다.
 // 검사하지 않는 것: 리뷰 내용의 타당성 — 판정이 기록됐는지·누가 했는지까지만. --self-test: 판정 파싱·PR 판정을 픽스처로.
 import { existsSync, readFileSync, appendFileSync, readdirSync } from 'node:fs';
-import { git as runGit, node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { git as runGit, node as runNode, unquotePath } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { judge, fdrScope, NON_PRODUCT, nonProductOf, nonProductOfYaml, templateRep } from './check-branch-record.mjs';
@@ -182,7 +182,7 @@ function planReview(root, id, { commits, changed, np }) {
 /** 판정 뒤 제품 코드(⑧)는 커밋 순서로 본다 — ranges 중 처음 되는 범위의 { commits(오래된 것부터 [{sha, files, added}] — added는 그 커밋이 새로 만든 경로), showAt }. CI(PR)와 work.mjs finish(ff)가 같이 쓴다 */
 export function commitHistory(root, ranges) {
   const lg = ranges.map((r) => gx(['-c', 'core.quotepath=false', 'log', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r], root)).find((x) => x.ok);
-  const commits = lg ? lg.out.split('\x01').filter((s) => s.trim()).map((s) => { const [sha, ...ls] = s.trim().split('\n'); const st = ls.map((l) => l.trim().match(/^([A-Z]+)[0-9]*\t(.+)$/)).filter(Boolean); /* 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다 */ return { sha: sha.trim(), files: st.map((x) => x[2]), added: st.filter((x) => x[1] === 'A').map((x) => x[2]) }; }) : null;
+  const commits = lg ? lg.out.split('\x01').filter((s) => s.trim()).map((s) => { const [sha, ...ls] = s.trim().split('\n'); const st = ls.map((l) => l.trim().match(/^([A-Z]+)[0-9]*\t(.+)$/)).filter(Boolean).map((m) => [m[0], m[1], unquotePath(m[2])]);   /* 경로 칸의 C 꼴 감싸기를 푼다(O57) */ /* 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다 */ return { sha: sha.trim(), files: st.map((x) => x[2]), added: st.filter((x) => x[1] === 'A').map((x) => x[2]) }; }) : null;
   const showAt = (sha, path) => { const r = gx(['show', `${sha}:${path}`], root); return r.ok ? r.out : ''; };
   // ⑧ 내용 비교는 blob id로 — 글(utf8 · 잘림 · 공백 정리)이 아니라 git 객체 이름. 없는 경로는 「(없음)」
   showAt.blob = (sha, path) => { const r = gx(['rev-parse', '-q', '--verify', `${sha}:${path}`], root); return r.ok && r.out.trim() ? r.out.trim() : '(없음)'; };
@@ -191,9 +191,9 @@ export function commitHistory(root, ranges) {
 
 /** PR 변경 경로 — 삭제와 이동 전 경로까지(--no-renames: 이동은 삭제+추가). 제품 경로 판정(⑤ 브랜치·scope · ⑧ · rep/ 면제)은 전부, 임시 파일(⑥)은 삭제를 뺀 것만. CI와 work.mjs finish(ff)가 같이 쓴다 */
 export function changedFiles(root, range) {
-  const all = gx(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', range], root); if (!all.ok) return all;
-  const del = gx(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', '--diff-filter=D', range], root);
-  return { ok: true, changed: all.out.split('\n').filter(Boolean), deleted: del.ok ? del.out.split('\n').filter(Boolean) : [] };
+  const all = gx(['diff', '-z', '--name-only', '--no-renames', range], root); if (!all.ok) return all;   // -z(O57)
+  const del = gx(['diff', '-z', '--name-only', '--no-renames', '--diff-filter=D', range], root);
+  return { ok: true, changed: all.out.split('\0').filter(Boolean), deleted: del.ok ? del.out.split('\0').filter(Boolean) : [] };
 }
 
 /** PR 판정 묶음(run이 쓴다) — 변경 파일(origin/<base> 먼저)·base 쪽 harness.yaml(work.root_files — 없으면 코어 기본만)·커밋 이력을 git에서 읽어 prProblems. 반환 { problems, n } | { failed } */
