@@ -431,8 +431,9 @@ export function gitOutputTargets(cmd, depth = 0) {
       }
       if (a === '-o' && (sub === 'format-patch' || sub === 'archive')) { add(args[++k], '-o'); continue; }
       if (/^-o.+/.test(a) && (sub === 'format-patch' || sub === 'archive')) { add(a.slice(2), '-o'); continue; }
-      if (sub === 'restore' && a === '-S') { pos.staged = true; continue; }
-      if (sub === 'restore' && a === '-W') { pos.worktree = true; continue; }
+      if (sub === 'restore' && /^-[SWs]+$/.test(a) && a !== '-s') { if (a.includes('S')) pos.staged = true; if (a.includes('W')) pos.worktree = true; if (a.includes('s')) { pos.sourceGiven = true; k++; } continue; }   // 묶은 짧은 옵션(-SW · -Ss)
+      if (sub === 'checkout-index' && /^-[a-z]*f[a-z]*$/.test(a)) { pos.force = true; if (a.includes('a')) pos.all = true; continue; }
+      if (sub === 'checkout-index' && /^-[a-z]*a[a-z]*$/.test(a)) { pos.all = true; continue; }
       if (sub === 'read-tree' && a === '-u') { pos.rtUpdate = true; continue; }
       if (sub === 'read-tree' && a === '-m') { pos.rtReset = true; continue; }
       if (sub === 'restore' && a === '-s') { pos.sourceGiven = true; k++; continue; }
@@ -451,7 +452,10 @@ export function gitOutputTargets(cmd, depth = 0) {
     // 작업 트리 전체를 다른 판으로 — reset --hard/--merge/--keep <판> · read-tree -u --reset|-m <판>: 대상 판의 코어가 지금과 다를 때만 판정 쪽이 거부(#43 리뷰 P2 · 오탐 피함)
     if (sub === 'reset' && pos.hard && pos.length && dashdash !== 0) push('revreset', pos[0], 'git reset --hard');
     if (sub === 'read-tree' && pos.rtUpdate && pos.rtReset && pos.length) push('revreset', pos[pos.length - 1], 'git read-tree -u');
-    if (['checkout', 'restore', 'reset'].includes(sub) && !(sub === 'reset' && pos.hard && dashdash < 0) && !(sub === 'restore' && pos.staged && !pos.worktree)) {   // restore --staged(작업 트리 아님)는 색인만 — 코어 파일을 덮지 않는다(#43 리뷰 P3 오탐)
+    // checkout-index -f: 색인의 판으로 작업 트리를 덮는다 — 코어 pathspec · -a(전체)는 다른 판으로 되돌리기와 같이 본다(#43 재확인 2 P2)
+    if (sub === 'checkout-index' && pos.force) { if (pos.all) push('restore', '.', 'git checkout-index -a -f', { source: true }); for (const p of pos) push('restore', p, 'git checkout-index -f', { source: true }); }
+    // restore --staged(작업 트리 아님)는 색인만 — 다른 판(-s)이 없으면 코어를 바꾸지 않는다(#43 리뷰 P3 오탐). -s <옛판>이 있으면 커밋에 옛 코어가 들어가니 본다(재확인 2 P2)
+    if (['checkout', 'restore', 'reset'].includes(sub) && !(sub === 'reset' && pos.hard && dashdash < 0) && !(sub === 'restore' && pos.staged && !pos.worktree && !pos.sourceGiven)) {
       let specs, source;
       if (sub === 'restore') { specs = pos; source = Boolean(pos.sourceGiven); }
       else if (dashdash >= 0) { specs = pos.slice(dashdash); source = dashdash > 0; }
