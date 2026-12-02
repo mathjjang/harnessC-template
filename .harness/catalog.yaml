@@ -59,8 +59,8 @@ tools:
     command: (PreToolUse 훅) node .claude/hooks/guard-scratch.mjs
     enforcement: gate
     self_test: node .claude/hooks/guard-scratch.mjs --self-test
-    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부 · 이 저장소 안 · 전역 git config 쓰기 거부(ADR-261201-dogfood-gate-fixes 결정 6 · 실증 O45 — 시험 clone · -f · git -c 허용)
-    backstop: check-clutter.mjs(pre-commit · CI ⑥) · lint ⑬(docs·rules 고정 폴더)
+    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부 · 이 저장소 안 · 전역 git config 쓰기 거부(ADR-261201-dogfood-gate-fixes 결정 6 · 실증 O45 — 시험 clone · -f · git -c 허용) · 원격 히스토리를 덮거나 지우는 push 거부(AGENTS.md 「force-push · 히스토리 재작성 금지」 · 실증 O58 — --force · -f · --force-with-lease · --force-if-includes · +refspec · --mirror · --prune · 보호 브랜치 --delete · :refspec · push --no-verify · git -c core.hooksPath · 감싸기 · 따옴표 · 변수 · -c alias · 저장된 별칭 · bash -c · && 뒤 · 판정 lib/write-targets.mjs forcePushes · 모든 런타임은 hook-adapter가 같은 판정)
+    backstop: check-clutter.mjs(pre-commit · CI ⑥) · lint ⑬(docs·rules 고정 폴더) · check-push.mjs(pre-push — force push)
   - name: guard-reference.mjs
     status: active
     command: (PreToolUse 훅 Write|Edit|NotebookEdit|Bash) node .claude/hooks/guard-reference.mjs
@@ -181,12 +181,18 @@ tools:
     enforcement: gate
     self_test: node .harness/scripts/check-clutter.mjs --self-test
     rule: .harness/HARNESS.md §8 임시 파일 — 커밋 차단·잔고 보고·archive·gc (baseline 래칫)
+  - name: check-push.mjs
+    status: active
+    command: (pre-push) node .harness/scripts/check-push.mjs
+    enforcement: gate
+    self_test: node .harness/scripts/check-push.mjs --self-test
+    rule: AGENTS.md 「force-push · 히스토리 재작성 금지」의 결과 쪽 하한(실증 O58) — 명령 글자가 아니라 실제 ref 이동으로: fast-forward가 아닌 push · 보호 브랜치(main · master · develop · trunk · release/* · work.base) 삭제 거부. 예외는 work.mjs finish의 자기 기록 브랜치 재push(HARNESS_WORK_FINISH=1 · 보호 브랜치 아님)뿐. 원격 커밋이 로컬에 없으면 거부(fetch 뒤 merge). 한계: core.hooksPath가 꺼진 클론 · --no-verify(셸 판정이 거부) · 서버 쪽 보호는 저장소 설정(work.mjs protect)
   - name: pre-commit
     status: active
     command: git config core.hooksPath .harness/scripts/git-hooks
     enforcement: gate
     self_test: (각 게이트의 self-test)
-    rule: check-branch-record · check-clutter · lint · build-index --check
+    rule: check-branch-record · check-clutter · lint · build-index --check · 같은 폴더의 pre-push는 check-push(O58)
   - name: mockup-diff.mjs
     status: active
     command: node .harness/scripts/mockup-diff.mjs init separate|embedded | promote <FDR-ID> <모듈>/<화면>|<폴더> | run <FDR-ID>|--all [--state <이름>] | check [<FDR-ID>|--all] | engine [--install]
