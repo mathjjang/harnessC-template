@@ -304,7 +304,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
   if (draft) {   // 상태를 바꾸지 않는다 — rebase · lint · push · 초안 PR
     { const sn = syncNote(rebaseOnto(root, wt, c.base), c.base); if (sn) notes.push(sn); }
     if (gates) runNode(wt, ['.harness/scripts/lint.mjs'], { stdio: 'inherit' });
-    git(root, ['push', '-u', '--force-with-lease', 'origin', branch], { quiet: true });
+    git(root, ['push', '-u', '--force-with-lease', 'origin', branch], { quiet: true, env: { HARNESS_WORK_FINISH: '1' } });   // pre-push(check-push.mjs)가 자기 기록 브랜치 재push로 알아본다(O58)
     const pr = openPr(root, id, { branch, base: c.base, gh, draft: true });
     return { id, branch, merged: 'draft', notes, note: `${pr.note} · 상태 그대로(${pre || r.status}) — 구현·시험을 마친 뒤 --draft 없이 finish` };
   }
@@ -316,7 +316,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
     if (gates) runNode(wt, ['.harness/scripts/lint.mjs'], { stdio: 'inherit' });
     if (gates && c.merge !== 'pr') reviewGuard(wt, id, c.base);   // ff(S)에도 PR과 같은 하한 — 혼자여도 검사는 다른 세션(또는 risk low·medium 리뷰 서브에이전트)이 한다
     if (c.merge === 'pr') {
-      git(root, ['push', '-u', '--force-with-lease', 'origin', branch], { quiet: true });   // 자기 기록 브랜치만 — rebase 뒤 재push
+      git(root, ['push', '-u', '--force-with-lease', 'origin', branch], { quiet: true, env: { HARNESS_WORK_FINISH: '1' } });   // pre-push(check-push.mjs)가 자기 기록 브랜치 재push로 알아본다(O58)   // 자기 기록 브랜치만 — rebase 뒤 재push
       const pr = openPr(root, id, { branch, base: c.base, gh });
       return { id, branch, merged: 'pr', notes, note: `${pr.note} · CI(harness)가 리뷰 판정까지 묻는다 — 리뷰어가 판정을 쓰면 커밋 후 다시 finish(PR 본문 갱신) · 병합 뒤 node .harness/scripts/work.mjs gc --apply` };
     }
@@ -575,9 +575,18 @@ if (process.argv.includes('--self-test')) {
     const w3 = start(tmp, f3.id); writeFileSync(join(w3.path, 'src', 'c.ts'), 'c');
     const wf = join(w3.path, relative(tmp, f3.path), 'fdr.md'); writeFileSync(wf, rd(wf).replace(/(\| AC \| 계층 \| 실행 명령 \| RUN\/결과 원문 \| 판정 \|\n\|---\|---\|---\|---\|---\|\n)/, '$1| AC-1 | unit | `t` | `ok` | 통과 |\n'));   // 시험 결과는 브랜치에만
     g('add -A', w3.path); g('commit -q -m c', w3.path);
+    // O58 — 실제 pre-push(check-push.mjs)를 켠다. 브랜치를 한 번 올린 뒤 main이 나아가면 finish의 rebase 재push는 fast-forward가 아니다 — work.mjs의 HARNESS_WORK_FINISH 표지로만 통과해야 한다
+    const hk = join(tmp, '..', '.work-selftest-hooks'); rmSync(hk, { recursive: true, force: true }); mkdirSync(hk, { recursive: true });
+    writeFileSync(join(hk, 'pre-push'), `#!/bin/sh\nexec "${process.execPath.replace(/\\/g, '/')}" "${join(dirname(fileURLToPath(import.meta.url)), 'check-push.mjs').replace(/\\/g, '/')}"\n`);
+    g(`config core.hooksPath "${hk.replace(/\\/g, '/')}"`); g(`push -q origin ${branchOf(f3.id)}`, w3.path);
+    writeFileSync(join(tmp, 'docs', 'main-moved.md'), 'main이 나아감\n'); g('add docs/main-moved.md'); g('commit -q -m main-moved -- docs/main-moved.md');
+    const before3 = execSync(`git --git-dir="${bare}" rev-parse "fdr/${f3.id}"`, { encoding: 'utf8' }).trim();   // shell-ok: self-test 임시 저장소 · 고정 값
     // O56 — PR 모드는 본 트리를 쓰지 않는다: 본 트리가 더러워도(추적 변경 · 미추적) 막지 않는다
     const hyp = join(tmp, 'harness.yaml'); const hyKeep = rd(hyp); writeFileSync(hyp, hyKeep + '# 다른 세션이 손댐\n'); writeFileSync(join(tmp, 'other-untracked.md'), 'x');
-    let f4; try { f4 = finish(tmp, f3.id, { gates: false, gh: false }); } catch (e) { fails.push('O56 finish(pr): 본 트리 변경으로 막힘 — ' + e.message); f4 = { merged: 'error' }; }
+    let f4; try { f4 = finish(tmp, f3.id, { gates: false, gh: false }); } catch (e) { fails.push('finish(pr) 실패(O56 본 트리 · O58 pre-push 재push) — ' + String(e.stderr || e.message).split('\n')[0]); f4 = { merged: 'error' }; }
+    { const after3 = execSync(`git --git-dir="${bare}" rev-parse "fdr/${f3.id}"`, { encoding: 'utf8' }).trim(); const ffable = execSync(`git --git-dir="${bare}" merge-base --is-ancestor ${before3} ${after3} && echo ff || echo nonff`, { encoding: 'utf8' }).trim();   // shell-ok: self-test 임시 저장소 · 고정 값
+      if (f4.merged === 'pr' && ffable !== 'nonff') fails.push('O58 시험 무효: finish 재push가 fast-forward였다(표지 예외를 시험하지 못함)'); }
+    g('config --unset core.hooksPath'); rmSync(hk, { recursive: true, force: true });
     writeFileSync(hyp, hyKeep); rmSync(join(tmp, 'other-untracked.md'));
     if (f4.merged !== 'pr' || !execSync(`git --git-dir="${bare}" branch --list "fdr/${f3.id}"`, { encoding: 'utf8' }).trim()) fails.push(`finish(pr): 원격 push (${f4.merged})`);   // shell-ok: self-test 임시 저장소 · 고정 값
     const body = rd(join(tmp, '.git', `PR_BODY_${f3.id}.md`)); if (!/AC-1 목록이 보인다/.test(body) || !/scope: `src\/\*\*`/.test(body) || !/미기입/.test(body) || !/\| AC-1 \| unit \|/.test(body)) fails.push('PR 본문(브랜치의 시험 행 포함):\n' + body);

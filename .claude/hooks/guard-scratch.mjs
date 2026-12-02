@@ -15,7 +15,7 @@ import { git as runGit } from '../../.harness/scripts/lib/run.mjs';   // 외부 
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { writeTargets, gitConfigWrites } from '../../.harness/scripts/lib/write-targets.mjs';
+import { writeTargets, gitConfigWrites, forcePushes } from '../../.harness/scripts/lib/write-targets.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
 
@@ -105,6 +105,24 @@ export function judgeGitConfig(cmd, { root, cwd, gitCommon, home }) {
   return null;
 }
 
+/**
+ * 원격 히스토리를 덮거나 지우는 push를 거부한다(O58 · AGENTS.md 「force-push · 히스토리 재작성 금지」 · 모든 런타임 — hook-adapter가 같은 판정을 부른다).
+ * 판정은 lib/write-targets.mjs forcePushes(감싸기 · 따옴표 · 변수 · 별칭 · bash -c · && 뒤). 보호 브랜치 = main · master · develop · trunk · release/* + harness.yaml work.base.
+ * 예외 없음 — work.mjs finish가 자기 기록 브랜치를 rebase 뒤 다시 올리는 push는 에이전트 명령이 아니라 work.mjs 안에서 돈다(pre-push 훅이 HARNESS_WORK_FINISH로 구분).
+ * 결과 쪽 하한: pre-push 훅(check-push.mjs — 실제 ref 이동이 fast-forward인가 · 보호 브랜치 삭제인가)
+ */
+export function judgePush(cmd, { base = 'main', aliases = {} } = {}) {
+  const isProtected = (b) => { const n = String(b).replace(/^refs\/heads\//, ''); return n === base || /^(main|master|develop|trunk|HEAD|release\/.+)$/.test(n) || /^(refs\/tags\/)?v\d/.test(n); };   // 보호 태그 v*(릴리스 · #37 P2)
+  const hits = forcePushes(cmd, { protectedRe: isProtected, aliases });
+  if (!hits.length) return null;
+  return `원격 히스토리를 덮거나 지우는 push는 하지 않는다 — ${hits[0].why} (${hits[0].text.slice(0, 120)}). AGENTS.md 「force-push · 히스토리 재작성 금지」. rebase가 필요했다면 merge로 base를 받고 일반 push, 기록 브랜치 재push는 work.mjs finish가 한다. 꼭 필요하면 사람이 직접 (실증 O58)`;
+}
+/** 저장된 git 별칭(이 저장소 · 전역) — `git pf`가 push --force인지 알려고 */
+function gitAliases(root) {
+  const out = {}; try { for (const l of String(runGit(root, ['config', '--get-regexp', '^alias\\.'], { quiet: true, raw: true })).split('\n')) { const m = l.match(/^alias\.(\S+)\s+(.*)$/); if (m) out[m[1]] = m[2]; } } catch { /* 별칭 없음 */ }
+  return out;
+}
+
 function deny(reason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `[guard-scratch] ${reason}` } }));
 }
@@ -153,9 +171,19 @@ if (process.argv.includes('--self-test')) {
   { const here = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
     const run = (input) => execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}"`, { input: JSON.stringify({ cwd: here, ...input }), encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
     const hk = [[{ tool_name: 'Bash', tool_input: { command: 'git config user.name probe' } }, true], [{ tool_name: 'PowerShell', tool_input: { command: 'git config user.name probe' } }, true],
-      [{ tool_name: 'Write', tool_input: { file_path: '.git/config' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git config --get user.name' } }, false]];
+      [{ tool_name: 'Write', tool_input: { file_path: '.git/config' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git config --get user.name' } }, false],
+      // O58 — force push는 Bash · PowerShell 모두 거부 · 일반 push는 허용(명령은 실행하지 않는다 — 판정만)
+      [{ tool_name: 'Bash', tool_input: { command: 'git push --force origin main' } }, true], [{ tool_name: 'PowerShell', tool_input: { command: 'git push -f' } }, true],
+      [{ tool_name: 'Bash', tool_input: { command: 'git status && git -c alias.p=push p --force-with-lease' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git push --dry-run origin rep/x' } }, false]];
     for (const [inp, want] of hk) { let o = ''; try { o = run(inp); } catch (e) { o = String(e.stdout || ''); } if (/"deny"/.test(o) !== want) { fail++; console.error(`FAIL 훅 연결 ${JSON.stringify(inp.tool_input)}: want ${want ? 'deny' : '허용'}`); } } }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · 훅 연결 4)`);
+  // O58 — 보호 브랜치(harness.yaml work.base 포함) · 저장된 별칭
+  const pcases = [
+    ['git push origin --delete develop2', { base: 'develop2' }, 'deny'], ['git push origin --delete develop2', { base: 'main' }, null], ['git push origin :main', {}, 'deny'],
+    ['git pf origin x', { aliases: { pf: 'push --force' } }, 'deny'], ['git pf origin x', {}, null], ['git sync', { aliases: { sync: '!git push -f origin HEAD' } }, 'deny'],
+    ['git push --force', {}, 'deny'], ['git push -u origin fdr/FDR-1-x', {}, null],
+  ];
+  for (const [c, o, want] of pcases) { const got = judgePush(c, o) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL push ${c} ${JSON.stringify(o)}: want ${want} got ${got}`); } }
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · 훅 연결 8)`);
   process.exit(fail ? 1 : 0);
 }
 
@@ -171,6 +199,10 @@ let reason = null;
 if (/^(Write|Edit|NotebookEdit)$/.test(tool)) reason = judge(ti.file_path || ti.notebook_path, ctx);
 else if (tool === 'Bash' || tool === 'PowerShell') {   // PowerShell 도구도 같은 판정(O45 — settings matcher에 PowerShell)
   reason = judgeGitConfig(ti.command, ctx);
+  if (!reason && /git|\$/i.test(String(ti.command || ''))) {   // O58 force push — git이나 변수가 든 명령만(저장된 별칭 git pf까지 보려고 별칭을 읽는다)
+    let base = 'main'; try { base = parseWork(existsSync(resolve(root, 'harness.yaml')) ? readFileSync(resolve(root, 'harness.yaml'), 'utf8') : '').values?.base || 'main'; } catch { /* 기본 main */ }
+    reason = judgePush(ti.command, { base, aliases: gitAliases(root) });
+  }
   if (!reason) for (const t of writeTargets(ti.command)) { reason = judge(t, ctx); if (reason) break; }
 }
 if (process.env.GUARD_SCRATCH_DEBUG) console.error(JSON.stringify({ tool, root, cwd, scratchpad: ctx.scratchpad, trackedCount: ctx.tracked.size, reason }));
