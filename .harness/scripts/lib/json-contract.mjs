@@ -16,7 +16,7 @@ export const CONTRACTS = {
     clutter: 'string', gates: ['string'], nextId: 'string',
     'sync?': 'string?',   // CLI(--json)만 — 원격 받기 한 줄 또는 null
   },
-  'harnessc.lint/1': { schema: 'string', ok: 'boolean', violations: ['string'] },
+  'harnessc.lint/1': { schema: 'string', ok: 'boolean', violations: ['string'], warnings: ['string'] },   // warnings: O72(키 추가 — 같은 버전)
   'harnessc.work-list/1': { schema: 'string', worktrees: [{ id: 'string', status: 'string', dirty: 'boolean', closed: 'boolean' }] },
   'harnessc.work-start/1': { schema: 'string', id: 'string', branch: 'string', path: 'string', claimed: 'string?', notes: ['string'] },
   'harnessc.work-finish/1': { schema: 'string', id: 'string', merged: 'string', note: 'string?', notes: ['string'] },
