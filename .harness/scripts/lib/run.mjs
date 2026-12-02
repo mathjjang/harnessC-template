@@ -3,7 +3,7 @@
 // 구조 게이트 lint ㉔: 코어 스크립트는 child_process를 이 파일만 쓴다(카탈로그 run.mjs child_process_allow의 파일만 예외 — 프로젝트 명령 · self-test 도우미).
 // 이 파일은 셸을 거부한다 — shell 옵션 · 셸 실행 파일(sh · bash · cmd · pwsh …) · 문자열 명령(인자는 배열만).
 // 자기 검사: node .harness/scripts/lib/run.mjs --self-test
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -51,6 +51,26 @@ const base = (cwd, opts) => ({ cwd, encoding: opts.encoding === null ? undefined
 export function run(file, args, opts = {}) { guard(file, args, opts); return execFileSync(file, args, base(opts.cwd, opts)); }
 /** 실패를 값으로 — { status, stdout, stderr }(spawnSync 꼴) */
 export function runResult(file, args, opts = {}) { guard(file, args, opts); const r = spawnSync(file, args, base(opts.cwd, opts)); return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error ?? null, signal: r.signal ?? null }; }
+/** 프로세스 트리 전체를 끈다 — POSIX: 프로세스 그룹(runTree가 detached로 띄움) · Windows: taskkill /T /F(인자 배열 — 셸 아님) */
+export function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') { try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* 이미 끝남 */ } }
+  else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* 이미 끝남 */ } } }
+}
+/** 비동기 실행 — 시간 제한(opts.timeout)이 지나면 자식만이 아니라 프로세스 트리 전체를 끈다(spawnSync timeout은 자식만 끄고 손주가 남는다).
+ *  → Promise<{ status, signal, stdout, stderr, timedOut, error }> */
+export function runTree(file, args, opts = {}) {
+  guard(file, args, opts);
+  return new Promise((done) => {
+    const win = process.platform === 'win32'; let out = '', err = '', timedOut = false, settled = false;
+    const c = spawn(file, args, { cwd: opts.cwd, env: opts.env ? { ...process.env, ...opts.env } : process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: !win, windowsHide: true });
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    const t = opts.timeout ? setTimeout(() => { timedOut = true; killTree(c.pid); }, opts.timeout) : null;
+    const finish = (r) => { if (settled) return; settled = true; if (t) clearTimeout(t); if (timedOut) killTree(c.pid); c.stdout.destroy(); c.stderr.destroy(); done({ stdout: out, stderr: err, timedOut, error: null, ...r }); };
+    c.on('exit', (status, signal) => finish({ status, signal }));   // close가 아니라 exit — 손주가 파이프를 쥐고 있어도 기다리지 않는다
+    c.on('error', (e) => finish({ status: null, signal: null, error: e }));
+  });
+}
 /** git <args…> — 표준 출력(끝 공백 정리 · raw면 그대로) */
 export function git(cwd, args, opts = {}) { const out = run('git', args, { ...opts, cwd }); return opts.raw ? out : String(out).trim(); }
 /** git을 부르고 실패를 값으로 — { ok, out, err } */

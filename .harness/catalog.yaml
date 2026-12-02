@@ -144,6 +144,12 @@ tools:
     enforcement: none
     self_test: node .harness/scripts/lib/project-command.mjs --self-test
     rule: harness.yaml work.setup(프로젝트가 정한 셸 명령)을 새 worktree에서 돌리는 유일한 자리 — 원문을 스스로 읽고 명령 인자를 받지 않는다 · work.mjs만 들인다(lint ㉔ · #32 리뷰 P1)
+  - name: mutate.mjs
+    status: active
+    command: node .harness/scripts/lib/mutate.mjs <변이 정의.json>
+    enforcement: none
+    self_test: node .harness/scripts/lib/mutate.mjs --self-test
+    rule: HARNESS.md §6 — 변이 시험은 사본에서. 변이마다 OS 임시 폴더에 새 사본(.git 새로 · 원격 없음 · 링크 · 접합점 안 따라감)을 만들어 글을 바꾸고 시험을 돌린다. 변이 도우미는 사본 표지 · 원본 밖 · 임시 폴더 안 · 원격 없음일 때만 바꾸고 원본 경로면 던진다(실증 #32 — 셸 거부를 뺀 변이가 원본 worktree에 표식 폴더를 남김). 집행은 리뷰(변이 결과는 이 도구 출력을 인용)
   - name: json-contract.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/json-contract.mjs
