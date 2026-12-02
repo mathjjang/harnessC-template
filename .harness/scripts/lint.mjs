@@ -115,9 +115,11 @@ const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
 /** 머리말 status 값 — 줄 끝 주석(# draft | …) · 따옴표를 허용한다(O66 — 정규식이 주석 붙은 머리말을 못 받아 shipped FDR이 「진행 중」으로 남았다) */
 //   #45 후속: 들여쓰기 0의 status 키만(안쪽 목록 · 맵의 「  status: shipped」를 읽지 않는다) · 주석은 공백 뒤 #만(YAML — 「shipped#x」는 값 그대로) · 따옴표 안 #은 값
+//   #50 리뷰 P3: 첫 줄 BOM은 떼고 읽는다(닫힌 FDR이 활성으로 남았다) · 「status:x」(콜론 뒤 공백 없음)는 YAML 키가 아니다 · 같은 키가 둘이면 마지막(YAML 파서와 같음 — 중복은 lint가 따로 알린다)
+export const statusLines = (head) => [...String(head || '').replace(/^\uFEFF/, '').matchAll(/^status:(?:[ \t]+([^\r\n]*)|[ \t]*)$/gm)];
 export const statusOf = (head) => {
-  const m = String(head || '').match(/^status:[ \t]*([^\r\n]*)$/m); if (!m) return '';
-  const v = m[1].trim(); const q = v.match(/^(["'])(.*?)\1(?:\s+#.*|\s*)$/); if (q) return q[2];
+  const all = statusLines(head); const m = all[all.length - 1]; if (!m) return '';
+  const v = (m[1] || '').trim(); const q = v.match(/^(["'])(.*?)\1(?:\s+#.*|\s*)$/); if (q) return q[2];
   return v.replace(/(?:^|\s+)#.*$/, '').trim();
 };
 const CLOSED = (head) => /^(shipped|closed|abandoned)$/.test(statusOf(head));
@@ -317,6 +319,7 @@ export function lint(root) {
     const dir = r.path; const n = r.name;
     const isStd = existsSync(join(dir, 'manifest.yaml'));
     const head = isStd ? rd(join(dir, 'manifest.yaml')) : frontmatter(rd(join(dir, 'fdr.md')));
+    if (statusLines(head).length > 1) problems.push(`${n}: status 키가 ${statusLines(head).length}번 — 하나만 둔다(읽는 쪽마다 다른 값을 볼 수 있다 · #50 리뷰 P3)`);
     if (statusOf(head) === 'shipped') {
       const id = yamlScalar(head, 'id') || n; const m = specMergeProblem(root, dir, id);
       if (m) (beforeEnforce(id, enforceFrom) ? warnings : problems).push(`shipped FDR ${m}`);
@@ -445,6 +448,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   //    e(ext/src/*.ts) ↔ g(ext/src/a.ts) 겹침 / e ↔ f(ext/src/judge/**)는 `*`가 `/`를 넘지 않아 서로소
   for (const [id, sc, st = 'in-progress'] of [['FDR-000000-a', 'src/customs/**'], ['FDR-000000-b', 'src/customs/api/*'], ['FDR-000000-c', 'src/report/**'], ['FDR-000000-d', 'src/report/**', 'shipped'], ['FDR-000000-e', 'ext/src/*.ts'], ['FDR-000000-f', 'ext/src/judge/**'], ['FDR-000000-g', 'ext/src/a.ts']]) { mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: ${st}\nscope: [${sc}]\n---\n- 작성: t\n`); }   // d: shipped는 c와 같은 경로여도 겹침 아님
   // ⑤ 양성: 머리말이 800자를 넘어도 그 뒤의 작성 줄은 머리 / 부정: 본문 깊은 곳(머리 밖)에만 작성
+  { const id = 'FDR-000000-dupst'; mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: in-progress\nstatus: draft\n---\n\n# ${id}\n\n- 작성: t (m) · 담당 kim · 2000-01-01\n`); }
   { const id = 'FDR-000000-longhead'; mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: shipped\nscope: [src/longhead/**]   # ${'긴 주석 '.repeat(200)}\n---\n\n# ${id}\n\n- 작성: t (m) · 담당 kim · 2000-01-01\n`); }
   writeFileSync(join(tmp, 'docs', 'decisions', 'ADR-000000-bodyonly.md'), `# x\n\n${'본문 줄\n'.repeat(30)}- 작성: t (m) · 2000-01-01\n`);
   // ⑱ 부정: risk 오타·대문자 / 양성: medium(따옴표)
@@ -585,12 +589,14 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     } catch (e) { console.error('다른 철자 경로 준비', e.message.split('\n')[0]); }
     try { rmSync(link, { force: true }); } catch { /* */ } rmSync(lt, { recursive: true, force: true }); }
   want.push('다른 철자 경로 실행 정상');
+  want.push('FDR-000000-dupst: status 키가 2번');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   if (p.some((x) => x.includes('zz-paths.mjs:2'))) miss.push('㉖가 -z로 읽는 줄까지 잡음');
   if (p.some((x) => x.includes('zz-date.mjs:5'))) miss.push('㉕가 자르지 않은 toISOString()까지 잡음');
   // #45 후속 — statusOf: 들여쓰기 0만 · 공백 뒤 #만 주석 · 따옴표 안 #은 값
   for (const [h, want] of [['status: shipped', 'shipped'], ['status: shipped   # draft | shipped', 'shipped'], ['status: "shipped" # c', 'shipped'], ["status: 'a#b'", 'a#b'],
-    ['status: shipped#x', 'shipped#x'], ['id: X\nsteps:\n  - status: shipped\nstatus: draft', 'draft'], ['id: X\nmeta:\n  status: shipped\n', ''], ['status:\n', ''], ['status: # 비움', '']]) {
+    ['status: shipped#x', 'shipped#x'], ['id: X\nsteps:\n  - status: shipped\nstatus: draft', 'draft'], ['id: X\nmeta:\n  status: shipped\n', ''], ['status:\n', ''], ['status: # 비움', ''],
+    [String.fromCharCode(0xfeff) + 'status: shipped\nid: X', 'shipped'], ['status: shipped\nstatus: in-progress', 'in-progress'], ['status:shipped', ''], ['status:\tshipped', 'shipped']]) {
     if (statusOf(h) !== want) miss.push(`statusOf(${JSON.stringify(h)}) = ${JSON.stringify(statusOf(h))} (기대 ${JSON.stringify(want)})`);
   }
   const falsePos = p.filter((x) => /^⑩ (shipped 오탐|enforce_from 앞 기록이)/.test(x) || /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
