@@ -71,12 +71,15 @@ export function treeStatus(dir) {
   for (let i = 0; i < parts.length; i++) { const e = parts[i]; if (!e) continue; const xy = e.slice(0, 2), p = e.slice(3); if (xy === '??') untracked.push(p); else { tracked.push(p); if (/[RC]/.test(xy)) i++; } }
   return { tracked, untracked };
 }
-/** finish가 본 트리에서 막을 것(O56) — 추적 파일 변경 전부 · 병합/반입이 건드릴 경로와 겹치는 미추적 경로. 겹치지 않는 미추적(다른 세션이 막 만든 기록 등)은 그대로 둔다 */
+/** finish가 본 트리에서 막을 것(O56 · O69) — 병합/반입이 건드릴 경로와 겹치는 추적 변경 · 미추적 경로. 겹치지 않는 것(다른 세션이 막 만든 기록 · 받은 쪽이 고쳐 둔 HO request.md 등)은 그대로 둔다.
+ *  O69 — 추적 변경 전부를 막아, 다른 세션 리뷰어가 받은 HO의 request.md(taken/answered — 커밋은 보낸 쪽)를 고쳐 두면 남의 finish가 줄줄이 멈췄다.
+ *  본 트리 커밋은 모두 경로를 지정하고(-- 경로) ff 병합은 건드릴 경로만 쓰므로 겹치지 않는 변경은 그대로 남는다 */
 export function rootBlockers(root, touched) {
   const { tracked, untracked } = treeStatus(root);
   const under = (a, b) => a === b || a.startsWith(b.replace(/\/?$/, '/'));
-  const overlap = untracked.filter((p) => touched.some((t) => under(p, t) || under(t, p)));
-  return { tracked, overlap, others: untracked.filter((p) => !overlap.includes(p)) };
+  const hit = (p) => touched.some((t) => under(p, t) || under(t, p));
+  const overlap = untracked.filter(hit);
+  return { tracked: tracked.filter(hit), trackedOthers: tracked.filter((p) => !hit(p)), overlap, others: untracked.filter((p) => !overlap.includes(p)) };
 }
 
 function ensureIgnored(root, dir) {
@@ -291,8 +294,9 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
     const touched = isFlow ? git(root, ['diff', '--name-only', '-z', `${c.base}...${branch}`], { raw: true }).split('\0').filter(Boolean)
       : [recordRel(id), `${recordRel(id)}.md`];
     const b = rootBlockers(root, touched);
-    if (b.tracked.length) throw new Error(`본 트리에 추적 파일 변경이 있다 — 병합 전에 커밋하거나 되돌린다: ${b.tracked.slice(0, 5).join(', ')}${b.tracked.length > 5 ? ` 외 ${b.tracked.length - 5}` : ''}`);
+    if (b.tracked.length) throw new Error(`본 트리의 추적 파일 변경이 이 병합이 쓸 경로와 겹친다 — 병합 전에 커밋하거나 되돌린다: ${b.tracked.slice(0, 5).join(', ')}${b.tracked.length > 5 ? ` 외 ${b.tracked.length - 5}` : ''}`);
     if (b.overlap.length) throw new Error(`본 트리의 미추적 경로가 이 병합이 쓸 경로와 겹친다 — 옮기거나 지운 뒤 finish: ${b.overlap.slice(0, 5).join(', ')}`);
+    if (b.trackedOthers.length) rootNotes.push(`본 트리의 추적 파일 변경 ${b.trackedOthers.length}개(예: ${b.trackedOthers[0]})는 이 병합과 겹치지 않아 그대로 두고 병합한다 — 다른 세션이 고쳐 둔 것일 수 있다(커밋은 그쪽이)`);
     if (b.others.length) rootNotes.push(`본 트리의 미추적 경로 ${b.others.length}개(예: ${b.others[0]})는 이 병합과 겹치지 않아 그대로 둔다 — 다른 세션의 새 기록일 수 있다`);
   }
   // R11 — 이 브랜치가 고친 기록에 오늘 세션 로그 행이 없으면 보고(막지 않는다 · 강제 등급 report). Stop 훅이 없는 런타임도 여기서 받는다
@@ -477,15 +481,26 @@ if (process.argv.includes('--self-test')) {
       try { finish(tmp, 'FDR-260101-stdpre', { gates: false }); fails.push('finish: worktree가 design인데 본 트리 사본(impl)으로 받음'); } catch (e) { if (!/design 단계다/.test(e.message)) fails.push('finish worktree 단계 거부 사유: ' + e.message); }
       rmSync(join(tmp, '.worktrees', 'FDR-260101-stdpre'), { recursive: true, force: true });
       rmSync(sd, { recursive: true, force: true }); }
-    // O56 — 본 트리: 추적 파일 변경은 막고 · 병합이 쓸 경로와 겹치는 미추적은 막고 · 다른 세션의 새 미추적 기록은 막지 않는다
-    { const hy = join(tmp, 'harness.yaml'); const keep = rd(hy); writeFileSync(hy, keep + '# 손댐\n');
-      try { finish(tmp, p.fdr, { gates: false }); fails.push('O56 finish: 본 트리 추적 파일 변경을 넘김'); } catch (e) { if (!/추적 파일 변경/.test(e.message)) fails.push('O56 추적 변경 거부 사유: ' + e.message); }
-      writeFileSync(hy, keep);
+    // O56 · O69 — 본 트리: 병합이 쓸 경로와 겹치는 추적 변경 · 미추적은 막고 · 겹치지 않는 것(다른 세션의 새 기록 · 받은 HO request.md 변경)은 막지 않는다
+    { const bt = gitPaths(tmp, ['diff', '--name-only', `main...${branchOf(p.fdr)}`]).filter((x) => x && existsSync(join(tmp, x)));
+      if (!bt.length) fails.push('O69 시험 준비: 브랜치가 고친 본 트리 추적 파일이 없다');
+      else { const fp = join(tmp, bt[0]); const keep0 = readFileSync(fp); writeFileSync(fp, Buffer.concat([keep0, Buffer.from('\n<!-- 본 트리에서 손댐 -->\n')]));
+        try { finish(tmp, p.fdr, { gates: false }); fails.push('O69 finish: 병합이 쓸 경로의 추적 변경을 넘김'); } catch (e) { if (!/추적 파일 변경이 이 병합이 쓸 경로와 겹친다/.test(e.message)) fails.push('O69 겹친 추적 변경 거부 사유: ' + e.message); }
+        writeFileSync(fp, keep0); }
       mkdirSync(join(tmp, 'src'), { recursive: true }); writeFileSync(join(tmp, 'src', 'spike.ts'), 'untracked same path');
       try { finish(tmp, p.fdr, { gates: false }); fails.push('O56 finish: 병합이 쓸 경로의 미추적 파일을 넘김'); } catch (e) { if (!/겹친다/.test(e.message)) fails.push('O56 겹침 거부 사유: ' + e.message); }
       rmSync(join(tmp, 'src', 'spike.ts')); }
     const otherRec = join(tmp, FDR_DIR, 'FDR-260101-othersession'); mkdirSync(otherRec, { recursive: true }); writeFileSync(join(otherRec, 'fdr.md'), '다른 세션이 new-doc으로 막 만든 기록(미커밋)\n');
-    let f2; try { f2 = finish(tmp, p.fdr, { gates: false }); } catch (e) { fails.push('O56 finish: 다른 세션의 미추적 새 기록 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
+    // O69 — 다른 세션 리뷰어가 받은 HO의 request.md(추적)를 고쳐 둠 → 이 병합과 겹치지 않으니 막지 않고 그대로 둔다(커밋에 쓸어 담지 않음)
+    const hoRel = 'docs/handoffs/HO-260101-o69/request.md'; const hoAbs = join(tmp, ...hoRel.split('/'));
+    mkdirSync(dirname(hoAbs), { recursive: true }); writeFileSync(hoAbs, 'status: sent\n');
+    git(tmp, ['add', '--', hoRel]); git(tmp, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'HO 보냄(시험)', '--', hoRel], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true });
+    writeFileSync(hoAbs, 'status: taken\n');
+    let f2; try { f2 = finish(tmp, p.fdr, { gates: false }); } catch (e) { fails.push('O56 · O69 finish: 다른 세션의 미추적 새 기록 · 받은 HO request.md 변경 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
+    if (!f2.notes.some((n) => /추적 파일 변경 1개.*겹치지 않아 그대로/.test(n))) fails.push('O69 finish: 겹치지 않는 추적 변경을 알리지 않음 ' + JSON.stringify(f2.notes));
+    if (rd(hoAbs) !== 'status: taken\n') fails.push('O69 finish: 다른 세션의 HO request.md 변경이 사라지거나 바뀜');
+    if (git(tmp, ['log', '--format=%H', '-1', '--', hoRel]) !== git(tmp, ['log', '--format=%H', '--grep=HO 보냄', '-1'])) fails.push('O69 finish: 다른 세션의 HO request.md 변경을 커밋에 쓸어 담음');
+    git(tmp, ['checkout', '--', hoRel]);   // 다른 세션 몫을 되돌려 뒤 시험(병합 뒤 깨끗함)에 섞지 않는다
     if (!f2.notes.some((n) => /겹치지 않아 그대로/.test(n))) fails.push('O56 finish: 겹치지 않는 미추적을 알리지 않음');
     if (!existsSync(join(otherRec, 'fdr.md'))) fails.push('O56 finish: 다른 세션의 미추적 기록이 사라짐');
     rmSync(otherRec, { recursive: true, force: true });
