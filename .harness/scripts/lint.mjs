@@ -224,9 +224,9 @@ export function invisibleChars(root) {
   for (const f of files) {
     const rel = relative(root, f).split(sep).join('/'); if (ign.has(rel)) continue;
     let b; try { b = readFileSync(f); } catch { continue; } if (b.length > 2 * 1024 * 1024) continue;
-    let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { continue; }   // UTF-8 아님 — ① · 인코딩 규칙의 몫
+    let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { continue; }   // TextDecoder는 파일 첫 BOM을 벗긴다 — 첫 BOM은 ①의 몫으로 남고 여기에는 줄 중간 것만 보인다   // UTF-8 아님 — ① · 인코딩 규칙의 몫
     const hits = [];
-    t.split('\n').forEach((line, i) => { for (const m of line.matchAll(INVISIBLE)) { if (i === 0 && m.index === 0 && m[0] === '\uFEFF') continue; const c = m[0].codePointAt(0); hits.push(`${rel}:${i + 1}:U+${c.toString(16).toUpperCase().padStart(4, '0')}(${INVISIBLE_NAME(c)})`); } });
+    t.split('\n').forEach((line, i) => { for (const m of line.matchAll(INVISIBLE)) { const c = m[0].codePointAt(0); hits.push(`${rel}:${i + 1}:U+${c.toString(16).toUpperCase().padStart(4, '0')}(${INVISIBLE_NAME(c)})`); } });
     if (hits.length) out.push(`보이지 않는 문자: ${hits.slice(0, 3).join(' · ')}${hits.length > 3 ? ` · 외 ${hits.length - 3}곳` : ''} — 보이는 글과 다르게 읽힌다(㉗ · O73). 문자 자체가 필요하면 \\uXXXX 이스케이프로 적는다`);
   }
   return out;
