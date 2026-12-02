@@ -131,11 +131,19 @@ export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np
   // 판정 뒤 제품 경로는 **내용**으로 본다(실증 O25 · O48): 판정 커밋과 머리의 그 파일 내용이 같으면(고쳤다 되돌림 · rebase로 해시만 바뀜) 판정 그대로.
   // 내용이 하나라도 다르면 무효 — 판정 뒤 반영(P2 포함)은 다시 판정한다
   const later = commits.slice(at + 1).filter((c) => product(c.files).length);
-  const headSha = commits[commits.length - 1].sha;
-  const touched = [...new Set(later.flatMap((c) => product(c.files)))];
+  const headSha = showAt.head || commits[commits.length - 1].sha;
   const idAt = showAt.blob ?? ((sha, f) => showAt(sha, f));   // 실제 이력: git blob id(없음도 값) · 픽스처: 원문
-  const differ = touched.filter((f) => idAt(commits[at].sha, f) !== idAt(headSha, f));
-  if (differ.length) { const by = later.filter((c) => c.files.some((f) => differ.includes(f))); p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} — ${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」을 고쳐 적어 리뷰 원문(evidence/review/)과 한 커밋으로 올린다. 예: 「- 판정: 통과」 · 「- 판정 기준: ${headSha.slice(0, 7)}」(리뷰 칸 어디든 — 리뷰어 줄 안 「· 판정 기준: …」도 읽는다) + evidence/review/<라운드>.md`); }
+  let differ;
+  if (showAt.treeDiff) {
+    // 실제 git(#47 재확인 2 — PM 결정 · 내용 기준): 판정 커밋 트리와 HEAD 트리가 다른 제품 경로마다, HEAD 내용(blob)이 base 트리의 같은 경로 blob과 같으면 「base에서 온 것」으로 빼고
+    //   나머지는 판정 뒤 변경 — 이력 모양(ff · 첫 부모 뒤집기 · evil merge · 옆 브랜치)과 무관. 트리 차이를 못 읽으면 막는다(fail-closed)
+    const td = showAt.treeDiff(commits[at].sha, headSha);
+    differ = td === null ? ['(트리 차이를 읽지 못함)'] : product(td).filter((f) => !(showAt.baseBlobs ? showAt.baseBlobs(f) : []).includes(idAt(headSha, f)));
+  } else {   // 픽스처(커밋 목록만): 판정 뒤 커밋이 건드린 경로의 내용 비교
+    const touched = [...new Set(later.flatMap((c) => product(c.files)))];
+    differ = touched.filter((f) => idAt(commits[at].sha, f) !== idAt(headSha, f));
+  }
+  if (differ.length) { const by0 = later.filter((c) => c.files.some((f) => differ.includes(f))); const by = by0.length ? by0 : [{ sha: headSha }]; p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} —${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」을 고쳐 적어 리뷰 원문(evidence/review/)과 한 커밋으로 올린다. 예: 「- 판정: 통과」 · 「- 판정 기준: ${headSha.slice(0, 7)}」(리뷰 칸 어디든 — 리뷰어 줄 안 「· 판정 기준: …」도 읽는다) + evidence/review/<라운드>.md`); }
   if (roundDir) {   // 리뷰 서브에이전트 재판정 — 마지막 제품 코드 커밋 뒤에 새 report 경로가 있어야 한다. 판정 줄만 다시 쓴 재판정을 막는다
     const isReport = (f) => f.startsWith(roundDir + '/') && /^report(-[a-z0-9-]+)?\.md$/i.test(f.slice(roundDir.length + 1));
     let last = -1; commits.forEach((c, i) => { if (i <= at && product(c.files).length) last = i; });
@@ -204,29 +212,24 @@ function planReview(root, id, { commits, changed, np }) {
 
 /** 판정 뒤 제품 코드(⑧)는 커밋 순서로 본다 — ranges 중 처음 되는 범위의 { commits(오래된 것부터 [{sha, files, added}] — added는 그 커밋이 새로 만든 경로), showAt }. CI(PR)와 work.mjs finish(ff)가 같이 쓴다 */
 export function commitHistory(root, ranges, bases) {
-  // --first-parent(O68): 판정 뒤 main을 merge로 받으면 main의 커밋이 범위에 들어와(base 참조가 받은 main보다 옛판일 때 — 로컬 main · 옛 origin) 「판정 뒤 제품 코드 바뀜」으로 막았다.
-  //   브랜치 쪽 커밋만 걷고, merge 커밋은 --cc로 충돌 해소 · evil merge 파일만 남긴다(깨끗하게 받은 main 변경은 빈다) — 런북 「판정 뒤 main은 merge로 받아라」와 맞게
-  const lg = ranges.map((r) => gx(['log', '-z', '--first-parent', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r], root)).find((x) => x.ok);
+  // 이력은 범위의 모든 커밋(첫 부모만이 아니다)에서 base(기본: 범위 왼쪽 · 그 이름 · origin/ 짝 — 부를 때 지정 가능)에 닿는 커밋을 뺀 것을 위상 순서로 걷는다.
+  //   판정 커밋이 첫 부모 사슬 밖에 있어도(옆 브랜치가 fdr을 merge한 뒤 ff) 기준점을 찾는다(#47 재확인 2 P1). 판정 뒤 제품 변경은 afterVerdict가 **내용**으로 본다(showAt.treeDiff · baseBlobs)
+  //   — 이력 모양(ff · 첫 부모 뒤집기 · evil merge · 옆 브랜치 --no-ff)과 무관하게 같은 답. merge 커밋은 --cc(충돌 해소 · evil merge 파일)
+  const used = ranges.find((r) => gx(['rev-parse', '-q', '--verify', r.split('..')[0]], root).ok) || ranges[0];
+  const left = used.split('..')[0];
+  const bs = bases || [...new Set([left, left.replace(/^origin\//, ''), `origin/${left.replace(/^origin\//, '')}`])];
+  const okBases = bs.filter((b) => gx(['rev-parse', '-q', '--verify', `${b}^{commit}`], root).ok);
   // -z로 읽는다 — 경로를 다듬지(trim) 않는다: 끝 공백 이름(「x.ts 」)을 잘라 ⑧이 그 파일을 못 보던 판정 우회(#39 리뷰 P2). 꼴: \x01<sha>\0 \n <상태>\0<경로>\0 …
-  // 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다
+  const logOf = (r) => gx(['log', '-z', '--topo-order', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r, ...okBases.map((b) => `^${b}`)], root);
+  const lg = [used, ...ranges.filter((r) => r !== used)].map(logOf).find((x) => x.ok);
   const commits = lg ? lg.out.split('\x01').filter((s) => s.length).map((s) => parseLogZ(s)) : null;
-  // 「base 받기」는 둘째 부모가 base(기본: 범위 왼쪽 · 그 origin/ 짝)의 조상인 merge뿐이다(#47 재확인 P2 — 판정 뒤 옆 브랜치를 --no-ff merge로 들여온 제품 변경이 --cc로 숨었다).
-  //   그 밖 merge는 첫 부모 대비 전체(옆 브랜치가 들여온 변경 모두)를 그 커밋의 변경으로 센다
-  if (commits) {
-    const used = ranges.find((r) => gx(['rev-parse', '-q', '--verify', r.split('..')[0]], root).ok) || ranges[0];
-    const left = used.split('..')[0]; const bs = bases || [...new Set([left, left.replace(/^origin\//, ''), `origin/${left.replace(/^origin\//, '')}`])];
-    const okBases = bs.filter((b) => gx(['rev-parse', '-q', '--verify', b], root).ok);
-    const isAnc = (a, b) => gx(['merge-base', '--is-ancestor', a, b], root).ok;
-    for (const c of commits) {
-      const ps = (gx(['rev-list', '--parents', '-n', '1', c.sha], root).out || '').trim().split(/\s+/).slice(1); if (ps.length < 2) continue;
-      if (ps.slice(1).every((p) => okBases.some((b) => isAnc(p, b)))) continue;   // base 받기 — --cc 그대로(충돌 해소 · evil merge만)
-      const d = gx(['diff', '-z', '--no-renames', '--name-status', ps[0], c.sha], root); if (!d.ok) continue;
-      const full = parseLogZ('x\0' + d.out); c.files = full.files; c.added = full.added; c.sideMerge = true;
-    }
-  }
-  const showAt =(sha, path) => { const r = gx(['show', `${sha}:${path}`], root); return r.ok ? r.out : ''; };
+  const showAt = (sha, path) => { const r = gx(['show', `${sha}:${path}`], root); return r.ok ? r.out : ''; };
   // ⑧ 내용 비교는 blob id로 — 글(utf8 · 잘림 · 공백 정리)이 아니라 git 객체 이름. 없는 경로는 「(없음)」
   showAt.blob = (sha, path) => { const r = gx(['rev-parse', '-q', '--verify', `${sha}:${path}`], root); return r.ok && r.out.trim() ? r.out.trim() : '(없음)'; };
+  // 두 판의 트리 차이(경로) — 실패하면 null(afterVerdict가 막는다 · fail-closed)
+  showAt.treeDiff = (a, b) => { const r = gx(['diff', '-z', '--no-renames', '--name-only', a, b], root); return r.ok ? r.out.split('\0').filter(Boolean) : null; };
+  showAt.head = (gx(['rev-parse', 'HEAD'], root).out || '').trim();
+  showAt.baseBlobs = (path) => okBases.map((b) => showAt.blob(b, path));
   return { commits, showAt };
 }
 
@@ -557,6 +560,16 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
         if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 merge 충돌 해소로 브랜치 쪽 제품 내용이 바뀌었는데 통과');
         G3(['reset', '-q', '--hard', 'HEAD~1']); W3('src/a/y.ts', 'branch\n'); G3(['commit', '-q', '-am', 'after-verdict']);
         if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 판정 뒤 브랜치 커밋이 통과');
+        // #47 재확인 2 P1 — 판정 뒤 옆 브랜치에서 제품 고침 → 옆 브랜치가 fdr을 merge(옆이 첫 부모) → fdr을 ff로 옮김: 판정 커밋이 첫 부모 사슬 밖이어도 내용 기준으로 잡는다
+        G3(['reset', '-q', '--hard', 'HEAD~1']); const before = G3(['rev-parse', 'HEAD']).trim();
+        if (AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 시험 준비: 되돌린 상태가 통과가 아님 ' + AV3().join(' | '));
+        G3(['switch', '-q', '-c', 'side2', 'old-main']); W3('src/a/w.ts', 'fix-on-side\n'); G3(['add', '-A']); G3(['commit', '-q', '-m', 'side2-fix']);
+        G3(['merge', '-q', '--no-edit', 'fdr/FDR-260101-ok']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--ff-only', 'side2']);
+        if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 P1 옆 브랜치가 fdr을 merge한 뒤 ff — 판정 커밋이 첫 부모 사슬 밖이라 판정 뒤 제품 변경을 놓침');
+        { const h = commitHistory(g3, ['main..HEAD']); if (!afterVerdict(h.commits, RP3, false, h.showAt).some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 P1 기본 bases로 첫 부모 뒤집기를 놓침'); }
+        // 같은 꼴인데 옆 브랜치 내용이 main에 이미 있음(main에서 온 것) → 통과
+        G3(['reset', '-q', '--hard', before]); G3(['switch', '-q', 'main']); G3(['merge', '-q', '--no-edit', 'side2~1']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--ff-only', 'side2']);
+        if (AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 P1 main에 이미 있는 내용(같은 blob)을 판정 뒤 변경으로 봄: ' + AV3().join(' | '));
       } catch (e) { fails.push('O68 시험 예외 ' + String(e.stderr || e.message).split('\n')[0]); } finally { rmSync(g3, { recursive: true, force: true }); } }
     // N1·r3 R3-2 — run의 연결부(prCheck)가 base 쪽 harness.yaml을 읽는다: head만 등재한 pyproject.toml은 scope 밖, base에 등재된 뒤에는 면제
     const g2 = mkdtempSync(join(tmpdir(), 'ci-git2-')); const g2x = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g2, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
