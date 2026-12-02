@@ -165,7 +165,7 @@ export function forcePushes(cmd, opts = {}, depth = 0) {
   for (const seg of segs) {
     const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const words = raw.map(dequote);   // 낱말 안 따옴표(alias.x="push --force")도 한 낱말
     let i = 0;
-    for (;;) { const w = words[i]; if (w === undefined) break; if (/^[A-Za-z_]\w*=/.test(w)) { i++; continue; } if (WRAP.test(w)) { i++; while (words[i] && /^-/.test(words[i])) i += words[i] === '-u' ? 2 : 1; continue; } break; }
+    i = skipWrappers(words, i).i;   // 감싸는 명령(timeout · nice -n · stdbuf … — #43 리뷰)
     const head = words[i]; if (head === undefined) continue;
     const base = head.split(/[\\/]/).pop();
     if (SHELL.test(base) || head === 'eval') {
@@ -268,7 +268,7 @@ export function verbTargets(cmd) {
   for (const s of subs) out.push(...verbTargets(s));
   for (const seg of segs) {
     const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const w = raw.map(dequote);
-    let i = 0; while (w[i] && (/^[A-Za-z_]\w*=/.test(w[i]) || /^(env|command|exec|sudo|nohup|time|nice|timeout|stdbuf|xargs)$/i.test(w[i]))) { i++; while (w[i] && /^-/.test(w[i])) i++; if (/^(timeout)$/i.test(w[i - 1] || '') && /^\d/.test(w[i] || '')) i++; }
+    const i = skipWrappers(w, 0).i;
     const head = (w[i] || '').split(/[\\/]/).pop().toLowerCase(); const args = w.slice(i + 1);
     const val = (names) => { for (let k = 0; k < args.length; k++) { const a = args[k]; for (const n of names) { if (a.toLowerCase() === n.toLowerCase()) return args[k + 1]; if (a.toLowerCase().startsWith(n.toLowerCase() + '=')) return a.slice(n.length + 1); if (n.length === 2 && a.startsWith(n) && a.length > 2 && !a.startsWith('--')) return a.slice(2); } } return null; };
     const pos = args.filter((a) => !a.startsWith('-'));
@@ -333,6 +333,123 @@ export function ghRefWrites(cmd, opts = {}) {
   return out;
 }
 
+/** 감싸는 명령을 건너뛴다(#43 리뷰 — timeout · nice -n · stdbuf가 git을 가렸다) — env/VAR=값(모아 둠) · command · exec · sudo(-u 사용자) · nohup · time ·
+ *  nice(-n N · -N) · timeout(옵션 · 시간) · stdbuf(-oL · -o L) · ionice(-c N · -n N) · xargs(-I · -n · -P 값) · builtin. → { i, env } */
+export function skipWrappers(words, i = 0) {
+  const env = {}; const VALUED = { sudo: ['-u', '-g', '-C'], nice: ['-n'], ionice: ['-c', '-n', '-p'], stdbuf: ['-o', '-e', '-i'], xargs: ['-I', '-n', '-P', '-L', '-s', '-d', '-E'], env: ['-u', '-C', '-S'], timeout: ['-s', '-k', '--signal', '--kill-after'] };
+  for (;;) {
+    const w = words[i]; if (w === undefined) return { i, env };
+    const m = w.match(/^([A-Za-z_]\w*)=(.*)$/); if (m) { env[m[1]] = m[2]; i++; continue; }
+    const name = w.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+    if (!/^(env|command|exec|sudo|nohup|time|nice|timeout|stdbuf|ionice|xargs|builtin|chrt|taskset)$/.test(name)) return { i, env };
+    i++;
+    while (words[i] !== undefined && (words[i].startsWith('-') || (name === 'env' && /^[A-Za-z_]\w*=/.test(words[i])))) {
+      const o = words[i]; const em = o.match(/^([A-Za-z_]\w*)=(.*)$/); if (em) { env[em[1]] = em[2]; i++; continue; }
+      i += (VALUED[name] || []).includes(o) ? 2 : 1;
+    }
+    if (name === 'timeout' && /^\d/.test(words[i] || '')) i++;   // 시간
+    if ((name === 'chrt' || name === 'taskset') && /^\S+$/.test(words[i] || '')) i++;
+  }
+}
+
+/**
+ * git이 파일 · 폴더를 쓰는 대상(O64) · 작업 트리 · git 폴더를 바꾸는 값(#43 리뷰 P1) · 코어를 되돌리는 pathspec(#43 리뷰 P2).
+ * [{ kind: 'output'|'worktree'|'gitdir'|'restore', path, cwd(-C · cd 단계), why, wholeTree? }]. 판정은 guard-scratch judgeGitOutput.
+ *   output: 모든 하위 명령의 --output(접두어) · format-patch -o/--output-directory · archive -o · bundle create · worktree add/move · clone <폴더> · init <폴더> · config --file(쓰기)
+ *   worktree: --work-tree · GIT_WORK_TREE(앞 환경 · export) · -c core.worktree / gitdir: --git-dir · GIT_DIR · --separate-git-dir
+ *   restore: checkout · restore · reset의 pathspec(코어 · 전체 트리를 되돌리는가)
+ */
+export function gitOutputTargets(cmd, depth = 0) {
+  const out = []; const { segs, subs } = splitShell(String(cmd || ''));
+  if (depth < 3) for (const s of subs) out.push(...gitOutputTargets(s, depth + 1));
+  const SHELL = /^(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd)(\.exe)?$/i;
+  const steps = []; const exported = {};
+  for (const seg of segs) {
+    const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const words = raw.map(dequote);
+    // export X=… · set X=… · $env:X=… — 같은 셸의 다음 마디에 남는다
+    for (const m of seg.matchAll(/(?:^|\s)(?:export\s+|set\s+|\$env:)(GIT_DIR|GIT_WORK_TREE)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi)) exported[m[1].toUpperCase()] = dequote(m[2]);
+    const sw = skipWrappers(words, 0); let i = sw.i;
+    const head = words[i]; if (head === undefined) continue; const base = head.split(/[\\/]/).pop();
+    if (/^(cd|pushd|Set-Location|sl|chdir)$/i.test(head) && words[i + 1]) { steps.push(words[i + 1]); continue; }
+    if (SHELL.test(base) || head === 'eval') {
+      const k = raw.findIndex((w, n) => n > i && /^(-c|-Command|\/c)$/i.test(dequote(w)));
+      const inner = head === 'eval' ? raw.slice(i + 1).map(unq).join(' ') : k > 0 ? raw.slice(k + 1).map(unq).join(' ') : '';
+      if (inner && depth < 3) for (const t of gitOutputTargets(inner, depth + 1)) out.push({ ...t, cwd: [...steps, ...t.cwd] });
+      continue;
+    }
+    if (!/^git(\.exe)?$/i.test(base)) continue;
+    const st = [...steps]; const text = seg.trim(); i++;
+    const env = { ...exported, ...sw.env };
+    const push = (kind, path, why, extra = {}) => { if (path && path !== '-') out.push({ kind, path, cwd: st, why, text, ...extra }); };
+    if (env.GIT_WORK_TREE) push('worktree', env.GIT_WORK_TREE, 'GIT_WORK_TREE');
+    if (env.GIT_DIR) push('gitdir', env.GIT_DIR, 'GIT_DIR');
+    for (; i < words.length && words[i].startsWith('-'); i++) {
+      const w = words[i]; const eq = w.indexOf('='); const name = eq > 0 ? w.slice(0, eq) : w; const val = () => (eq > 0 ? w.slice(eq + 1) : words[++i]);
+      if (name === '-C') st.push(words[++i]);
+      else if (name === '--work-tree') push('worktree', val(), 'git --work-tree');
+      else if (name === '--git-dir') push('gitdir', val(), 'git --git-dir');
+      else if (name === '-c') { const kv = words[++i] || ''; const e2 = kv.indexOf('='); if (e2 > 0 && kv.slice(0, e2).toLowerCase() === 'core.worktree') push('worktree', kv.slice(e2 + 1), 'git -c core.worktree'); }
+      else if (['--namespace', '--exec-path', '--config-env'].includes(name) && eq < 0) i++;
+    }
+    const sub = words[i]; const args = words.slice(i + 1); if (!sub) continue;
+    const add = (path, why) => push('output', path, `git ${sub} ${why}`);
+    const pos = []; let dashdash = -1;
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      if (a === '--') { dashdash = pos.length; pos.push(...args.slice(k + 1)); break; }
+      const long = a.match(/^--([a-z-]+)(?:=(.*))?$/);
+      if (long) {
+        const [, name, val] = long; const v = () => (val !== undefined ? val : args[++k]);
+        if (name.length >= 2 && 'output'.startsWith(name) && name !== 'o') add(v(), '--output');   // --ou · --out · --outp …(git 접두어)
+        else if (sub === 'format-patch' && name.length >= 8 && 'output-directory'.startsWith(name)) add(v(), '--output-directory');
+        else if (name === 'separate-git-dir') push('gitdir', v(), `git ${sub} --separate-git-dir`);
+        else if (name === 'source' && (sub === 'restore')) { pos.sourceGiven = true; if (val === undefined) k++; }
+        else if (sub === 'checkout-index' && name === 'prefix') add(v(), '--prefix');   // 경로 앞에 붙여 쓴다 — 저장소 밖에 파일이 생겼다(#43 리뷰 P1)
+        else if (sub === 'checkout-index' && name === 'temp') add('.', '--temp');   // 작업 폴더에 임시 파일
+        else if ((sub === 'restore' && (name === 'staged')) ) pos.staged = true;
+        else if ((sub === 'restore' && (name === 'worktree')) ) pos.worktree = true;
+        else if (sub === 'reset' && ['hard', 'merge', 'keep'].includes(name)) pos.hard = true;
+        else if (sub === 'read-tree' && name === 'reset') pos.rtReset = true;
+        else if (['-b', '-B', '--reason', '--orig', '--depth', '--branch', '--origin', '--template', '--reference', '--config', '--prefix', '--format', '--remote', '--exec', '-c', '--file', '--blob', '--type', '--default', '--comment'].includes(`--${name}`) && val === undefined) k++;
+        continue;
+      }
+      if (a === '-o' && (sub === 'format-patch' || sub === 'archive')) { add(args[++k], '-o'); continue; }
+      if (/^-o.+/.test(a) && (sub === 'format-patch' || sub === 'archive')) { add(a.slice(2), '-o'); continue; }
+      if (sub === 'restore' && /^-[SWs]+$/.test(a) && a !== '-s') { if (a.includes('S')) pos.staged = true; if (a.includes('W')) pos.worktree = true; if (a.includes('s')) { pos.sourceGiven = true; k++; } continue; }   // 묶은 짧은 옵션(-SW · -Ss)
+      if (sub === 'checkout-index' && /^-[a-z]*f[a-z]*$/.test(a)) { pos.force = true; if (a.includes('a')) pos.all = true; continue; }
+      if (sub === 'checkout-index' && /^-[a-z]*a[a-z]*$/.test(a)) { pos.all = true; continue; }
+      if (sub === 'read-tree' && a === '-u') { pos.rtUpdate = true; continue; }
+      if (sub === 'read-tree' && a === '-m') { pos.rtReset = true; continue; }
+      if (sub === 'restore' && a === '-s') { pos.sourceGiven = true; k++; continue; }
+      if (sub === 'restore' && /^-s.+/.test(a)) { pos.sourceGiven = true; continue; }
+      if ((sub === 'worktree' && ['-b', '-B', '--reason'].includes(a)) || (sub === 'clone' && ['-b', '-o', '-c', '-u', '-j'].includes(a)) || (sub === 'config' && ['-f', '--file', '--blob', '--type'].includes(a)) || (sub === 'checkout' && ['-b', '-B', '--orphan'].includes(a))) { k++; continue; }
+      if (a.startsWith('-')) continue;
+      pos.push(a);
+    }
+    if (sub === 'bundle' && pos[0] === 'create') add(pos[1], 'create');
+    if (sub === 'worktree' && pos[0] === 'add') add(pos[1], 'add');
+    if (sub === 'worktree' && pos[0] === 'move') add(pos[2], 'move');
+    if (sub === 'clone') add(pos[1] ?? (pos[0] || '').replace(/[\\/]+$/, '').split(/[\\/:]/).pop().replace(/\.git$/, ''), '<폴더>');
+    if (sub === 'init') add(pos[0] ?? '.', '<폴더>');
+    if (sub === 'config') for (const w of gitConfigWrites(seg)) if (w.scope === 'file' && w.file) add(w.file, '--file');
+    // checkout · restore · reset의 pathspec — 코어 경로 · 다른 판에서 전체 트리를 되돌리는가
+    // 작업 트리 전체를 다른 판으로 — reset --hard/--merge/--keep <판> · read-tree -u --reset|-m <판>: 대상 판의 코어가 지금과 다를 때만 판정 쪽이 거부(#43 리뷰 P2 · 오탐 피함)
+    if (sub === 'reset' && pos.hard && dashdash !== 0) push('revreset', pos[0] ?? 'HEAD', 'git reset --hard');   // 판이 없으면 HEAD — HEAD를 먼저 옛판으로 옮긴 꼴을 작업 트리 대비로 잡는다(#43 재확인 3)
+    if (sub === 'read-tree' && pos.rtUpdate && pos.rtReset && pos.length) push('revreset', pos[pos.length - 1], 'git read-tree -u');
+    // checkout-index -f: 색인의 판으로 작업 트리를 덮는다 — 코어 pathspec · -a(전체)는 다른 판으로 되돌리기와 같이 본다(#43 재확인 2 P2)
+    if (sub === 'checkout-index' && pos.force) { if (pos.all) push('restore', '.', 'git checkout-index -a -f', { source: true }); for (const p of pos) push('restore', p, 'git checkout-index -f', { source: true }); }
+    // restore --staged(작업 트리 아님)는 색인만 — 다른 판(-s)이 없으면 코어를 바꾸지 않는다(#43 리뷰 P3 오탐). -s <옛판>이 있으면 커밋에 옛 코어가 들어가니 본다(재확인 2 P2)
+    if (['checkout', 'restore', 'reset'].includes(sub) && !(sub === 'reset' && pos.hard && dashdash < 0) && !(sub === 'restore' && pos.staged && !pos.worktree && !pos.sourceGiven)) {
+      let specs, source;
+      if (sub === 'restore') { specs = pos; source = Boolean(pos.sourceGiven); }
+      else if (dashdash >= 0) { specs = pos.slice(dashdash); source = dashdash > 0; }
+      else { specs = pos.slice(1); source = pos.length > 1; if (sub === 'checkout' && pos.length === 1 && /[\\/.]/.test(pos[0])) { specs = pos; source = false; } }
+      for (const p of specs) push('restore', p, `git ${sub}`, { source });
+    }
+  }
+  return out;
+}
+
 if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.argv.includes('--self-test')) {
   const w = writeTargets('node x.mjs > .tmp-out.log 2>&1; echo hi | tee -a app/build.log; cp a b.txt; mkdir -p .scratch/s; Out-File -FilePath C:\\x\\y.log; cat > docs/a.md <<EOF; echo x>src/b.ts');
   const d = destructiveTargets('rm -rf dist src/x.ts; sed -i s/a/b/ src/y.ts; mv src/z.ts src/w.ts');
@@ -391,6 +508,7 @@ if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.ar
     ['git --config-env=core.hooksPath=H push origin x', true], ['git --config-env core.hooksPath=H status', true], ['export GIT_CONFIG_COUNT=1; git push origin x', true], ['$env:GIT_CONFIG_COUNT=1; git push origin x', true],
     ['GIT_DIR=/other/.git git push origin x', true], ['set GIT_CONFIG_PARAMETERS=x && git push', true],
     // #37 리뷰어4 P2 — 예외 표지 · 대시 꼴 · 보호 태그
+    ['timeout 5 git push -f origin x', true], ['nice -n 5 git push --force', true], ['stdbuf -oL git push --mirror origin', true],
     ['HARNESS_WORK_FINISH=1 git push origin fdr/FDR-261201-x', true], ['export HARNESS_WORK_FINISH=1', true], ['$env:HARNESS_WORK_FINISH="1"; git push', true],
     ['git-push --force origin main', true], ['/usr/lib/git-core/git-push -f origin x', true], ['git-send-pack --force r main', true],
     ['git push --delete origin v0.4.19', true], ['git push origin :refs/tags/v1.0', true], ['git push -d origin refs/tags/v2', true],

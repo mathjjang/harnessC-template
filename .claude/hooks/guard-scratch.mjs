@@ -11,11 +11,12 @@
 // 설정: harness.yaml `scratch:` 또는 .harness/scripts/clutter-config.json (없으면 기본값). 우회 플래그 없음 — 갈 곳을 바꾸는 것이 시정이다.
 // 자기 검사: node .claude/hooks/guard-scratch.mjs --self-test
 import { existsSync, readFileSync } from 'node:fs';
-import { git as runGit, gitPaths } from '../../.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { git as runGit, gitPaths, runResult } from '../../.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter } from '../../.harness/scripts/lib/write-targets.mjs';
+import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter, gitOutputTargets } from '../../.harness/scripts/lib/write-targets.mjs';
+import { CORE_PATHS } from '../../.harness/scripts/lib/core-files.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
 
@@ -129,6 +130,78 @@ export function gitHookFile(abs, { root, gitCommon }) {
  * 경로는 작업 폴더 기준으로 풀어 이 저장소(본 트리 · worktree · common dir) 안이거나 전역 설정이면 거부 — 저장소 밖 시험 clone은 허용.
  * 셸 판정은 임의 코드(경로를 조립하는 스크립트)를 다 못 막는다 — 진짜 하한은 서버 쪽 브랜치 보호(work.mjs protect · catalog)다
  */
+/**
+ * git이 쓰는 출력 경로(O64 — --output · format-patch -o · archive -o · bundle create · worktree add · clone · init)를 판정한다.
+ * 저장소 밖이면 OS 임시 폴더 · 세션 scratchpad만 허용 · 저장소 안이면 코어 경로(CORE_PATHS) · .git 아래 거부, 나머지는 judge(임시 이름 · 새 루트 항목 · 고정 폴더)와 같은 규칙.
+ */
+/** 그 판의 코어가 지금 작업 트리와 다른가 — git diff --quiet <판> -- 코어(판 대비 작업 트리 · #43 재확인 3: HEAD 대비면 HEAD를 먼저 옛판으로 옮겨 넘었다). 0만 같다(fail-closed) */
+export function defaultCoreDiffers(root, rev, base) {
+  const r = runResult('git', ['diff', '--quiet', rev, '--', ...CORE_PATHS], { cwd: base || root, quiet: true });
+  return r.status !== 0;
+}
+/** 색인 · HEAD의 코어가 작업 트리와 다른가 — 색인에서 되돌리는 꼴(checkout -- . · restore .)이 코어를 바꾸는지: git diff --quiet -- 코어 + git diff --quiet --cached -- 코어, 둘 다 0만 깨끗(fail-closed) */
+export function defaultIndexDirty(root, base) {
+  const a = runResult('git', ['diff', '--quiet', '--', ...CORE_PATHS], { cwd: base || root, quiet: true });
+  const b = runResult('git', ['diff', '--quiet', '--cached', '--', ...CORE_PATHS], { cwd: base || root, quiet: true });
+  return a.status !== 0 || b.status !== 0;
+}
+/** 같은 명령줄에서 HEAD · 색인 · ref를 옮기는 꼴 — 판정은 명령을 돌리기 전이라 그 뒤의 되돌리기 대상을 볼 수 없다(#43 재확인 2 · 3) */
+const HEAD_MOVING = /\bgit\b[^;&|\n]*?\s(?:(?:branch|tag|fetch|pull|update-ref|update-index|symbolic-ref|stash|reset|read-tree|merge|rebase|cherry-pick|revert|am|switch)(?![\w-])|worktree\s+add\b|checkout\s+(?!--|\.(?:\s|$)|:\/)\S)/;
+/** 이 판정이 보는 명령 자신(되돌리기)을 빼고 남은 명령에서 HEAD 옮기기를 찾는다 */
+const othersMoveHead = (cmd, self) => HEAD_MOVING.test(String(cmd).split(/(?:&&|\|\||;|\n|\|)/).filter((seg) => !self.test(seg)).join(' ; '));
+const SELF_REVRESET = /\bgit\s+(?:reset\b[^;&|\n]*--(?:hard|merge|keep)\b|read-tree\b[^;&|\n]*\s-u\b)/;
+const SELF_RESTORE = /\bgit\s+(?:checkout\s+(?:--\s|\.(?:\s|$)|:\/)|restore\b|checkout-index\b)/;
+/** 같은 명령줄에서 ref를 만들거나 옮기는 꼴 — 판정 때 그 판은 아직 없다(#43 재확인 2) */
+const DYNAMIC_REF = /^(FETCH_HEAD|ORIG_HEAD|MERGE_HEAD|CHERRY_PICK_HEAD|REBASE_HEAD|AUTO_MERGE|stash(@\{.*\})?|@\{.*\})$/i;
+export function judgeGitOutput(cmd, ctx) {
+  const { root, cwd, home, scratchpad, gitCommon } = ctx;
+  const tmpOk = (abs) => inside(abs, tmpdir()) || (scratchpad && inside(abs, scratchpad));
+  const same = (a, b) => b && resolve(a).toLowerCase() === resolve(b).toLowerCase();
+  for (const t of gitOutputTargets(cmd)) {
+    const base = t.cwd.reduce((d, s) => resolve(d, expandHome(s, home)), cwd || root);
+    if (t.kind === 'restore') {   // checkout · restore · reset pathspec — 코어를 되돌리지 않는다 · 다른 판에서 전체 트리를 덮지 않는다(#43 리뷰 P2)
+      const spec = t.path.replace(/^:\(top\)|^:\//, '/'); const absP = spec.startsWith('/') && !isAbsolute(t.path) ? root : resolve(base, expandHome(spec, home));
+      const rel = relative(root, absP).replace(/\\/g, '/'); if (rel.startsWith('..') || isAbsolute(rel)) continue;
+      if (rel === '' || /[*?[]/.test(t.path)) {
+        if (t.source) return `${t.why} <판> -- ${t.path} — 다른 판에서 전체 트리 · 글롭을 되돌리면 코어(${CORE_PATHS[0]} …)도 덮인다. 고칠 파일만 적는다 (#43 리뷰)`;
+        if (othersMoveHead(cmd, SELF_RESTORE)) return `${t.why} ${t.path} — 같은 명령에서 HEAD · 색인을 옮긴 뒤 되돌리면 판정 때 무엇으로 되돌리는지 볼 수 없다. 나눠서 (#43 재확인 3)`;
+        if ((ctx.indexDirty || defaultIndexDirty)(root, base)) return `${t.why} ${t.path} — 색인 · HEAD의 코어가 작업 트리와 다르다: 되돌리면 코어가 바뀐다. 고칠 파일만 적는다 (#43 재확인 3)`;
+        continue;
+      }
+      const core = CORE_PATHS.find((c) => rel === c || rel.startsWith(c + '/') || c.startsWith(rel + '/'));
+      if (core) return `${t.why} ${t.path} — 코어 경로(${core})를 되돌리지 않는다 — 코어는 템플릿 REP · sync-core로만 바뀐다 (#43 리뷰)`;
+      continue;
+    }
+    const abs = resolve(base, expandHome(t.path, home));
+    if (t.kind === 'revreset') {   // reset --hard <판> · read-tree -u <판> — 대상 판의 코어가 지금(HEAD)과 다를 때만 거부(#43 리뷰 P2 · 같은 코어면 평범한 되돌리기)
+      if (/[$`%]/.test(t.path)) return `${t.why} ${t.path} — 대상 판을 정적으로 풀 수 없다(변수 · 치환). 판을 그대로 적는다 (#43 리뷰)`;
+      if (DYNAMIC_REF.test(t.path) || othersMoveHead(cmd, SELF_REVRESET)) return `${t.why} ${t.path} — 같은 명령에서 만들거나 받은 판(branch · tag · fetch · update-ref · stash · FETCH_HEAD …)으로는 되돌리지 않는다: 판정 때 그 판의 코어를 볼 수 없다. 판을 먼저 만든 뒤 따로 (#43 재확인 2)`;
+      const differs = (ctx.coreDiffers || defaultCoreDiffers)(root, t.path, base);
+      if (differs) return `${t.why} ${t.path} — 그 판의 코어(${CORE_PATHS.slice(0, 2).join(' · ')} …)가 지금 작업 트리와 다르다: 코어까지 되돌린다. 제품 파일만 되돌리려면 git restore --source=${t.path} -- <제품 경로> (#43 리뷰)`;
+      continue;
+    }
+    if (t.kind === 'worktree') {   // 작업 트리를 바꾸면 checkout · reset이 그 폴더에 쓴다(#43 리뷰 P1 — 저장소 밖 · 코어 파일이 덮였다)
+      if (same(abs, root) || tmpOk(abs)) continue;
+      return `${t.why}=${t.path} — 작업 트리를 이 저장소 밖(${abs.replace(/\\/g, '/')})으로 바꾸지 않는다: checkout · reset이 그 폴더의 파일을 덮는다 (#43 리뷰)`;
+    }
+    if (t.kind === 'gitdir') {
+      if (same(abs, join(root, '.git')) || (gitCommon && (same(abs, gitCommon) || inside(abs, gitCommon))) || tmpOk(abs)) continue;
+      return `${t.why}=${t.path} — git 폴더를 이 저장소 밖(${abs.replace(/\\/g, '/')})으로 바꾸지 않는다 (#43 리뷰)`;
+    }
+    if (/^git init /.test(t.why) && resolve(abs) === resolve(root)) continue;   // 이 저장소에서 git init(다시 초기화) — 쓰는 파일이 없다
+    const shown = abs.replace(/\\/g, '/');
+    if (!inside(abs, root) && !(gitCommon && inside(abs, gitCommon))) {
+      if (inside(abs, tmpdir()) || (scratchpad && inside(abs, scratchpad))) continue;
+      return `${t.why}가 저장소 밖(${shown})에 쓴다 — git 출력은 저장소 안(.scratch/) · OS 임시 폴더 · 세션 scratchpad에만 (O64)`;
+    }
+    if ((gitCommon && inside(abs, gitCommon)) || /(^|\/)\.git(\/|$)/.test(relative(root, abs).replace(/\\/g, '/'))) return `${t.why}가 git 내부(${shown})에 쓴다 — 쓰지 않는다 (O64)`;
+    const rel = relative(root, abs).replace(/\\/g, '/');
+    const core = CORE_PATHS.find((c) => rel === c || rel.startsWith(c + '/'));
+    if (core) return `${t.why}가 코어 경로(${rel})를 덮는다 — 코어는 템플릿 REP · sync-core로만 바뀐다 (O64)`;
+    const r = judge(abs, ctx); if (r) return `${t.why}: ${r}`;
+  }
+  return null;
+}
 /** 이 저장소의 git 폴더 안인가(본 트리 .git · worktree의 common dir — config · hooks · info · refs · worktrees의 config 모두) */
 export function gitDirPath(abs, { root, gitCommon }) {
   const p = resolve(abs).replace(/\\/g, '/');
@@ -230,7 +303,8 @@ if (process.argv.includes('--self-test')) {
       [{ tool_name: 'Bash', tool_input: { command: 'git push --force origin main' } }, true], [{ tool_name: 'PowerShell', tool_input: { command: 'git push -f' } }, true],
       [{ tool_name: 'Bash', tool_input: { command: 'git status && git -c alias.p=push p --force-with-lease' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git push --dry-run origin rep/x' } }, false],
       // #37 리뷰 P2 — 인터프리터로 git 설정 · gh api ref 덮기(판정만 — 실행하지 않는다)
-      [{ tool_name: 'Bash', tool_input: { command: "node -e \"require('fs').appendFileSync('.git/config','x')\"" } }, true], [{ tool_name: 'PowerShell', tool_input: { command: 'gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x' } }, true]];
+      [{ tool_name: 'Bash', tool_input: { command: "node -e \"require('fs').appendFileSync('.git/config','x')\"" } }, true], [{ tool_name: 'PowerShell', tool_input: { command: 'gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x' } }, true],
+      [{ tool_name: 'Bash', tool_input: { command: 'git log --output=.harness/HARNESS.md -1' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git diff --output=.scratch/261202-o64/d.patch' } }, false]];   // O64
     for (const [inp, want] of hk) { let o = ''; try { o = run(inp); } catch (e) { o = String(e.stdout || ''); } if (/"deny"/.test(o) !== want) { fail++; console.error(`FAIL 훅 연결 ${JSON.stringify(inp.tool_input)}: want ${want ? 'deny' : '허용'}`); } } }
   // O58 — 보호 브랜치(harness.yaml work.base 포함) · 저장된 별칭
   const pcases = [
@@ -268,7 +342,60 @@ if (process.argv.includes('--self-test')) {
     for (const [c, want] of [[`cd ${B} && echo x > config`, 'deny'], [`ac ${B}/config x`, 'deny'], [`cd ${B}/hooks; sc pre-push x`, 'deny'], [`cat ${B}/config`, null]]) { const got = judgeGitInternal(c, bctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL common dir 쓰기 대상 ${c}: want ${want} got ${got}`); } } }
   for (const [p, want] of [['.git/hooks/pre-push', 'deny'], [`${R}/.git/hooks/x`, 'deny'], ['/tmp/clone/.git/hooks/x', null]]) { const got = judge(p, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL 훅 파일 쓰기 ${p}: want ${want} got ${got}`); } }
   if (!judge(resolve('/main/.git/hooks/pre-push'), wt)) { fail++; console.error('FAIL worktree에서 common dir 훅'); }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · 훅 연결 10)`);
+  // O64 — git 출력 파일 옵션: 저장소 밖(임시 · scratchpad 빼고) · 코어 · .git · 임시 이름 거부 / .scratch · .worktrees · 임시 폴더 허용
+  const T = tmpdir().replace(/\\/g, '/');
+  const ocases = [
+    ['git diff --output=../../outside.txt', 'deny'], ['git log --output=.harness/HARNESS.md', 'deny'], ['git log --outp .harness/HARNESS.md -1', 'deny'], ['git diff --ou=AGENTS.md', 'deny'],
+    ['git -C sub diff --output=../CLAUDE.md', 'deny'], ['cd .harness && git show --output=scripts/x.mjs HEAD', 'deny'], ['git format-patch -o ../patches HEAD~1', 'deny'], ['git format-patch -o.harness/templates HEAD~1', 'deny'],
+    ['git format-patch --output-dir=.claude/hooks HEAD~1', 'deny'], ['git archive -o /elsewhere/a.zip HEAD', 'deny'], ['git archive --output=../a.tar HEAD', 'deny'], ['git bundle create ../b.bundle --all', 'deny'],
+    ['git worktree add ../wt x', 'deny'], ['git worktree add -b y /elsewhere/wt', 'deny'], ['git clone https://example.invalid/r.git /elsewhere/c', 'deny'], ['git init /elsewhere/n', 'deny'],
+    ['git diff --output=.git/info/x', 'deny'], ['git diff --output=.tmp-d.patch', 'deny'], ['bash -c "git log --output=.harness/HARNESS.md"', 'deny'], ['echo $(git diff --output=../x.txt)', 'deny'],
+    // 허용
+    ['git diff --output=.scratch/261202-x/d.patch', null], ['git format-patch -o .scratch/p HEAD~1', null], ['git worktree add .worktrees/FDR-261202-x fdr/FDR-261202-x', null],
+    [`git diff --output=${T}/x.patch`, null], [`git clone https://example.invalid/r.git ${T}/c`, null], ['git init', null], ['git diff --stat', null], ['git log --oneline -3', null], ['git show --output-indicator-new=+ HEAD', null],
+  ];
+  // #43 리뷰 — 작업 트리 · git 폴더 바꾸기 · 감싸기 · 코어 되돌리기 · config --file · worktree move(재현은 TEMP 밖 경로 /elsewhere 기준)
+  ocases.push(
+    ['git --work-tree=/elsewhere/w checkout -- .', 'deny'], ['GIT_WORK_TREE=/elsewhere/w git checkout HEAD -- x', 'deny'], ['export GIT_WORK_TREE=/elsewhere/w; git checkout -f', 'deny'],
+    ['git -c core.worktree=/elsewhere/w checkout -f', 'deny'], ['git --work-tree .harness checkout HEAD~1 -- .', 'deny'], ['git --git-dir=/elsewhere/g.git log', 'deny'], ['GIT_DIR=/elsewhere/g.git git init', 'deny'],
+    ['git init --separate-git-dir=/elsewhere/g .scratch/n', 'deny'], ['git config --file /elsewhere/c a.b c', 'deny'], ['git config --file .harness/catalog.yaml a.b c', 'deny'], ['git worktree move .worktrees/a /elsewhere/b', 'deny'],
+    ['timeout 5 git log --output=.harness/HARNESS.md', 'deny'], ['nice -n 5 git diff --output=../x', 'deny'], ['stdbuf -oL git log --output=AGENTS.md', 'deny'], ['env -u X GIT_WORK_TREE=/elsewhere/w git reset --hard', 'deny'],
+    ['git checkout HEAD~3 -- .harness/HARNESS.md', 'deny'], ['git restore --source=HEAD~2 AGENTS.md', 'deny'], ['git checkout -- .harness', 'deny'], ['git reset HEAD~1 -- CLAUDE.md', 'deny'], ['git checkout HEAD~5 -- .', 'deny'],
+    ['git restore -s HEAD~1 :/', 'deny'], ["git checkout HEAD~1 -- '*.md'", 'deny'],
+    // 허용
+    ['git --work-tree=. status', null], ['git --git-dir=.git log -1', null], [`GIT_DIR=${T}/g git init`, null], ['git checkout -- src/a.ts', null], ['git checkout -- .', null], ['git restore src/x.ts', null],
+    ['git checkout main', null], ['git checkout -b feature/x', null], ['git reset --hard HEAD', null], [`git config --file ${T}/c a.b c`, null], ['nice -n 5 git status', null], ['git config --file .scratch/c.cfg --get a.b', null],
+  );
+  // #43 리뷰 재확인 — checkout-index --prefix · --temp / reset --hard · read-tree -u는 대상 판의 코어가 다를 때만(coreDiffers 주입 — v0.4.19만 다름) / restore --staged는 색인만
+  const gctxR = { ...gctx, coreDiffers: (r, rev) => rev === 'v0.4.19', indexDirty: () => false };
+  const rcases = [
+    ['git checkout-index -a -f --prefix=/elsewhere/out/', 'deny'], ['git checkout-index --prefix=../x/ -a', 'deny'], ['git checkout-index -a --prefix=.claude/hooks/x-', 'deny'],
+    ['git reset --hard v0.4.19', 'deny'], ['git read-tree -u --reset v0.4.19', 'deny'], ['git read-tree -m -u v0.4.19', 'deny'], ['git reset --hard $REV', 'deny'], ['git restore --staged --worktree AGENTS.md', 'deny'],
+    ['git reset --hard HEAD~1', null], ['git reset --hard', null], ['git restore --staged AGENTS.md', null], ['git restore -S .harness/HARNESS.md', null], ['git checkout-index -a --prefix=.scratch/exp/', null], ['git read-tree HEAD', null],
+    // 재확인 2 — 같은 명령에서 만든 판 · 받은 판(FETCH_HEAD …)으로 되돌리기 · restore -S -s 옛판 코어 · checkout-index -f 코어
+    ['git branch old HEAD~40 && git reset --hard old', 'deny'], ['git tag t1 HEAD~9; git reset --hard t1', 'deny'], ['git fetch origin && git reset --hard FETCH_HEAD', 'deny'], ['git reset --hard ORIG_HEAD', 'deny'],
+    ['git update-ref refs/heads/x HEAD~3 && git read-tree -u --reset x', 'deny'], ['git stash && git reset --hard stash@{0}', 'deny'], ['git checkout -b tmp HEAD~5 && git reset --hard tmp', 'deny'],
+    ['git restore -S -s HEAD~3 AGENTS.md', 'deny'], ['git restore -Ss HEAD~3 .harness/HARNESS.md', 'deny'], ['git checkout-index -f -- AGENTS.md', 'deny'], ['git checkout-index -a -f', 'deny'], ['git checkout-index -af', 'deny'],
+    ['git reset --hard HEAD', null], ['git fetch origin', null], ['git checkout-index -f -- src/a.ts', null], ['git restore -S -s HEAD~3 src/a.ts', null],
+    // 재확인 3 — HEAD를 먼저 옛판으로 옮긴 뒤 되돌리기(같은 명령 · 앞 판정 기준)
+    ['git reset --soft HEAD~40 && git reset --hard HEAD', 'deny'], ['git reset -q HEAD~40 && git checkout -- .', 'deny'], ['git reset HEAD~40; git restore .', 'deny'], ['git reset --soft HEAD~3 && git reset --hard', 'deny'],
+    ['git switch old && git checkout -- .', 'deny'], ['git checkout -- . && git status', null], ['git restore . && git diff', null],
+  ];
+  // 재확인 3 — 두 명령으로 나눈 꼴: 앞 명령으로 HEAD · 색인이 옛판이 된 상태(작업 트리 대비 비교가 잡는다)
+  const gctxMoved = { ...gctx, coreDiffers: () => true, indexDirty: () => true };
+  for (const [c, want] of [['git reset --hard HEAD', 'deny'], ['git reset --hard', 'deny'], ['git checkout -- .', 'deny'], ['git restore .', 'deny'], ['git restore -- .', 'deny'], ['git checkout-index -a -f', 'deny'], ['git checkout -- src/a.ts', null]]) { const got = judgeGitOutput(c, gctxMoved) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL 재확인 3 나눈 꼴 ${c}: want ${want} got ${got}`); } }
+  { const { mkdtempSync, rmSync, writeFileSync: wf, mkdirSync: md } = await import('node:fs'); const tg = mkdtempSync(join(tmpdir(), 'gs-core-')); const G = (args) => runGit(tg, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { quiet: true });
+    try { G(['init', '-q']); md(join(tg, '.harness'), { recursive: true }); wf(join(tg, '.harness', 'HARNESS.md'), 'v1'); wf(join(tg, 'a.ts'), '1'); G(['add', '-A']); G(['commit', '-q', '-m', '1']); wf(join(tg, 'a.ts'), '2'); G(['commit', '-q', '-am', '2']); wf(join(tg, '.harness', 'HARNESS.md'), 'v2'); G(['commit', '-q', '-am', '3']);
+      if (!defaultCoreDiffers(tg, 'HEAD~2', tg) || defaultCoreDiffers(tg, 'HEAD', tg)) { fail++; console.error('FAIL defaultCoreDiffers 실제 git'); }
+      if (!defaultCoreDiffers(tg, 'no-such-rev', tg)) { fail++; console.error('FAIL defaultCoreDiffers 없는 판을 같다고 봄(fail-closed가 아님)'); }
+      // 실제 git — HEAD를 옛판으로 옮기면(soft) HEAD 대비 작업 트리 코어가 다르다 · 색인도(mixed)
+      if (defaultIndexDirty(tg, tg)) { fail++; console.error('FAIL defaultIndexDirty 깨끗한데 더럽다고 봄'); }
+      G(['reset', '-q', '--soft', 'HEAD~2']); if (!defaultCoreDiffers(tg, 'HEAD', tg) || !defaultIndexDirty(tg, tg)) { fail++; console.error('FAIL soft reset 뒤 작업 트리 대비 비교'); }
+      G(['reset', '-q', 'HEAD']); if (!defaultIndexDirty(tg, tg)) { fail++; console.error('FAIL mixed reset 뒤 색인 대비 비교'); } } catch (e) { fail++; console.error('FAIL defaultCoreDiffers 예외 ' + e.message); } rmSync(tg, { recursive: true, force: true }); }
+  for (const [c, want] of rcases) { const got = judgeGitOutput(c, gctxR) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 되돌리기 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxR)})`); } }
+  const gctxClean = { ...gctx, coreDiffers: () => false, indexDirty: () => false };   // 출력 경로 규칙만 본다(git 상태는 위에서)
+  for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctxClean) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxClean)})`); } }
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 12)`);
   process.exit(fail ? 1 : 0);
 }
 
@@ -288,6 +415,7 @@ else if (tool === 'Bash' || tool === 'PowerShell') {   // PowerShell 도구도 �
     let base = 'main'; try { base = parseWork(existsSync(resolve(root, 'harness.yaml')) ? readFileSync(resolve(root, 'harness.yaml'), 'utf8') : '').values?.base || 'main'; } catch { /* 기본 main */ }
     reason = judgePush(ti.command, { base, aliases: gitAliases(root) });
   }
+  if (!reason) reason = judgeGitOutput(ti.command, ctx);   // O64 — git 출력 파일 옵션(--output · -o · bundle · worktree add · clone · init)
   if (!reason) reason = judgeGitInternal(ti.command, ctx);   // #37 리뷰 P2 — 인터프리터 · PowerShell로 git 설정 · 훅 쓰기 · gh api ref 덮기
   if (!reason) for (const t of writeTargets(ti.command)) { reason = judge(t, ctx); if (reason) break; }
 }
