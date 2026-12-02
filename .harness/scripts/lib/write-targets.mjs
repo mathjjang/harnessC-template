@@ -3,7 +3,7 @@
 // 못 잡는 것: 변수 전개 경로, 프로그램 내부 쓰기(node -e "fs.writeFileSync"), sed -i(별도 — destructiveTargets).
 import { posix } from 'node:path';
 
-const TOK = `("[^"]+"|'[^']+'|[^\\s;&|()]+)`;
+const TOK = `("[^"]+"|'[^']+'|(?:\\$\\([^)]*\\)|[^\\s;&|()])+)`;   // 낱말 안의 $( … )(날짜 로그 이름 등)도 한 낱말 — 판정 쪽이 풀거나 막는다(#40 후속)
 const unq = (s) => s.replace(/^["']|["']$/g, '');
 
 // 따옴표 안 내용을 같은 길이의 x로 가린다(따옴표는 남김) — 연산자는 가린 문자열에서 찾고, 대상은 원문의 같은 자리에서 자른다.
@@ -283,12 +283,28 @@ export function verbTargets(cmd) {
 }
 /** 명령에 나오는 .git 경로 언급(.git 마디를 가진 낱말 — .github · .gitignore 등은 아님). 판정 쪽이 풀어 이 저장소 안이거나 못 풀면(변수) 보수 거부 */
 export function gitMentions(cmd) {
-  const out = [];
-  for (const tok of String(cmd || '').split(/[\s"'`=,;()|&<>]+/)) { const t = tok.replace(/^[+@]/, ''); if (/(^|[\\/])\.git([\\/]|$)/i.test(t)) out.push(t); }
+  const out = []; const run = new Set(execScripts(cmd).map((p) => p.replace(/\\/g, '/')));
+  for (const tok of String(cmd || '').split(/[\s"'`=,;()|&<>]+/)) { const t = tok.replace(/^[+@]/, ''); if (/(^|[\\/])\.git([\\/]|$)/i.test(t) && !run.has(t.replace(/\\/g, '/'))) out.push(t); }
   return [...new Set(out)];
 }
-/** 명령에 쓰기 요소가 있는가 — 리다이렉션 · 쓰기 동사 · 인터프리터 · .NET 쓰기(보수 판정의 앞 조건) */
-export const hasWriter = (cmd) => { const s = String(cmd || ''); return writeTargets(s).length > 0 || verbTargets(s).length > 0 || WRITER.test(mask(s)) || /\b(ac|sc|Tee-Object|copy|xcopy|robocopy|printf|echo)\b[^|;&]*>/i.test(mask(s)); };
+/** 실행만 하는 프로그램 · 스크립트 경로 — 마디 머리(경로로 부른 프로그램)와 인터프리터(node · python · deno · bun · bash · sh · pwsh -File · ruby · perl)의 첫 위치 인자.
+ *  쓰기 대상이 아니다(#40 후속 오탐 — `node .git/agentteam/bin/team.mjs inbox 2>&1`이 git 폴더 쓰기로 거부됐다: 팀 도구가 저장소 .git 안에 산다) */
+export function execScripts(cmd) {
+  const out = []; const { segs, subs } = splitShell(String(cmd || ''));
+  for (const s of subs) out.push(...execScripts(s));
+  for (const seg of segs) {
+    const w = (seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []).map(dequote); const i = skipWrappers(w, 0).i; const head = w[i]; if (!head) continue;
+    const name = head.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+    if (/[\\/]/.test(head) && !/^(node|python[0-9.]*|deno|bun|bash|sh|zsh|pwsh|powershell|ruby|perl)$/.test(name)) { out.push(head); continue; }
+    if (!/^(node|python[0-9.]*|deno|bun|bash|sh|zsh|pwsh|powershell|ruby|perl)$/.test(name)) continue;
+    const args = w.slice(i + 1);
+    if (args.some((a) => /^(-e|--eval|-p|--print|-c|-Command|-EncodedCommand)$/i.test(a))) continue;   // 문자열 코드 — 스크립트 파일이 아니다
+    for (let k = 0; k < args.length; k++) { const a = args[k]; if (/^-File$/i.test(a)) { if (args[k + 1]) out.push(args[k + 1]); break; } if (/^(run|x)$/.test(a) && (name === 'deno' || name === 'bun')) continue; if (/^-(r|-require|-import|-loader|m)$/.test(a)) { k++; continue; } if (a.startsWith('-')) continue; out.push(a); break; }
+  }
+  return out;
+}
+/** 명령에 쓰기 요소가 있는가 — 리다이렉션 · 쓰기 동사 · 인터프리터 · .NET 쓰기(보수 판정의 앞 조건). &N · /dev/null · $null · nul로 가는 리다이렉션은 쓰기가 아니다(#40 후속 — 2>&1이 쓰기로 읽혔다) */
+export const hasWriter = (cmd) => { const s = String(cmd || ''); const m = mask(s).replace(/\d?>>?\s*(&\d|\/dev\/(null|stderr|stdout)|\$null|nul)(?=\s|$|[;|&)])/gi, ' '); return writeTargets(s).length > 0 || verbTargets(s).length > 0 || WRITER.test(m) || /\b(ac|sc|Tee-Object|copy|xcopy|robocopy|printf|echo)\b[^|;&]*>/i.test(m); };
 
 export function ghRefWrites(cmd, opts = {}) {
   const isProtected = opts.protectedRe || DEFAULT_PROTECTED; const out = [];

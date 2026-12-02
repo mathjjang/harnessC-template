@@ -190,23 +190,47 @@ export function gitDirPath(abs, { root, gitCommon }) {
   return false;
 }
 /** 경로 낱말을 정적으로 푼다 — 못 풀면 null(명령 치환 · 백틱 · 글롭 * ? [ ] · 중괄호 · 남은 $ · %VAR%). base 기준 절대 경로 */
-export function staticPath(word, { root, base, home }) {
+/** 명령 밖에서 정해진 환경 변수 중 경로로 풀어도 되는 것(#40 후속 P3 오탐 — $env:TEMP · %TEMP% · $GITHUB_OUTPUT …). 명령 안에서 다시 정하면(이름=) 풀지 않는다 */
+const ENV_PATHS = ['TEMP', 'TMP', 'TMPDIR', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY', 'GITHUB_ENV', 'GITHUB_PATH', 'APPDATA', 'LOCALAPPDATA'];
+export function staticPath(word, { root, base, home, cmd = '', env = process.env }) {
   let p = String(word).replace(/^["']|["']$/g, '');
   p = p.replace(/^\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)/, () => root).replace(/^(\$\(\s*pwd\s*\)|\$\{PWD\}|\$PWD\b|\$pwd\b)/, () => base);
+  p = p.replace(/\$\(\s*date(\s+[+'"][^)/\\]*)?\s*\)/g, 'DATE');   // 날짜를 붙인 로그 이름 — date 출력에는 경로 구분자가 없다(형식에 / \ 가 없을 때만)
+  for (const n of ENV_PATHS) {
+    if (!env[n] || new RegExp(`(^|[\\s;&|(])(export\\s+|set\\s+|\\$env:)?${n}\\s*=`, 'i').test(cmd)) continue;
+    p = p.replace(new RegExp(`^(\\$env:${n}\\b|%${n}%|\\$\\{${n}\\}|\\$${n}\\b)`, 'i'), () => env[n]);
+  }
   p = expandHome(p, home);
   if (/[$`*?[\]{}]|%[A-Za-z_]\w*%/.test(p)) return null;
   return resolve(base, p);
 }
-export function judgeGitInternal(cmd, { root, cwd, gitCommon, home }) {
+/** for 변수 in 값들; — 변수 → 값 목록(글롭 · 치환이 든 값은 넣지 않는다) */
+function forLoopVars(cmd) {
+  const m = {}; for (const f of String(cmd || '').matchAll(/(?:^|[;&|(]\s*)for\s+([A-Za-z_]\w*)\s+in\s+([^;\n]+?)\s*;\s*do\b/g)) { const vals = f[2].match(/"[^"]*"|'[^']*'|\S+/g) || []; m[f[1]] = vals.map((v) => v.replace(/^["']|["']$/g, '')); }
+  return m;
+}
+/** 경로 낱말에 for 변수가 있으면 값마다 펼친다 */
+function expandLoop(p, vars) {
+  const names = Object.keys(vars).filter((n) => new RegExp(`\\$\\{?${n}\\}?(?![A-Za-z0-9_])`).test(p)); if (!names.length) return [p];
+  let out = [p]; for (const n of names) out = out.flatMap((q) => vars[n].map((v) => q.replace(new RegExp(`\\$\\{?${n}\\}?(?![A-Za-z0-9_])`, 'g'), () => v)));
+  return out;
+}
+export function judgeGitInternal(cmd, { root, cwd, gitCommon, home, env = process.env }) {
   // 판정은 쓰기 「도구」가 아니라 쓰기 「대상 경로」로(#40 리뷰어9 — 도구 이름 목록 쫓기는 끝이 없다):
   //  ① 리다이렉션 · tee · 쓰기 동사 · 인터프리터 안 경로의 대상을 작업 폴더와 명령 안 cd · pushd · Set-Location 대상(누적) 모두에서 풀어, 이 저장소 git 폴더 · 전역 설정이면 동사와 상관없이 거부
   //  ② 쓰기 요소가 있는 명령에 .git 경로가 나오고 그것이 이 저장소 안으로 풀리거나 못 풀리면(변수 · 치환) 보수 거부 — `cd .git && printf … >> config`
   const writes = hasWriter(cmd);
   // ③ 마지막 판 규칙(#40 리뷰): 쓰기 요소가 있는 명령에서 cd 대상이나 쓰기 대상을 정적으로 못 풀면(명령 치환 · 글롭 · 변수 · 이스케이프) 무조건 거부 — 이름 목록을 쫓지 않는다.
   //    풀 수 있는 것: ~ · $HOME · %USERPROFILE% · $PWD · $(pwd) · $(git rev-parse --show-toplevel) · $null · /dev/null
-  const bases = [cwd || root]; let unknownCd = '';
-  for (const m of String(cmd || '').matchAll(/(?:^|[;&|(]\s*)(?:cd|pushd|Set-Location|sl|chdir)\s+("[^"]+"|'[^']+'|[^\s;&|()]+)/gi)) {
-    const sp = staticPath(m[1], { root, base: bases[bases.length - 1], home }); if (sp === null) { unknownCd = m[1]; continue; } bases.push(sp);
+  const bases = [cwd || root]; let unknownCd = ''; const vars = forLoopVars(cmd);
+  // cd · pushd · Push-Location · Set-Location · env -C/--chdir — 이어 붙인 따옴표(".g""it" · '.g'it)는 한 낱말로 합치고, 역슬래시는 두 뜻(Windows 구분자 · bash 이스케이프) 모두로 푼다
+  const cdRe = /(?:^|[;&|(]\s*)(?:(?:cd|pushd|popd|Push-Location|Set-Location|sl|chdir)\s+(?:-Path\s+|-LiteralPath\s+)?|env\s+(?:-\S+\s+)*?(?:-C\s*|--chdir[=\s]))((?:"[^"]*"|'[^']*'|[^\s;&|()"'])+)/gi;
+  for (const m of String(cmd || '').matchAll(cdRe)) {
+    const word = m[1].replace(/"([^"]*)"|'([^']*)'/g, (x, a, b) => a ?? b);   // 따옴표 조각을 합친다
+    const forms = /\\/.test(word) ? [word.replace(/\\/g, '/'), word.replace(/\\(.)/g, '$1')] : [word];
+    const prev = bases[bases.length - 1]; let any = false;
+    for (const f of forms) for (const e of expandLoop(f, vars)) { const sp = staticPath(e, { root, base: prev, home, cmd, env }); if (sp === null) { unknownCd = m[1]; continue; } bases.push(sp); any = true; }
+    if (!any && !unknownCd) unknownCd = m[1];
   }
   const ours = (abs) => gitConfigFileKind(abs, { root, gitCommon, home }) || gitHookFile(abs, { root, gitCommon }) || gitDirPath(abs, { root, gitCommon });
   const why = (p) => `git 폴더 · 설정 파일(${p})을 셸 명령으로 쓰지 않는다 — 리다이렉션 · 인터프리터 · PowerShell · cp/chmod/rm 어느 꼴이든 게이트가 사람 모르게 꺼진다(#37 · #40 리뷰). 한 명령에만 필요하면 \`git -c 키=값 …\`, 꼭 바꿔야 하면 사람이 직접`;
@@ -214,8 +238,10 @@ export function judgeGitInternal(cmd, { root, cwd, gitCommon, home }) {
   if (writes && unknownCd) return unknownWhy(unknownCd, 'cd 대상');
   for (const p of [...writeTargets(cmd), ...verbTargets(cmd), ...gitInternalWrites(cmd)]) {
     if (/^(\$null|\/dev\/(null|stderr|stdout)|nul|&\d)$/i.test(p)) continue;
-    const sp = staticPath(p, { root, base: cwd || root, home }); if (sp === null) return unknownWhy(p, '쓰기 대상');
-    for (const b of bases) { if (ours(resolve(b, staticPath(p, { root, base: b, home }) ?? p))) return why(p); }
+    for (const e of expandLoop(p, vars)) {
+      const sp = staticPath(e, { root, base: cwd || root, home, cmd, env }); if (sp === null) return unknownWhy(p, '쓰기 대상');
+      for (const b of bases) { if (ours(staticPath(e, { root, base: b, home, cmd, env }) ?? resolve(b, e))) return why(p); }
+    }
   }
   if (writes) for (const m of gitMentions(cmd)) {
     if (/[$%`]|\$\(/.test(m)) return why(m) + ' — 경로를 풀 수 없어 보수 거부';
@@ -316,6 +342,17 @@ if (process.argv.includes('--self-test')) {
     ['cd $HOME && echo x > a.txt', null], ['cd ~ && ls > /tmp/x', null], ['cd "$(git rev-parse --show-toplevel)" && npm run build > .scratch/b.log', null], ['npm run build > build.log 2>&1', null],
     ['for f in src/*.ts; do cat $f; done > .scratch/all.txt', null], ['cp src/*.ts .scratch/x/', null], ['make > /dev/null', null], ['echo x > $null', null], ['cd $PWD/src && echo x > out.txt', null], ['cd src && cat *.ts', null],
   );
+  // #40 후속 — 실행만 하는 스크립트 · 2>&1은 쓰기 아님 / 따옴표 · 역슬래시 cd · Push-Location · env -C / 알려진 환경 변수 · 날짜 로그 · for 루프는 풀어서 판정
+  const genv = { TEMP: resolve('/t'), GITHUB_OUTPUT: resolve('/gh/out') }; const gctxE = { ...gctx, env: genv };
+  const fcases2 = [
+    ['node .git/agentteam/bin/team.mjs inbox 2>&1', null], ['node .git/agentteam/bin/team.mjs inbox > .scratch/x.txt', null], [`node "${R}/.git/agentteam/bin/team.mjs" inbox 2>&1`, null],
+    ['.git/agentteam/bin/team inbox > /dev/null', null], ['python .git/tools/x.py > .scratch/o.txt', null],
+    ['node .git/agentteam/bin/team.mjs inbox > .git/config', 'deny'], ['node -e "1" .git/x > .git/hooks/pre-push', 'deny'],
+    ['cd ".g""it" && echo x > config', 'deny'], ["cd '.g'it && echo x > config", 'deny'], ['cd .\\git && echo x > config', 'deny'], ['Push-Location .git; echo x > config', 'deny'], ['env -C .git sh -c "echo" > config', 'deny'],
+    ['echo x > $env:TEMP/a.txt', null], ['echo x > %TEMP%\\a.txt', null], ['echo ok >> $GITHUB_OUTPUT', null], ['TEMP=.git; echo x > $TEMP/config', 'deny'],
+    ['npm test > .scratch/test-$(date +%F).log', null], ['npm test > logs/$(date +%F/../x).log', 'deny'], ['for f in a b; do echo x > .scratch/$f.log; done', null], ['for f in config x; do echo x > .git/$f; done', 'deny'], ['for f in $(ls); do echo x > $f; done', 'deny'],
+  ];
+  for (const [c, want] of fcases2) { const got = judgeGitInternal(c, gctxE) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL #40 후속 ${c}: want ${want} got ${got} (${judgeGitInternal(c, gctxE)})`); } }
   for (const [c, want] of tcases) { const got = judgeGitInternal(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 폴더 쓰기 대상 ${c}: want ${want} got ${got}`); } }
   // 「.git」 글자가 없는 git 폴더(common dir이 r.git) — 보수 규칙이 못 보고 쓰기 대상 경로 풀기(cd 추적 · 동사 대상)만 잡는다
   { const bctx = { ...gctx, root: resolve('/srv/wt'), cwd: resolve('/srv/wt'), gitCommon: resolve('/srv/r.git') }; const B = resolve('/srv/r.git').replace(/\\/g, '/');
@@ -359,7 +396,7 @@ if (process.argv.includes('--self-test')) {
       if (defaultCoreDiffers(tg, 'no-such-rev', tg)) { fail++; console.error('FAIL defaultCoreDiffers 없는 판을 다르다고 봄'); } } catch (e) { fail++; console.error('FAIL defaultCoreDiffers 예외 ' + e.message); } rmSync(tg, { recursive: true, force: true }); }
   for (const [c, want] of rcases) { const got = judgeGitOutput(c, gctxR) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 되돌리기 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxR)})`); } }
   for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctx)})`); } }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 12)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · #40 후속 ${fcases2.length} · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 12)`);
   process.exit(fail ? 1 : 0);
 }
 
