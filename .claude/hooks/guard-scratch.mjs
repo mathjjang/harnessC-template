@@ -134,11 +134,14 @@ export function gitHookFile(abs, { root, gitCommon }) {
  * git이 쓰는 출력 경로(O64 — --output · format-patch -o · archive -o · bundle create · worktree add · clone · init)를 판정한다.
  * 저장소 밖이면 OS 임시 폴더 · 세션 scratchpad만 허용 · 저장소 안이면 코어 경로(CORE_PATHS) · .git 아래 거부, 나머지는 judge(임시 이름 · 새 루트 항목 · 고정 폴더)와 같은 규칙.
  */
-/** 그 판의 코어가 HEAD와 다른가 — git diff --quiet <판> HEAD -- 코어 경로(0 같음 · 1 다름). 판을 못 찾는 등 다른 실패는 다르지 않다고 본다(git이 스스로 실패한다) */
+/** 그 판의 코어가 HEAD와 다른가 — git diff --quiet <판> HEAD -- 코어 경로. 0(같음)만 같다, 그 밖(1 다름 · 128 판 없음 …)은 다르다(fail-closed) */
 export function defaultCoreDiffers(root, rev, base) {
   const r = runResult('git', ['diff', '--quiet', rev, 'HEAD', '--', ...CORE_PATHS], { cwd: base || root, quiet: true });
-  return r.status === 1;
+  return r.status !== 0;   // 0(같음)만 허용 — 1(다름) · 128(판이 아직 없음) · 그 밖은 모두 다르다고 본다(fail-closed · #43 재확인 2: 판정 때 없던 판을 통과시켰다)
 }
+/** 같은 명령줄에서 ref를 만들거나 옮기는 꼴 — 판정 때 그 판은 아직 없다(#43 재확인 2) */
+const REF_MAKING = /\bgit\b[^;&|\n]*?\s(branch|tag|fetch|pull|update-ref|stash|worktree\s+add)\b|\bgit\b[^;&|\n]*?\s(checkout\s+-[bB]|switch\s+-[cC])\b/;
+const DYNAMIC_REF = /^(FETCH_HEAD|ORIG_HEAD|MERGE_HEAD|CHERRY_PICK_HEAD|REBASE_HEAD|AUTO_MERGE|stash(@\{.*\})?|@\{.*\})$/i;
 export function judgeGitOutput(cmd, ctx) {
   const { root, cwd, home, scratchpad, gitCommon } = ctx;
   const tmpOk = (abs) => inside(abs, tmpdir()) || (scratchpad && inside(abs, scratchpad));
@@ -156,6 +159,8 @@ export function judgeGitOutput(cmd, ctx) {
     const abs = resolve(base, expandHome(t.path, home));
     if (t.kind === 'revreset') {   // reset --hard <판> · read-tree -u <판> — 대상 판의 코어가 지금(HEAD)과 다를 때만 거부(#43 리뷰 P2 · 같은 코어면 평범한 되돌리기)
       if (/[$`%]/.test(t.path)) return `${t.why} ${t.path} — 대상 판을 정적으로 풀 수 없다(변수 · 치환). 판을 그대로 적는다 (#43 리뷰)`;
+      if (/^(HEAD|@)$/i.test(t.path)) continue;   // 지금 판 — 바뀌는 것이 없다
+      if (DYNAMIC_REF.test(t.path) || REF_MAKING.test(cmd)) return `${t.why} ${t.path} — 같은 명령에서 만들거나 받은 판(branch · tag · fetch · update-ref · stash · FETCH_HEAD …)으로는 되돌리지 않는다: 판정 때 그 판의 코어를 볼 수 없다. 판을 먼저 만든 뒤 따로 (#43 재확인 2)`;
       const differs = (ctx.coreDiffers || defaultCoreDiffers)(root, t.path, base);
       if (differs) return `${t.why} ${t.path} — 그 판의 코어(${CORE_PATHS.slice(0, 2).join(' · ')} …)가 지금과 다르다: 코어까지 되돌린다. 제품 파일만 되돌리려면 git restore --source=${t.path} -- <제품 경로> (#43 리뷰)`;
       continue;
@@ -352,11 +357,16 @@ if (process.argv.includes('--self-test')) {
     ['git checkout-index -a -f --prefix=/elsewhere/out/', 'deny'], ['git checkout-index --prefix=../x/ -a', 'deny'], ['git checkout-index -a --prefix=.claude/hooks/x-', 'deny'],
     ['git reset --hard v0.4.19', 'deny'], ['git read-tree -u --reset v0.4.19', 'deny'], ['git read-tree -m -u v0.4.19', 'deny'], ['git reset --hard $REV', 'deny'], ['git restore --staged --worktree AGENTS.md', 'deny'],
     ['git reset --hard HEAD~1', null], ['git reset --hard', null], ['git restore --staged AGENTS.md', null], ['git restore -S .harness/HARNESS.md', null], ['git checkout-index -a --prefix=.scratch/exp/', null], ['git read-tree HEAD', null],
+    // 재확인 2 — 같은 명령에서 만든 판 · 받은 판(FETCH_HEAD …)으로 되돌리기 · restore -S -s 옛판 코어 · checkout-index -f 코어
+    ['git branch old HEAD~40 && git reset --hard old', 'deny'], ['git tag t1 HEAD~9; git reset --hard t1', 'deny'], ['git fetch origin && git reset --hard FETCH_HEAD', 'deny'], ['git reset --hard ORIG_HEAD', 'deny'],
+    ['git update-ref refs/heads/x HEAD~3 && git read-tree -u --reset x', 'deny'], ['git stash && git reset --hard stash@{0}', 'deny'], ['git checkout -b tmp HEAD~5 && git reset --hard tmp', 'deny'],
+    ['git restore -S -s HEAD~3 AGENTS.md', 'deny'], ['git restore -Ss HEAD~3 .harness/HARNESS.md', 'deny'], ['git checkout-index -f -- AGENTS.md', 'deny'], ['git checkout-index -a -f', 'deny'], ['git checkout-index -af', 'deny'],
+    ['git reset --hard HEAD', null], ['git fetch origin', null], ['git checkout-index -f -- src/a.ts', null], ['git restore -S -s HEAD~3 src/a.ts', null],
   ];
   { const { mkdtempSync, rmSync, writeFileSync: wf, mkdirSync: md } = await import('node:fs'); const tg = mkdtempSync(join(tmpdir(), 'gs-core-')); const G = (args) => runGit(tg, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { quiet: true });
     try { G(['init', '-q']); md(join(tg, '.harness'), { recursive: true }); wf(join(tg, '.harness', 'HARNESS.md'), 'v1'); wf(join(tg, 'a.ts'), '1'); G(['add', '-A']); G(['commit', '-q', '-m', '1']); wf(join(tg, 'a.ts'), '2'); G(['commit', '-q', '-am', '2']); wf(join(tg, '.harness', 'HARNESS.md'), 'v2'); G(['commit', '-q', '-am', '3']);
       if (!defaultCoreDiffers(tg, 'HEAD~2', tg) || defaultCoreDiffers(tg, 'HEAD', tg)) { fail++; console.error('FAIL defaultCoreDiffers 실제 git'); }
-      if (defaultCoreDiffers(tg, 'no-such-rev', tg)) { fail++; console.error('FAIL defaultCoreDiffers 없는 판을 다르다고 봄'); } } catch (e) { fail++; console.error('FAIL defaultCoreDiffers 예외 ' + e.message); } rmSync(tg, { recursive: true, force: true }); }
+      if (!defaultCoreDiffers(tg, 'no-such-rev', tg)) { fail++; console.error('FAIL defaultCoreDiffers 없는 판을 같다고 봄(fail-closed가 아님)'); } } catch (e) { fail++; console.error('FAIL defaultCoreDiffers 예외 ' + e.message); } rmSync(tg, { recursive: true, force: true }); }
   for (const [c, want] of rcases) { const got = judgeGitOutput(c, gctxR) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 되돌리기 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxR)})`); } }
   for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctx)})`); } }
   console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 12)`);
