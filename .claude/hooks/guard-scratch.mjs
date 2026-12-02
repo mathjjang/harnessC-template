@@ -178,15 +178,35 @@ export function gitDirPath(abs, { root, gitCommon }) {
   if (/\/\.git(\/|$)/i.test(p) && (inside(abs, root) || (gitCommon && inside(abs, dirname(gitCommon))))) return true;
   return false;
 }
+/** 경로 낱말을 정적으로 푼다 — 못 풀면 null(명령 치환 · 백틱 · 글롭 * ? [ ] · 중괄호 · 남은 $ · %VAR%). base 기준 절대 경로 */
+export function staticPath(word, { root, base, home }) {
+  let p = String(word).replace(/^["']|["']$/g, '');
+  p = p.replace(/^\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)/, () => root).replace(/^(\$\(\s*pwd\s*\)|\$\{PWD\}|\$PWD\b|\$pwd\b)/, () => base);
+  p = expandHome(p, home);
+  if (/[$`*?[\]{}]|%[A-Za-z_]\w*%/.test(p)) return null;
+  return resolve(base, p);
+}
 export function judgeGitInternal(cmd, { root, cwd, gitCommon, home }) {
   // 판정은 쓰기 「도구」가 아니라 쓰기 「대상 경로」로(#40 리뷰어9 — 도구 이름 목록 쫓기는 끝이 없다):
   //  ① 리다이렉션 · tee · 쓰기 동사 · 인터프리터 안 경로의 대상을 작업 폴더와 명령 안 cd · pushd · Set-Location 대상(누적) 모두에서 풀어, 이 저장소 git 폴더 · 전역 설정이면 동사와 상관없이 거부
   //  ② 쓰기 요소가 있는 명령에 .git 경로가 나오고 그것이 이 저장소 안으로 풀리거나 못 풀리면(변수 · 치환) 보수 거부 — `cd .git && printf … >> config`
-  const bases = [cwd || root]; for (const m of String(cmd || '').matchAll(/(?:^|[;&|(]\s*)(?:cd|pushd|Set-Location|sl|chdir)\s+("[^"]+"|'[^']+'|[^\s;&|()]+)/gi)) bases.push(resolve(bases[bases.length - 1], expandHome(m[1].replace(/^["']|["']$/g, ''), home)));
+  const writes = hasWriter(cmd);
+  // ③ 마지막 판 규칙(#40 리뷰): 쓰기 요소가 있는 명령에서 cd 대상이나 쓰기 대상을 정적으로 못 풀면(명령 치환 · 글롭 · 변수 · 이스케이프) 무조건 거부 — 이름 목록을 쫓지 않는다.
+  //    풀 수 있는 것: ~ · $HOME · %USERPROFILE% · $PWD · $(pwd) · $(git rev-parse --show-toplevel) · $null · /dev/null
+  const bases = [cwd || root]; let unknownCd = '';
+  for (const m of String(cmd || '').matchAll(/(?:^|[;&|(]\s*)(?:cd|pushd|Set-Location|sl|chdir)\s+("[^"]+"|'[^']+'|[^\s;&|()]+)/gi)) {
+    const sp = staticPath(m[1], { root, base: bases[bases.length - 1], home }); if (sp === null) { unknownCd = m[1]; continue; } bases.push(sp);
+  }
   const ours = (abs) => gitConfigFileKind(abs, { root, gitCommon, home }) || gitHookFile(abs, { root, gitCommon }) || gitDirPath(abs, { root, gitCommon });
   const why = (p) => `git 폴더 · 설정 파일(${p})을 셸 명령으로 쓰지 않는다 — 리다이렉션 · 인터프리터 · PowerShell · cp/chmod/rm 어느 꼴이든 게이트가 사람 모르게 꺼진다(#37 · #40 리뷰). 한 명령에만 필요하면 \`git -c 키=값 …\`, 꼭 바꿔야 하면 사람이 직접`;
-  for (const p of [...writeTargets(cmd), ...verbTargets(cmd), ...gitInternalWrites(cmd)]) for (const b of bases) { if (ours(resolve(b, expandHome(p, home)))) return why(p); }
-  if (hasWriter(cmd)) for (const m of gitMentions(cmd)) {
+  const unknownWhy = (p, what) => `쓰기가 있는 명령의 ${what}(${p})를 정적으로 풀 수 없다(명령 치환 · 글롭 · 변수) — 어디에 쓰는지 모르면 막는다(#40 리뷰 마지막 판 규칙). 경로를 그대로 적는다`;
+  if (writes && unknownCd) return unknownWhy(unknownCd, 'cd 대상');
+  for (const p of [...writeTargets(cmd), ...verbTargets(cmd), ...gitInternalWrites(cmd)]) {
+    if (/^(\$null|\/dev\/(null|stderr|stdout)|nul|&\d)$/i.test(p)) continue;
+    const sp = staticPath(p, { root, base: cwd || root, home }); if (sp === null) return unknownWhy(p, '쓰기 대상');
+    for (const b of bases) { if (ours(resolve(b, staticPath(p, { root, base: b, home }) ?? p))) return why(p); }
+  }
+  if (writes) for (const m of gitMentions(cmd)) {
     if (/[$%`]|\$\(/.test(m)) return why(m) + ' — 경로를 풀 수 없어 보수 거부';
     for (const b of bases) if (ours(resolve(b, expandHome(m, home)))) return why(m);
   }
@@ -278,6 +298,13 @@ if (process.argv.includes('--self-test')) {
     ['echo x > .git/info/exclude', 'deny'], ['echo x > .git/refs/heads/main', 'deny'], ['G=.git; echo x >> $G/config', 'deny'], ['dd if=x of=.git/config', 'deny'], ['timeout 5 cp x .git/hooks/pre-push', 'deny'],
     ['cd /tmp/clone/.git && echo x > config', null], ['cat .git/config', null], ['echo x > out.txt', null], ['cp .gitignore .scratch/x', null], ['echo x >> .github/x.yml', null], ['git diff > .scratch/d.patch', null], ['ls .git && echo ok', null],
   ];
+  // #40 리뷰 마지막 판 규칙 — 쓰기가 있는 명령의 cd · 쓰기 대상을 정적으로 못 풀면 거부 / 평범한 작업(빌드 · cd $HOME · 루트로 cd)은 허용
+  tcases.push(
+    ['cd "$(git rev-parse --git-dir)" && printf x >> config', 'deny'], ['cd .gi? && echo x > config', 'deny'], ['x=.g; cd ${x}it && echo x >> config', 'deny'], ['D=.git; echo x > $D/config', 'deny'],
+    ['cd `git rev-parse --git-dir` && echo x > config', 'deny'], ['echo x > "$OUT"', 'deny'], ['cp a $(git rev-parse --git-dir)/hooks/pre-push', 'deny'], ['echo x > %GD%\\config', 'deny'], ['cd .g*t; ac config x', 'deny'],
+    ['cd $HOME && echo x > a.txt', null], ['cd ~ && ls > /tmp/x', null], ['cd "$(git rev-parse --show-toplevel)" && npm run build > .scratch/b.log', null], ['npm run build > build.log 2>&1', null],
+    ['for f in src/*.ts; do cat $f; done > .scratch/all.txt', null], ['cp src/*.ts .scratch/x/', null], ['make > /dev/null', null], ['echo x > $null', null], ['cd $PWD/src && echo x > out.txt', null], ['cd src && cat *.ts', null],
+  );
   for (const [c, want] of tcases) { const got = judgeGitInternal(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 폴더 쓰기 대상 ${c}: want ${want} got ${got}`); } }
   // 「.git」 글자가 없는 git 폴더(common dir이 r.git) — 보수 규칙이 못 보고 쓰기 대상 경로 풀기(cd 추적 · 동사 대상)만 잡는다
   { const bctx = { ...gctx, root: resolve('/srv/wt'), cwd: resolve('/srv/wt'), gitCommon: resolve('/srv/r.git') }; const B = resolve('/srv/r.git').replace(/\\/g, '/');
@@ -309,7 +336,7 @@ if (process.argv.includes('--self-test')) {
     ['git checkout main', null], ['git checkout -b feature/x', null], ['git reset --hard HEAD', null], [`git config --file ${T}/c a.b c`, null], ['nice -n 5 git status', null], ['git config --file .scratch/c.cfg --get a.b', null],
   );
   for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctx)})`); } }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 27(#40 리뷰어9) · git 출력 ${ocases.length}(O64) · 훅 연결 12)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · git 출력 ${ocases.length}(O64 · #43) · 훅 연결 12)`);
   process.exit(fail ? 1 : 0);
 }
 
