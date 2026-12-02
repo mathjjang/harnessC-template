@@ -11,7 +11,7 @@
 // 설정: harness.yaml `scratch:` 또는 .harness/scripts/clutter-config.json (없으면 기본값). 우회 플래그 없음 — 갈 곳을 바꾸는 것이 시정이다.
 // 자기 검사: node .claude/hooks/guard-scratch.mjs --self-test
 import { existsSync, readFileSync } from 'node:fs';
-import { git as runGit } from '../../.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { git as runGit, gitPaths } from '../../.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +36,7 @@ function loadConfig(root) {
   return cfg;
 }
 function trackedRoot(root) {
-  try { return new Set(runGit(root, ['-c', 'core.quotepath=false', 'ls-files', '--cached', '--others', '--exclude-standard'], { quiet: true, raw: true }).split('\n').filter(Boolean).map((p) => p.split('/')[0])); } catch { return new Set(); }
+  try { return new Set(gitPaths(root, ['ls-files', '--cached', '--others', '--exclude-standard'], { quiet: true }).map((p) => p.split('/')[0])); } catch { return new Set(); }
 }
 
 /** 경로 하나를 판정한다. 반환 null = 허용, 문자열 = 거부 사유 */
