@@ -135,10 +135,10 @@ export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np
   const idAt = showAt.blob ?? ((sha, f) => showAt(sha, f));   // 실제 이력: git blob id(없음도 값) · 픽스처: 원문
   let differ;
   if (showAt.treeDiff) {
-    // 실제 git(#47 재확인 2 — PM 결정 · 내용 기준): 판정 커밋 트리와 HEAD 트리가 다른 제품 경로마다, HEAD 내용(blob)이 base 트리의 같은 경로 blob과 같으면 「base에서 온 것」으로 빼고
+    // 실제 git(#47 재확인 2 · 3 — PM 결정 · 내용 기준): 판정 커밋 트리와 HEAD 트리가 다른 제품 경로마다, base가 그 경로를 실제로 바꿨고(merge-base blob ≠ base blob) HEAD 내용이 base와 같을 때만 「base에서 온 것」으로 빼고
     //   나머지는 판정 뒤 변경 — 이력 모양(ff · 첫 부모 뒤집기 · evil merge · 옆 브랜치)과 무관. 트리 차이를 못 읽으면 막는다(fail-closed)
     const td = showAt.treeDiff(commits[at].sha, headSha);
-    differ = td === null ? ['(트리 차이를 읽지 못함)'] : product(td).filter((f) => !(showAt.baseBlobs ? showAt.baseBlobs(f) : []).includes(idAt(headSha, f)));
+    differ = td === null ? ['(트리 차이를 읽지 못함)'] : product(td).filter((f) => !(showAt.fromBase && showAt.fromBase(commits[at].sha, headSha, f)));
   } else {   // 픽스처(커밋 목록만): 판정 뒤 커밋이 건드린 경로의 내용 비교
     const touched = [...new Set(later.flatMap((c) => product(c.files)))];
     differ = touched.filter((f) => idAt(commits[at].sha, f) !== idAt(headSha, f));
@@ -229,7 +229,14 @@ export function commitHistory(root, ranges, bases) {
   // 두 판의 트리 차이(경로) — 실패하면 null(afterVerdict가 막는다 · fail-closed)
   showAt.treeDiff = (a, b) => { const r = gx(['diff', '-z', '--no-renames', '--name-only', a, b], root); return r.ok ? r.out.split('\0').filter(Boolean) : null; };
   showAt.head = (gx(['rev-parse', 'HEAD'], root).out || '').trim();
-  showAt.baseBlobs = (path) => okBases.map((b) => showAt.blob(b, path));
+  // 「base에서 온 것」(#47 재확인 3 — PM 결정): base가 그 경로를 실제로 바꿨을 때만 — merge-base(판정 커밋, base)의 blob ≠ base blob 이고 HEAD blob == base blob.
+  //   base가 안 바꾼 경로를 base 내용으로 되돌린 꼴(git restore --source=main -- <구현 파일>)은 판정 뒤 변경이다. merge-base를 못 구하면 base에서 온 것이 아니다(fail-closed)
+  const mbCache = new Map();
+  showAt.fromBase = (atSha, headSha, path) => okBases.some((b) => {
+    const key = `${atSha} ${b}`; if (!mbCache.has(key)) { const r = gx(['merge-base', atSha, b], root); mbCache.set(key, r.ok ? r.out.trim() : ''); }
+    const mb = mbCache.get(key); if (!mb) return false;
+    const bb = showAt.blob(b, path); return showAt.blob(mb, path) !== bb && showAt.blob(headSha, path) === bb;
+  });
   return { commits, showAt };
 }
 
@@ -571,6 +578,25 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
         G3(['reset', '-q', '--hard', before]); G3(['switch', '-q', 'main']); G3(['merge', '-q', '--no-edit', 'side2~1']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--ff-only', 'side2']);
         if (AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 P1 main에 이미 있는 내용(같은 blob)을 판정 뒤 변경으로 봄: ' + AV3().join(' | '));
       } catch (e) { fails.push('O68 시험 예외 ' + String(e.stderr || e.message).split('\n')[0]); } finally { rmSync(g3, { recursive: true, force: true }); } }
+    // #47 재확인 3 — 판정 뒤 git restore --source=main -- <구현 파일>로 리뷰된 변경을 base 내용으로 되돌림 → 거부(base가 그 경로를 안 바꿈) · 진짜 main 변경 받기 → 통과
+    { const g4 = mkdtempSync(join(tmpdir(), 'ci-47r3-')); const G4 = (args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: g4, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const RP4 = 'docs/features/FDR-260101-ok/fdr.md'; const W4 = (p, c) => { mkdirSync(dirname(join(g4, p)), { recursive: true }); writeFileSync(join(g4, p), c); };
+      const AV4 = () => { const h = commitHistory(g4, ['main..HEAD']); return afterVerdict(h.commits, RP4, false, h.showAt).some((x) => /판정 뒤/.test(x)); };
+      try {
+        G4(['init', '-q', '-b', 'main']); W4('src/a/a.ts', '1\n'); W4('src/a/c.ts', '1\n'); W4(RP4, readFileSync(join(t, RP), 'utf8').replace('- 판정: 통과', '- 판정: 통과 | 재작업 | 조건부')); G4(['add', '-A']); G4(['commit', '-q', '-m', 'base']);
+        G4(['switch', '-q', '-c', 'fdr/FDR-260101-ok']); W4('src/a/a.ts', 'reviewed\n'); W4('src/a/b.ts', 'new\n'); G4(['add', '-A']); G4(['commit', '-q', '-m', 'impl']);
+        W4(RP4, readFileSync(join(t, RP), 'utf8')); W4('docs/features/FDR-260101-ok/evidence/review/r1.md', '- 통과\n'); G4(['add', '-A']); G4(['commit', '-q', '-m', 'verdict']); const v = G4(['rev-parse', 'HEAD']).trim();
+        G4(['restore', '--source=main', '--', 'src/a/a.ts']); G4(['commit', '-q', '-am', 'restore-from-main']);
+        if (!AV4()) fails.push('#47 재확인 3 판정 뒤 restore --source=main으로 구현 파일을 되돌렸는데 통과(base가 안 바꾼 경로)');
+        { // base 참조가 이 이력과 무관(merge-base 없음 — 고아 판)이면 내용이 같아도 base에서 온 것이 아니다(fail-closed)
+          const cur = G4(['rev-parse', 'HEAD']).trim(); G4(['switch', '-q', '--orphan', 'orphan']); W4('src/a/a.ts', '1\n'); G4(['add', '--', 'src/a/a.ts']); G4(['commit', '-q', '-m', 'orphan']); G4(['clean', '-fdq']); G4(['switch', '-q', '-f', 'fdr/FDR-260101-ok']);
+          const h = commitHistory(g4, [`${v}~2..HEAD`], ['orphan']); if (!afterVerdict(h.commits, RP4, false, h.showAt).some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 3 merge-base 없는 base 참조의 같은 내용을 base에서 온 것으로 봄');
+          if (G4(['rev-parse', 'HEAD']).trim() !== cur) fails.push('#47 재확인 3 시험 준비: HEAD가 바뀜'); }
+        G4(['reset', '-q', '--hard', v]); G4(['rm', '-q', 'src/a/b.ts']); G4(['commit', '-q', '-m', 'drop-new-file']);
+        if (!AV4()) fails.push('#47 재확인 3 판정 뒤 새 파일을 지워 base 상태(없음)로 만들었는데 통과');
+        G4(['reset', '-q', '--hard', v]); G4(['switch', '-q', 'main']); W4('src/a/c.ts', 'main-change\n'); G4(['commit', '-q', '-am', 'main-c']); G4(['switch', '-q', 'fdr/FDR-260101-ok']); G4(['merge', '-q', '--no-edit', 'main']);
+        if (AV4()) fails.push('#47 재확인 3 진짜 main 변경(merge-base 뒤 base가 바꾼 경로)을 받았는데 판정 뒤 변경으로 봄');
+      } catch (e) { fails.push('#47 재확인 3 시험 예외 ' + String(e.stderr || e.message).split('\n')[0]); } finally { rmSync(g4, { recursive: true, force: true }); } }
     // N1·r3 R3-2 — run의 연결부(prCheck)가 base 쪽 harness.yaml을 읽는다: head만 등재한 pyproject.toml은 scope 밖, base에 등재된 뒤에는 면제
     const g2 = mkdtempSync(join(tmpdir(), 'ci-git2-')); const g2x = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g2, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
     try {
