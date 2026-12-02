@@ -50,7 +50,7 @@ export function record(root, id) {
   const main = existsSync(dir) ? ['manifest.yaml', 'fdr.md', 'rfc.md', 'request.md', 'brief.md'].map((f) => join(dir, f)).find(existsSync) : existsSync(file) ? file : null;
   if (!main) return null;
   const t = rd(main);
-  const status = yamlScalar(t, 'status') || (t.match(/^- 상태:\s*(\S+)/m) || [])[1] || '';
+  const status = yamlScalar(t, 'status').replace(/^["']|["']$/g, '') || (t.match(/^- 상태:\s*(\S+)/m) || [])[1] || '';   // 따옴표 · 줄 끝 주석 허용(O66)
   return { id, type: id.split('-')[0], path: existsSync(dir) ? dir : file, main, status, closed: /^(closed|abandoned|concluded)$/i.test(status) };
 }
 // git · gh · node는 인자 배열로(셸 없음 — lib/run.mjs · lint ㉔). 고정 명령은 문자열도 받는다(값을 끼워 넣지 않는다)
@@ -188,7 +188,7 @@ export function markShipped(wt, id, root = wt) {
   if (!/^FDR-/.test(id)) return false;
   const r = record(wt, id); if (!r || !/^(draft|in-progress)$/.test(r.status)) return false;
   const f = existsSync(join(r.path, 'manifest.yaml')) ? join(r.path, 'manifest.yaml') : join(r.path, 'fdr.md');
-  writeFileSync(f, rd(f).replace(/^status:\s*(draft|in-progress)\b/m, 'status: shipped').replace(/^updated:.*$/m, `updated: ${localDate()}`));
+  writeFileSync(f, rd(f).replace(/^status:\s*["']?(draft|in-progress)["']?(?=\s|$)/m, 'status: shipped').replace(/^updated:.*$/m, `updated: ${localDate()}`));
   const rel = relative(wt, f).split(sep).join('/');
   const paths = [rel];
   // 추적하는 생성물만 같이 커밋한다 — 두 *.generated.md는 로컬 전용(lib/generated-index.mjs · 커밋하면 브랜치끼리 충돌).

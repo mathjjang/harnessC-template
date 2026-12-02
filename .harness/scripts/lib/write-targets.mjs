@@ -458,7 +458,7 @@ export function gitOutputTargets(cmd, depth = 0) {
     if (sub === 'config') for (const w of gitConfigWrites(seg)) if (w.scope === 'file' && w.file) add(w.file, '--file');
     // checkout · restore · reset의 pathspec — 코어 경로 · 다른 판에서 전체 트리를 되돌리는가
     // 작업 트리 전체를 다른 판으로 — reset --hard/--merge/--keep <판> · read-tree -u --reset|-m <판>: 대상 판의 코어가 지금과 다를 때만 판정 쪽이 거부(#43 리뷰 P2 · 오탐 피함)
-    if (sub === 'reset' && pos.hard && pos.length && dashdash !== 0) push('revreset', pos[0], 'git reset --hard');
+    if (sub === 'reset' && pos.hard && dashdash !== 0) push('revreset', pos[0] ?? 'HEAD', 'git reset --hard');   // 판이 없으면 HEAD — HEAD를 먼저 옛판으로 옮긴 꼴을 작업 트리 대비로 잡는다(#43 재확인 3)
     if (sub === 'read-tree' && pos.rtUpdate && pos.rtReset && pos.length) push('revreset', pos[pos.length - 1], 'git read-tree -u');
     // checkout-index -f: 색인의 판으로 작업 트리를 덮는다 — 코어 pathspec · -a(전체)는 다른 판으로 되돌리기와 같이 본다(#43 재확인 2 P2)
     if (sub === 'checkout-index' && pos.force) { if (pos.all) push('restore', '.', 'git checkout-index -a -f', { source: true }); for (const p of pos) push('restore', p, 'git checkout-index -f', { source: true }); }
