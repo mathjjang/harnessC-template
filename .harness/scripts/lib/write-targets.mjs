@@ -258,6 +258,38 @@ export function gitInternalWrites(cmd) {
  * GitHub API로 ref를 덮거나 지우는 꼴(#37 리뷰 P2) — `gh api …/git/refs/…`에 PATCH(ref 옮기기) · DELETE(보호 브랜치 · v* 태그) · force=true,
  * `gh api graphql`의 updateRef · updateRefs(force: true). push를 거치지 않아 pre-push 훅이 못 본다. [{ text, why }]
  */
+/**
+ * 쓰기 동사의 대상(writeTargets 보조 — 목록은 보조일 뿐, 하한은 판정 쪽의 「.git 언급」 보수 규칙 · #40 리뷰어9):
+ * ac/Add-Content · sc/Set-Content · Tee-Object · Out-File(-Path/-FilePath/-LiteralPath 값 · 첫 위치 인자) · copy/xcopy/robocopy/Copy-Item/cp/mv/install/ln(마지막 위치 인자) ·
+ * curl(-o/--output) · wget(-O/--output-document · -P/--directory-prefix) · iwr/Invoke-WebRequest/irm/Invoke-RestMethod(-OutFile) · dd(of=)
+ */
+export function verbTargets(cmd) {
+  const out = []; const { segs, subs } = splitShell(String(cmd || ''));
+  for (const s of subs) out.push(...verbTargets(s));
+  for (const seg of segs) {
+    const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const w = raw.map(dequote);
+    let i = 0; while (w[i] && (/^[A-Za-z_]\w*=/.test(w[i]) || /^(env|command|exec|sudo|nohup|time|nice|timeout|stdbuf|xargs)$/i.test(w[i]))) { i++; while (w[i] && /^-/.test(w[i])) i++; if (/^(timeout)$/i.test(w[i - 1] || '') && /^\d/.test(w[i] || '')) i++; }
+    const head = (w[i] || '').split(/[\\/]/).pop().toLowerCase(); const args = w.slice(i + 1);
+    const val = (names) => { for (let k = 0; k < args.length; k++) { const a = args[k]; for (const n of names) { if (a.toLowerCase() === n.toLowerCase()) return args[k + 1]; if (a.toLowerCase().startsWith(n.toLowerCase() + '=')) return a.slice(n.length + 1); if (n.length === 2 && a.startsWith(n) && a.length > 2 && !a.startsWith('--')) return a.slice(2); } } return null; };
+    const pos = args.filter((a) => !a.startsWith('-'));
+    if (/^(ac|add-content|sc|set-content|tee-object|out-file)$/.test(head)) { const v = val(['-Path', '-FilePath', '-LiteralPath']) ?? pos[0]; if (v) out.push(v); }
+    else if (/^(copy|xcopy|robocopy|copy-item|move-item|cp|mv|install|ln|move)(\.exe)?$/.test(head)) { const v = val(['-Destination']) ?? pos[pos.length - 1]; if (v && pos.length >= 2) out.push(v); }
+    else if (/^curl(\.exe)?$/.test(head)) { const v = val(['-o', '--output']); if (v) out.push(v); }
+    else if (/^wget(\.exe)?$/.test(head)) { const v = val(['-O', '--output-document']) ?? val(['-P', '--directory-prefix']); if (v) out.push(v); }
+    else if (/^(iwr|invoke-webrequest|irm|invoke-restmethod)$/.test(head)) { const v = val(['-OutFile']); if (v) out.push(v); }
+    else if (/^dd(\.exe)?$/.test(head)) { const o = args.find((a) => /^of=/.test(a)); if (o) out.push(o.slice(3)); }
+  }
+  return out;
+}
+/** 명령에 나오는 .git 경로 언급(.git 마디를 가진 낱말 — .github · .gitignore 등은 아님). 판정 쪽이 풀어 이 저장소 안이거나 못 풀면(변수) 보수 거부 */
+export function gitMentions(cmd) {
+  const out = [];
+  for (const tok of String(cmd || '').split(/[\s"'`=,;()|&<>]+/)) { const t = tok.replace(/^[+@]/, ''); if (/(^|[\\/])\.git([\\/]|$)/i.test(t)) out.push(t); }
+  return [...new Set(out)];
+}
+/** 명령에 쓰기 요소가 있는가 — 리다이렉션 · 쓰기 동사 · 인터프리터 · .NET 쓰기(보수 판정의 앞 조건) */
+export const hasWriter = (cmd) => { const s = String(cmd || ''); return writeTargets(s).length > 0 || verbTargets(s).length > 0 || WRITER.test(mask(s)) || /\b(ac|sc|Tee-Object|copy|xcopy|robocopy|printf|echo)\b[^|;&]*>/i.test(mask(s)); };
+
 export function ghRefWrites(cmd, opts = {}) {
   const isProtected = opts.protectedRe || DEFAULT_PROTECTED; const out = [];
   const { segs, subs } = splitShell(String(cmd || ''));
