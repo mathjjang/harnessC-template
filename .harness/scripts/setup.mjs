@@ -217,10 +217,14 @@ export async function setup(root, raw, { agent, reconfigure = false, remote = fa
   const { answers, problems } = normalize({ ...(previous || {}), ...raw });
   if (problems.length) throw new Error('답이 올바르지 않다:\n- ' + problems.join('\n- '));
   const d = derive(answers);
+  // O71 — 같은 답으로 다시 돌리면(익스텐션 /init 「다시 시도」 · 중간 실패 뒤 재실행) 설정 ADR을 하나 더 만들지 않는다: harness.yaml setup 블록(직전 답)과 같고 ADR이 있으면 그대로
+  const prior = reconfigure ? null : readSetup(root);
+  const same = !!prior && QUESTIONS.every((q) => String(prior[q.key] ?? '') === String(answers[q.key] ?? ''));
   const tierSource = await ensureTierTemplates(root, d.tier);
   applyConfig(root, answers, d);
   runActions(root, d, { remote, actions });
-  const adr = await writeAdr(root, answers, d, { agent, previous });
+  const dec = join(root, 'docs', 'decisions'); const had = same && existsSync(dec) ? readdirSync(dec).find((f) => /^ADR-\d{6}-project-setup\.md$/.test(f)) : '';
+  const adr = had ? { id: had.replace(/\.md$/, ''), path: join(dec, had), revised: false, reused: true } : await writeAdr(root, answers, d, { agent, previous });
   applyConfig(root, answers, d, { adrId: adr.id });
   const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) { try { runNode(root, [bi], { quiet: true }); } catch { /* */ } }
   return { answers, derived: d, adr, tierSource };
