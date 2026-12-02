@@ -139,7 +139,22 @@ export function defaultCoreDiffers(root, rev, base) {
   const r = runResult('git', ['diff', '--quiet', rev, '--', ...CORE_PATHS], { cwd: base || root, quiet: true });
   return r.status !== 0;
 }
-/** 색인 · HEAD의 코어가 작업 트리와 다른가 — 색인에서 되돌리는 꼴(checkout -- . · restore .)이 코어를 바꾸는지: git diff --quiet -- 코어 + git diff --quiet --cached -- 코어, 둘 다 0만 깨끗(fail-closed) */
+/** 그 판이 「지금 판」인가 — base(origin/<base> · 없으면 <base>)의 후손이거나 코어가 그 base와 같다. 그런 판으로 되돌리면 버리는 것은 커밋 안 한 코어 수정뿐이다
+ *  (정본 저장소 reset 오탐 — 템플릿 자신 · sync-core 중에는 작업 트리 코어가 늘 HEAD와 달라 reset --hard HEAD · origin/main까지 막혔다). base 참조가 없거나 git 오류면 false(fail-closed) */
+export function defaultRevCurrent(root, rev, base, branch = 'main') {
+  const cwd = base || root;
+  for (const ref of [`origin/${branch}`, branch]) {
+    if (runResult('git', ['rev-parse', '-q', '--verify', `${ref}^{commit}`], { cwd, quiet: true }).status !== 0) continue;
+    if (runResult('git', ['merge-base', '--is-ancestor', ref, rev], { cwd, quiet: true }).status === 0) return true;
+    return runResult('git', ['diff', '--quiet', rev, ref, '--', ...CORE_PATHS], { cwd, quiet: true }).status === 0;
+  }
+  return false;
+}
+/** 색인의 코어가 HEAD와 같은가 — git diff --quiet --cached -- 코어(0만 같다) */
+export function defaultIndexMatchesHead(root, base) {
+  return runResult('git', ['diff', '--quiet', '--cached', '--', ...CORE_PATHS], { cwd: base || root, quiet: true }).status === 0;
+}
+/** 색인 · HEAD의 코어가 작업 트리와 다른가 —색인에서 되돌리는 꼴(checkout -- . · restore .)이 코어를 바꾸는지: git diff --quiet -- 코어 + git diff --quiet --cached -- 코어, 둘 다 0만 깨끗(fail-closed) */
 export function defaultIndexDirty(root, base) {
   const a = runResult('git', ['diff', '--quiet', '--', ...CORE_PATHS], { cwd: base || root, quiet: true });
   const b = runResult('git', ['diff', '--quiet', '--cached', '--', ...CORE_PATHS], { cwd: base || root, quiet: true });
@@ -165,7 +180,8 @@ export function judgeGitOutput(cmd, ctx) {
       if (rel === '' || /[*?[]/.test(t.path)) {
         if (t.source) return `${t.why} <판> -- ${t.path} — 다른 판에서 전체 트리 · 글롭을 되돌리면 코어(${CORE_PATHS[0]} …)도 덮인다. 고칠 파일만 적는다 (#43 리뷰)`;
         if (othersMoveHead(cmd, SELF_RESTORE)) return `${t.why} ${t.path} — 같은 명령에서 HEAD · 색인을 옮긴 뒤 되돌리면 판정 때 무엇으로 되돌리는지 볼 수 없다. 나눠서 (#43 재확인 3)`;
-        if ((ctx.indexDirty || defaultIndexDirty)(root, base)) return `${t.why} ${t.path} — 색인 · HEAD의 코어가 작업 트리와 다르다: 되돌리면 코어가 바뀐다. 고칠 파일만 적는다 (#43 재확인 3)`;
+        const cur = (ctx.revCurrent || defaultRevCurrent)(root, 'HEAD', base, ctx.base || 'main') && (ctx.indexMatchesHead || defaultIndexMatchesHead)(root, base);   // HEAD가 지금 판이고 색인 코어가 HEAD와 같으면 버리는 것은 커밋 안 한 수정뿐(정본 저장소 오탐)
+        if (!cur && (ctx.indexDirty || defaultIndexDirty)(root, base)) return `${t.why} ${t.path} — 색인 · HEAD의 코어가 작업 트리와 다르다: 되돌리면 코어가 바뀐다. 고칠 파일만 적는다 (#43 재확인 3)`;
         continue;
       }
       const core = CORE_PATHS.find((c) => rel === c || rel.startsWith(c + '/') || c.startsWith(rel + '/'));
@@ -176,7 +192,8 @@ export function judgeGitOutput(cmd, ctx) {
     if (t.kind === 'revreset') {   // reset --hard <판> · read-tree -u <판> — 대상 판의 코어가 지금(HEAD)과 다를 때만 거부(#43 리뷰 P2 · 같은 코어면 평범한 되돌리기)
       if (/[$`%]/.test(t.path)) return `${t.why} ${t.path} — 대상 판을 정적으로 풀 수 없다(변수 · 치환). 판을 그대로 적는다 (#43 리뷰)`;
       if (DYNAMIC_REF.test(t.path) || othersMoveHead(cmd, SELF_REVRESET)) return `${t.why} ${t.path} — 같은 명령에서 만들거나 받은 판(branch · tag · fetch · update-ref · stash · FETCH_HEAD …)으로는 되돌리지 않는다: 판정 때 그 판의 코어를 볼 수 없다. 판을 먼저 만든 뒤 따로 (#43 재확인 2)`;
-      const differs = (ctx.coreDiffers || defaultCoreDiffers)(root, t.path, base);
+      // 지금 판(base의 후손 · 코어가 base와 같음)으로 되돌리기는 커밋 안 한 코어 수정만 버린다 — 정본 저장소 · sync-core 중 reset --hard HEAD · origin/main 오탐
+      const differs = !(ctx.revCurrent || defaultRevCurrent)(root, t.path, base, ctx.base || 'main') && (ctx.coreDiffers || defaultCoreDiffers)(root, t.path, base);
       if (differs) return `${t.why} ${t.path} — 그 판의 코어(${CORE_PATHS.slice(0, 2).join(' · ')} …)가 지금 작업 트리와 다르다: 코어까지 되돌린다. 제품 파일만 되돌리려면 git restore --source=${t.path} -- <제품 경로> (#43 리뷰)`;
       continue;
     }
@@ -475,7 +492,7 @@ if (process.argv.includes('--self-test')) {
     );
     for (const [c, want] of scases) { const got = judgeShell(c, sctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL #46 judgeShell ${JSON.stringify(c)}: want ${want} got ${got} (${judgeShell(c, sctx)})`); } } }
   // #43 리뷰 재확인 — checkout-index --prefix · --temp / reset --hard · read-tree -u는 대상 판의 코어가 다를 때만(coreDiffers 주입 — v0.4.19만 다름) / restore --staged는 색인만
-  const gctxR = { ...gctx, coreDiffers: (r, rev) => rev === 'v0.4.19', indexDirty: () => false };
+  const gctxR = { ...gctx, coreDiffers: (r, rev) => rev === 'v0.4.19', indexDirty: () => false, revCurrent: () => false, indexMatchesHead: () => false };
   const rcases = [
     ['git checkout-index -a -f --prefix=/elsewhere/out/', 'deny'], ['git checkout-index --prefix=../x/ -a', 'deny'], ['git checkout-index -a --prefix=.claude/hooks/x-', 'deny'],
     ['git reset --hard v0.4.19', 'deny'], ['git read-tree -u --reset v0.4.19', 'deny'], ['git read-tree -m -u v0.4.19', 'deny'], ['git reset --hard $REV', 'deny'], ['git restore --staged --worktree AGENTS.md', 'deny'],
@@ -490,7 +507,11 @@ if (process.argv.includes('--self-test')) {
     ['git switch old && git checkout -- .', 'deny'], ['git checkout -- . && git status', null], ['git restore . && git diff', null],
   ];
   // 재확인 3 — 두 명령으로 나눈 꼴: 앞 명령으로 HEAD · 색인이 옛판이 된 상태(작업 트리 대비 비교가 잡는다)
-  const gctxMoved = { ...gctx, coreDiffers: () => true, indexDirty: () => true };
+  const gctxMoved = { ...gctx, coreDiffers: () => true, indexDirty: () => true, revCurrent: () => false, indexMatchesHead: () => false };
+  // 정본 저장소 오탐 — 작업 트리 코어가 HEAD와 달라도(템플릿 자신 · sync-core 중) 지금 판(HEAD · origin/main)으로 되돌리기는 허용 · 옛판은 거부
+  const gctxCanon = { ...gctx, coreDiffers: () => true, indexDirty: () => true, revCurrent: (r, rev) => rev === 'HEAD' || rev === 'origin/main', indexMatchesHead: () => true };
+  for (const [c, want] of [['git reset --hard HEAD', null], ['git reset --hard', null], ['git reset --hard origin/main', null], ['git checkout -- .', null], ['git restore .', null], ['git reset --hard v0.4.19', 'deny'], ['git reset --soft HEAD~3 && git reset --hard HEAD', 'deny']]) { const got = judgeGitOutput(c, gctxCanon) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL 정본 저장소 reset ${c}: want ${want} got ${got}`); } }
+  { const got = judgeGitOutput('git checkout -- .', { ...gctxCanon, indexMatchesHead: () => false }) ? 'deny' : null; if (got !== 'deny') { fail++; console.error('FAIL 정본 저장소: 색인 코어가 HEAD와 다른데 checkout -- . 허용'); } }
   for (const [c, want] of [['git reset --hard HEAD', 'deny'], ['git reset --hard', 'deny'], ['git checkout -- .', 'deny'], ['git restore .', 'deny'], ['git restore -- .', 'deny'], ['git checkout-index -a -f', 'deny'], ['git checkout -- src/a.ts', null]]) { const got = judgeGitOutput(c, gctxMoved) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL 재확인 3 나눈 꼴 ${c}: want ${want} got ${got}`); } }
   { const { mkdtempSync, rmSync, writeFileSync: wf, mkdirSync: md } = await import('node:fs'); const tg = mkdtempSync(join(tmpdir(), 'gs-core-')); const G = (args) => runGit(tg, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { quiet: true });
     try { G(['init', '-q']); md(join(tg, '.harness'), { recursive: true }); wf(join(tg, '.harness', 'HARNESS.md'), 'v1'); wf(join(tg, 'a.ts'), '1'); G(['add', '-A']); G(['commit', '-q', '-m', '1']); wf(join(tg, 'a.ts'), '2'); G(['commit', '-q', '-am', '2']); wf(join(tg, '.harness', 'HARNESS.md'), 'v2'); G(['commit', '-q', '-am', '3']);
@@ -500,6 +521,17 @@ if (process.argv.includes('--self-test')) {
       if (defaultIndexDirty(tg, tg)) { fail++; console.error('FAIL defaultIndexDirty 깨끗한데 더럽다고 봄'); }
       G(['reset', '-q', '--soft', 'HEAD~2']); if (!defaultCoreDiffers(tg, 'HEAD', tg) || !defaultIndexDirty(tg, tg)) { fail++; console.error('FAIL soft reset 뒤 작업 트리 대비 비교'); }
       G(['reset', '-q', 'HEAD']); if (!defaultIndexDirty(tg, tg)) { fail++; console.error('FAIL mixed reset 뒤 색인 대비 비교'); } } catch (e) { fail++; console.error('FAIL defaultCoreDiffers 예외 ' + e.message); } rmSync(tg, { recursive: true, force: true }); }
+  // 정본 저장소 오탐 — 실제 git: origin/main 위 브랜치에서 코어를 고치는 중(커밋 전) reset --hard HEAD · origin/main은 허용 · 옛판 · soft로 HEAD를 옛판으로 옮긴 뒤는 거부 · base 참조 없으면 fail-closed
+  { const { mkdtempSync, rmSync, writeFileSync: wf, mkdirSync: md } = await import('node:fs'); const tg = mkdtempSync(join(tmpdir(), 'gs-canon-')); const G = (args) => runGit(tg, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { quiet: true });
+    const J = (c) => (judgeGitOutput(c, { ...gctx, root: tg, cwd: tg, gitCommon: join(tg, '.git'), base: 'main' }) ? 'deny' : null);
+    try { G(['init', '-q', '-b', 'main']); md(join(tg, '.harness'), { recursive: true }); wf(join(tg, '.harness', 'HARNESS.md'), 'v1'); G(['add', '-A']); G(['commit', '-q', '-m', '1']); wf(join(tg, '.harness', 'HARNESS.md'), 'v2'); G(['commit', '-q', '-am', '2']);
+      if (defaultRevCurrent(tg, 'HEAD', tg, 'main') !== true) { fail++; console.error('FAIL defaultRevCurrent: origin 없이 main 위 HEAD'); }
+      G(['update-ref', 'refs/remotes/origin/main', 'HEAD']); G(['switch', '-q', '-c', 'rep/x']); wf(join(tg, '.harness', 'HARNESS.md'), 'v3 고치는 중');
+      for (const [c, want] of [['git reset --hard HEAD', null], ['git reset --hard origin/main', null], ['git checkout -- .', null], ['git reset --hard HEAD~1', 'deny']]) if (J(c) !== want) { fail++; console.error(`FAIL 정본 저장소 실제 git ${c}: want ${want} got ${J(c)}`); }
+      G(['reset', '-q', '--soft', 'HEAD~1']);
+      for (const [c, want] of [['git reset --hard HEAD', 'deny'], ['git restore .', 'deny']]) if (J(c) !== want) { fail++; console.error(`FAIL 정본 저장소 soft로 옛판 뒤 ${c}: want ${want} got ${J(c)}`); }
+      if (defaultRevCurrent(tg, 'HEAD', tg, 'no-such-base') !== false) { fail++; console.error('FAIL defaultRevCurrent: base 참조가 없는데 지금 판으로 봄(fail-closed 아님)'); }
+    } catch (e) { fail++; console.error('FAIL 정본 저장소 실제 git 예외 ' + e.message); } rmSync(tg, { recursive: true, force: true }); }
   for (const [c, want] of rcases) { const got = judgeGitOutput(c, gctxR) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 되돌리기 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxR)})`); } }
   const gctxClean = { ...gctx, coreDiffers: () => false, indexDirty: () => false };   // 출력 경로 규칙만 본다(git 상태는 위에서)
   for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctxClean) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxClean)})`); } }
