@@ -10,6 +10,7 @@
 //       ⑭ 활성 FDR끼리 scope(제품 경로)가 겹치지 않는가(fdr/* 브랜치 쪽 기록의 scope 포함 — O43) ⑮ 닫힌 기록에 브랜치·worktree가 남지 않았는가 ⑱ FDR risk가 low|medium|high(소문자)인가 ⑲ harness.yaml work.root_files가 루트 파일 이름만이고 work.product가 저장소 안 소스 경로만인가
 //       ⑳ 로컬 생성 인덱스(lib/generated-index.mjs LOCAL)가 .gitignore에 있고 추적되지 않는가 — 추적하면 병합마다 같은 줄이 충돌한다
 //       ㉖ 코어 스크립트가 git 경로 목록(--name-only · ls-files · --porcelain …)을 줄 단위로 읽지 않는가 — -z(gitPaths) · unquotePath(실증 O57)
+//       ㉗ 추적 텍스트 파일에 보이지 않는 날 문자(bidi 제어 · 너비 0 · 줄 중간 BOM · C1 제어)가 없는가 — 파일:줄:코드포인트(O73 · Trojan Source 꼴)
 //       ㉕ 코어 스크립트의 날짜는 lib/dates.mjs(로컬) 한 곳 — toISOString()을 잘라 쓰지 않는가(실증 O53)
 //       ㉔ 코어 스크립트가 child_process를 lib/run.mjs만 쓰는가(구조 게이트 — 예외는 카탈로그 child_process_allow · 보조로 줄 단위 셸 문자열)
 //       ㉓ 훅·런타임 입구로 집행되는 카탈로그 항목은 backstop:(런타임 무관 게이트 또는 none(사유))을 적는다
@@ -214,6 +215,23 @@ export function scopeOverlap(a, b) {
   return go(0, 0);
 }
 
+/** ㉗ 보이지 않는 날 문자 — [「보이지 않는 문자: <파일>:<줄>:U+XXXX(이름)」]. git이 무시하는 파일 · 2MB 넘는 파일 · UTF-8 아닌 파일은 보지 않는다 */
+const INVISIBLE = /[\u202A-\u202E\u2066-\u2069\u200B-\u200D\u0080-\u009F\uFEFF]/g;
+const INVISIBLE_NAME = (c) => (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) ? 'bidi 제어' : c >= 0x200b && c <= 0x200d ? '너비 0' : c === 0xfeff ? '줄 중간 BOM' : 'C1 제어';
+const TEXT_EXT = /\.(md|markdown|txt|ya?ml|json|jsonl|toml|ini|cfg|conf|m?js|cjs|jsx|ts|tsx|mts|cts|css|scss|less|html?|vue|svelte|xml|svg|sh|bash|ps1|psm1|bat|cmd|py|rb|go|rs|java|kt|kts|cs|cpp|cc|c|h|hpp|swift|php|sql|gradle|properties|env\.example)$/i;
+export function invisibleChars(root) {
+  const files = walk(root).filter((f) => TEXT_EXT.test(f)); const ign = gitIgnored(root, files); const out = [];
+  for (const f of files) {
+    const rel = relative(root, f).split(sep).join('/'); if (ign.has(rel)) continue;
+    let b; try { b = readFileSync(f); } catch { continue; } if (b.length > 2 * 1024 * 1024) continue;
+    let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { continue; }   // UTF-8 아님 — ① · 인코딩 규칙의 몫
+    const hits = [];
+    t.split('\n').forEach((line, i) => { for (const m of line.matchAll(INVISIBLE)) { if (i === 0 && m.index === 0 && m[0] === '\uFEFF') continue; const c = m[0].codePointAt(0); hits.push(`${rel}:${i + 1}:U+${c.toString(16).toUpperCase().padStart(4, '0')}(${INVISIBLE_NAME(c)})`); } });
+    if (hits.length) out.push(`보이지 않는 문자: ${hits.slice(0, 3).join(' · ')}${hits.length > 3 ? ` · 외 ${hits.length - 3}곳` : ''} — 보이는 글과 다르게 읽힌다(㉗ · O73). 문자 자체가 필요하면 \\uXXXX 이스케이프로 적는다`);
+  }
+  return out;
+}
+
 export function lint(root) {
   const problems = []; const warnings = []; problems.warnings = warnings;   // warnings — 막지 않는 보고(⑩ 이행 전 shipped). 배열에 붙여 두어 부르는 쪽(배열로 쓰는 곳)은 그대로
   // ① BOM — git이 무시하는 파일(받은 자료·로컬 비밀·.worktrees/ 등)은 저장소에 들어가지 않으니 보지 않는다(ADR-261109-lint-bom-gitignored)
@@ -222,6 +240,10 @@ export function lint(root) {
   for (const f of bomTargets.filter((f) => !ignored.has(relative(root, f).split(sep).join('/')))) {
     const b = readFileSync(f); if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) problems.push(`BOM: ${relative(root, f)}`);
   }
+  // ㉗ 보이지 않는 날 문자 — 추적 텍스트 파일에 bidi 제어(U+202A–202E · U+2066–2069) · 너비 0(U+200B–200D) · 줄 중간 BOM(U+FEFF) · C1 제어(U+0080–009F)가
+  //   들어가면 보이는 글과 실행되는 글이 달라진다(Trojan Source 꼴). 실측: 도구가 \uXXXX 이스케이프를 날 문자로 바꿔 시험 파일 11곳에 넣었다(O73).
+  //   파일 첫 BOM은 ①이 본다 · 문서에 이스케이프(\u202E)로 적은 것은 날 문자가 아니라 통과
+  problems.push(...invisibleChars(root));
   // ② 도구 참조 vs 카탈로그
   const catalog = rd(join(root, '.harness', 'catalog.yaml'));
   const active = new Set([...catalog.matchAll(/^\s*-\s*name:\s*(\S+)[\s\S]*?status:\s*(\S+)/gm)].filter((m) => m[2] === 'active').map((m) => m[1]));
@@ -414,7 +436,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   mkdirSync(join(tmp, 'mockups', 'scripts'), { recursive: true }); writeFileSync(join(tmp, 'mockups', 'scripts', 'validate.mjs'), 'console.log("목업 검사 위반 1건: m/x: 확정본과 다르다"); process.exit(1);\n');
   // ㉔ 부정: 코어 스크립트에 셸 문자열 명령(값을 끼워 넣음) / 양성: 표식 붙은 줄은 면제
   mkdirSync(join(tmp, '.harness', 'scripts'), { recursive: true }); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-date.mjs'), ['export const d = new Date().toISO' + 'String().slice(0, 10);', 'export const e = new Date().toISO' + 'String().substring(0, 10);', "export const g = new Date().toISO" + "String().split('T')[0];", 'export const h = new Date().toISO' + 'String().match(/^[^T]+/)[0];', 'export const ok = new Date().toISO' + 'String();'].join('\n') + '\n'); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-paths.mjs'), ["export const a = (g) => g(['diff', '--name" + "-only', 'x']).split('\\n');", "export const ok = (g) => g(['diff', '-z', '--name" + "-only', 'x']).split('\\0');", ''].join('\n')); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-shell.mjs'), ["import { execSync } from 'node:child" + "_process';", 'export const a = (x) => execSync(`git show ${x}`);', 'export const b = (x) => execSync(`git log ${x}`);   // shell-ok: 시험 표식', ''].join('\n'));   // shell-ok: 이 줄은 ㉔ 시험 픽스처의 글이다
-  writeFileSync(join(tmp, '.harness', 'HARNESS.md'), '﻿규칙 본문. node .harness/scripts/ghost.mjs 를 돌린다.\n이 문장은 두 파일에 똑같이 들어가 중복이 된다 예시\n' + 'x'.repeat(1500));
+  writeFileSync(join(tmp, '.harness', 'HARNESS.md'), '\uFEFF규칙 본문. node .harness/scripts/ghost.mjs 를 돌린다.\n이 문장은 두 파일에 똑같이 들어가 중복이 된다 예시\n' + 'x'.repeat(1500));
   writeFileSync(join(tmp, 'AGENTS.md'), '이 문장은 두 파일에 똑같이 들어가 중복이 된다 예시\n프로젝트 도구 node scripts/missing-tool.mjs · node scripts/ok-tool.mjs · 목업 node mockups/scripts/validate.mjs\n');
   // ② 프로젝트 도구: 루트 scripts/에 있으면 통과, 없으면 위반 · 다른 폴더 아래 scripts/는 대상 아님
   mkdirSync(join(tmp, 'scripts'), { recursive: true }); writeFileSync(join(tmp, 'scripts', 'ok-tool.mjs'), '');
@@ -463,6 +485,13 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     ['FDR-000003-specempty', 'capnew', '## 1. Spec (델타)\n\n### ADDED Requirement: \n#### Scenario: \n\n## 2. Plan\n'], ['FDR-000001-specold', 'capnew', DELTA], ['FDR-000003-specnocap', '', DELTA]]) {
     mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: shipped\ncapability: ${cap}\n---\n\n# ${id}\n\n- 작성: t\n\n${body}`); }
   mkdirSync(join(tmp, 'docs', 'specs', 'capok'), { recursive: true }); writeFileSync(join(tmp, 'docs', 'specs', 'capok', 'spec.md'), '# capok\n### Requirement: 새 동작\n병합: FDR-000003-specok\n');
+  // ㉗ 보이지 않는 날 문자 — 부정: bidi(.ts) · 너비 0 · 줄 중간 BOM · C1 / 양성: 이스케이프 글자로 적은 문서 · git이 무시하는 파일
+  { const ch = (n) => String.fromCharCode(n);
+    writeFileSync(join(tmp, 'zz-bidi.ts'), `const ok = 1;\nconst isAdmin = false; /* ${ch(0x202e)} } ${ch(0x2066)}if (isAdmin) ${ch(0x2069)} ${ch(0x2066)} */\n`);
+    writeFileSync(join(tmp, 'zz-zw.md'), `이름${ch(0x200b)}끝\n`);
+    writeFileSync(join(tmp, 'zz-midbom.md'), `# x\n붙여 넣은 ${ch(0xfeff)}글\n`);
+    writeFileSync(join(tmp, 'zz-c1.txt'), `다음 줄${ch(0x85)}\n`);
+    writeFileSync(join(tmp, 'zz-escaped.md'), `문서에는 ${ch(92)}u202E · ${ch(92)}u200B처럼 이스케이프로 적는다\n`); }
   const p = lint(tmp); rmSync(tmp, { recursive: true, force: true }); const o72want = [];
   for (const x of ['shipped FDR FDR-000003-specnew', 'shipped FDR FDR-000003-specnocap']) { if (p.some((y) => y.includes(x))) p.push(`⑩ shipped 검출: ${x}`); o72want.push(`⑩ shipped 검출: ${x}`); }
   if (!(p.warnings || []).some((y) => y.includes('FDR-000001-specold')) || p.some((y) => y.includes('FDR-000001-specold'))) p.push('⑩ enforce_from 앞 기록이 경고로 가지 않음(또는 위반으로 셈)'); else { p.push('⑩ enforce_from 경고 정상'); } o72want.push('⑩ enforce_from 경고 정상');
@@ -470,10 +499,10 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   // ⑳ 연결부: 위 표본은 git 밖이라 ⑳이 돌지 않는다 — 로컬 인덱스를 추적하는 작은 git 저장소에서 lint()가 실제로 알리는지(검사 본체는 build-index --self-test)
   // ① 양성: git이 무시하는 폴더(한글 이름)의 BOM 파일은 알리지 않는다 / 부정: 무시되지 않는 BOM 파일은 git 저장소 안에서도 알린다
   { const t2 = join(HERE, '..', '.lint-selftest-git'); rmSync(t2, { recursive: true, force: true }); mkdirSync(join(t2, 'docs'), { recursive: true }); writeFileSync(join(t2, 'docs', 'INDEX.generated.md'), '<!-- 생성물 -->\n');
-    mkdirSync(join(t2, '받은 자료'), { recursive: true }); writeFileSync(join(t2, '.gitignore'), '/받은 자료/\n'); writeFileSync(join(t2, '받은 자료', 'ignored-bom.md'), '﻿# 받은 자료\n'); writeFileSync(join(t2, 'docs', 'tracked-bom.md'), '﻿# 추적\n');
+    mkdirSync(join(t2, '받은 자료'), { recursive: true }); writeFileSync(join(t2, '.gitignore'), '/받은 자료/\n'); writeFileSync(join(t2, '받은 자료', 'ignored-bom.md'), '\uFEFF# 받은 자료\n'); writeFileSync(join(t2, 'docs', 'tracked-bom.md'), '\uFEFF# 추적\n');
     try { execSync('git init -q -b main', { cwd: t2, stdio: 'ignore' }); execSync('git add -A', { cwd: t2, stdio: 'ignore' }); p.push(...lint(t2).filter((x) => x.startsWith('로컬 생성 인덱스 docs/INDEX.generated.md') || /^BOM: /.test(x))); } catch { /* 아래 미검출로 드러난다 */ }
     rmSync(t2, { recursive: true, force: true }); }
-  const want = ['git 경로를 줄 단위로 읽음: .harness/scripts/zz-paths.mjs:1', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:1','날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:2', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:3', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:4', '외부 명령 모듈 직접 사용(child_process): .harness/scripts/zz-shell.mjs:1', '셸 문자열 명령(셸 문자열에 ${…}): .harness/scripts/zz-shell.mjs:2', '로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '귀속 머리 없음: docs/decisions/ADR-000000-bodyonly.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', 'scope 겹침: FDR-000000-e(ext/src/*.ts) ↔ FDR-000000-g(ext/src/a.ts)', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
+  const want = ['보이지 않는 문자: zz-bidi.ts:2:U+202E(bidi 제어)', '보이지 않는 문자: zz-c1.txt:1:U+0085(C1 제어)', '보이지 않는 문자: zz-midbom.md:2:U+FEFF(줄 중간 BOM)', '보이지 않는 문자: zz-zw.md:1:U+200B(너비 0)', 'git 경로를 줄 단위로 읽음: .harness/scripts/zz-paths.mjs:1', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:1','날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:2', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:3', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:4', '외부 명령 모듈 직접 사용(child_process): .harness/scripts/zz-shell.mjs:1', '셸 문자열 명령(셸 문자열에 ${…}): .harness/scripts/zz-shell.mjs:2', '로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '귀속 머리 없음: docs/decisions/ADR-000000-bodyonly.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', 'scope 겹침: FDR-000000-e(ext/src/*.ts) ↔ FDR-000000-g(ext/src/a.ts)', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
   want.push(...o72want);   // ⑩ shipped(O72)
   // ㉒ 템플릿 판별(init.mjs + .harness/tiers)일 때만 — 위 표본은 템플릿이 아니므로 0건이어야 하고, 템플릿 모형에서는 기록 1건 검출 · README만이면 0
   { const t2 = join(HERE, '..', '.lint-selftest-tpl'); rmSync(t2, { recursive: true, force: true });
@@ -585,6 +614,12 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     } catch (e) { console.error('다른 철자 경로 준비', e.message.split('\n')[0]); }
     try { rmSync(link, { force: true }); } catch { /* */ } rmSync(lt, { recursive: true, force: true }); }
   want.push('다른 철자 경로 실행 정상');
+  // ㉗ 단위 — 파일 첫 BOM은 ①의 몫(㉗ 0건) · git이 무시하는 파일은 보지 않음
+  { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const d = mkdtempSync(join(tmpdir(), 'lint-inv-'));
+    try { writeFileSync(join(d, 'start.md'), String.fromCharCode(0xfeff) + '# x\n'); execSync('git init -q -b main', { cwd: d, stdio: 'ignore' }); writeFileSync(join(d, '.gitignore'), 'ign.md\n'); writeFileSync(join(d, 'ign.md'), 'a' + String.fromCharCode(0x202e) + 'b\n');
+      const r = invisibleChars(d); if (r.length === 0) p.push('㉗ 첫 BOM · 무시 파일 제외 정상'); else console.error('㉗', r); } catch (e) { console.error('㉗ 단위', e.message); }
+    rmSync(d, { recursive: true, force: true }); }
+  want.push('㉗ 첫 BOM · 무시 파일 제외 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   if (p.some((x) => x.includes('zz-paths.mjs:2'))) miss.push('㉖가 -z로 읽는 줄까지 잡음');
   if (p.some((x) => x.includes('zz-date.mjs:5'))) miss.push('㉕가 자르지 않은 toISOString()까지 잡음');
@@ -593,7 +628,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     ['status: shipped#x', 'shipped#x'], ['id: X\nsteps:\n  - status: shipped\nstatus: draft', 'draft'], ['id: X\nmeta:\n  status: shipped\n', ''], ['status:\n', ''], ['status: # 비움', '']]) {
     if (statusOf(h) !== want) miss.push(`statusOf(${JSON.stringify(h)}) = ${JSON.stringify(statusOf(h))} (기대 ${JSON.stringify(want)})`);
   }
-  const falsePos = p.filter((x) => /^⑩ (shipped 오탐|enforce_from 앞 기록이)/.test(x) || /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
+  const falsePos = p.filter((x) => /zz-escaped\.md/.test(x) || /^⑩ (shipped 오탐|enforce_from 앞 기록이)/.test(x) || /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
   process.exit(miss.length || falsePos.length ? 1 : 0);
 }
