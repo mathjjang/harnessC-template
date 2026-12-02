@@ -302,6 +302,11 @@ export function heredocRunners(cmd) {
     const name = ((before.match(/(?:^|[\s;&|(])(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|node|python[0-9.]*|perl|ruby|deno|bun|php|lua|awk|eval|source)(?:\.exe)?(?:\s|$)/i) || pipeTo.match(/^\s*(?:\S+\s+)*?(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|node|python[0-9.]*|perl|ruby|deno|bun|php|lua|awk|xargs)(?:\.exe)?(?:\s|$)/i) || [])[1] || '').toLowerCase();
     if (name) out.push({ runner: /^(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|source|xargs)$/.test(name) ? 'shell' : name, body });
   }
+  // here-string(<<<) — sh -s <<< '…' · bash <<< "…" · python - <<< '…'도 본문이 실행 코드다(#46 재확인 P1)
+  for (const m of String(cmd || '').matchAll(/(?:^|[;&|(\n]\s*)([^;&|\n]*?)<<<\s*("(?:\\.|[^"\\])*"|'[^']*'|\S+)/g)) {
+    const name = ((m[1].match(/(?:^|\s)(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|node|python[0-9.]*|perl|ruby|deno|bun|php|lua|awk|eval|source)(?:\.exe)?(?:\s|$)/i) || [])[1] || '').toLowerCase();
+    if (name) out.push({ runner: /^(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|source)$/.test(name) ? 'shell' : name, body: unq(m[2]) });
+  }
   return out;
 }
 /**
@@ -316,13 +321,19 @@ export function nestedShells(cmd) {
     const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const w = raw.map(dequote);
     let i = skipWrappers(w, 0).i; if (/^xargs$/i.test(w[i] || '')) { i++; while (w[i] && w[i].startsWith('-')) i++; }
     const head = (w[i] || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, ''); if (!head) continue;
-    if (head === 'eval') { out.push({ inner: raw.slice(i + 1).map(unq).join(' '), encoded: false, unresolved: false }); continue; }
+    // 낱말 하나가 통째로 따옴표면 안쪽 따옴표를 살리고(unq), 따옴표 조각을 이어 붙인 낱말('a '"b")은 셸처럼 합친다(dequote — #46 재확인 P2)
+    const piece = (t) => (/^(["'])[\s\S]*\1$/.test(t) && !t.slice(1, -1).includes(t[0]) ? unq(t) : dequote(t));
+    if (head === 'eval') { out.push({ inner: raw.slice(i + 1).map(piece).join(' '), encoded: false, unresolved: false }); continue; }
+    if (head === 'find') {   // find … -exec/-execdir/-ok <명령> … ; | + — 안쪽 명령을 같은 판정으로(머리가 변수면 거부 · #46 재확인 P2)
+      for (let k = i + 1; k < raw.length; k++) { if (!/^-(exec|execdir|ok|okdir)$/.test(w[k])) continue; const end = raw.findIndex((t, n) => n > k && /^(\\?;|\+)$/.test(dequote(t)) || n > k && t === '\\;'); const body = raw.slice(k + 1, end < 0 ? raw.length : end).map(piece); out.push({ inner: body.join(' ').replace(/\{\}/g, 'FILE'), encoded: false, unresolved: /^\$/.test(body[0] || '') || !body.length }); k = end < 0 ? raw.length : end; }
+      continue;
+    }
     if (!/^(bash|sh|zsh|dash|ksh|cmd|pwsh|powershell)$/.test(head)) continue;
     for (let k = i + 1; k < raw.length; k++) {
       const a = dequote(raw[k]);
       if (/^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedcommand)$/i.test(a) && /^(pwsh|powershell)$/.test(head)) { out.push({ inner: raw[k + 1] || '', encoded: true, unresolved: false }); break; }
       if ((/^(bash|sh|zsh|dash|ksh)$/.test(head) && /^-[a-z]*c[a-z]*$/i.test(a)) || (head === 'cmd' && /^\/[ck]$/i.test(a)) || (/^(pwsh|powershell)$/.test(head) && /^-(c|command|com|comm|comma|comman)$/i.test(a))) {
-        const inner = raw.slice(k + 1).map(unq).join(' ');
+        const inner = raw.slice(k + 1).map(piece).join(' ');
         out.push({ inner, encoded: false, unresolved: /^\s*(\$\{?\w+\}?|\$\(.*\)|`.*`|%\w+%)\s*$/.test(inner) || !inner.trim() });
         break;
       }
