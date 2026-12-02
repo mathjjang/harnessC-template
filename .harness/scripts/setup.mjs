@@ -9,6 +9,7 @@
 //          ④ 첫 ADR `ADR-<날짜>-project-setup`(재설정이면 개정 이력) ⑤ 후속 동작 — 화면을 개발자가 직접 만들면 목업 저장소 embedded 생성,
 //          기획·디자인이 따로면 --remote일 때만 GitHub 저장소 생성(바깥에 만드는 일이라 명시 동의), 외부 조직이면 협업 저장소 절차 안내.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
@@ -20,7 +21,7 @@ import { checkShape } from './lib/json-contract.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDate();
 
 /** 질문 — required는 반드시 묻고, 나머지는 기본값을 보여 준 뒤 한 번에 확인받는다 */
 export const QUESTIONS = [

@@ -14,6 +14,7 @@
 // 템플릿에는 모든 프로젝트에서 동일하게 동작하는 것만 있다. 도메인 규칙은 프로젝트의 rules/domain/에 직접 쓴다(예시: docs/methodology/domain-rules/).
 // 원칙:  의존성 0 · 루트 밖 쓰기 금지 · 비파괴(오버레이 외 기존 파일 보존) · 같은 입력 → 같은 출력.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { localDate } from './.harness/scripts/lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { node as runNode } from './.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -89,7 +90,7 @@ export function initJson(answers, d, r, s, lint) {
 export function run(opts, root = ROOT) {
   if (!['S', 'M', 'L'].includes(opts.tier)) throw new Error(`tier는 S|M|L: ${opts.tier}`);
   const log = [];
-  const date = new Date().toISOString().slice(0, 10);
+  const date = localDate();
   const vars = { PROJECT_NAME: opts.name, DATE: date, TIER: opts.tier };
   const tierDir = join(root, '.harness', 'tiers', opts.tier);
   if (opts.dryRun) return { dryRun: true, vars, plan: existsSync(tierDir) ? walk(tierDir, [], tierDir).map((f) => `overlay ${relative(tierDir, f)}`) : [] };

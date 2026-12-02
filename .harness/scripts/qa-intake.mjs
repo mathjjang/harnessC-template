@@ -7,6 +7,7 @@
 //   status                                        접수 상태·유형 · resolution 상태 · 개발 큐 유무를 한 표로
 // 원칙: 서로의 파일을 고치지 않는다 — report.md(기획)는 읽기만, resolution.md(개발)만 쓴다. 닫기는 기획(qa.mjs close). 기획수정 건은 개발이 가져가지 않는다(목업 rev+1·policy 개정이 먼저).
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findReference, refPath } from './lib/refs.mjs';
@@ -14,7 +15,7 @@ import { findReference, refPath } from './lib/refs.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(HERE, '..', '..');
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDate();
 const fm = (t) => (t.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
 const field = (t, k) => ((fm(t).match(new RegExp(`^${k}:\\s*(.*)$`, 'm')) || [])[1] || '').trim().replace(/^"(.*)"$/, '$1');
 const title = (t) => (t.match(/^# [^·\n]+· (.+)$/m) || [])[1] || '';
