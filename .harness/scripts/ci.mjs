@@ -40,8 +40,24 @@ export const hasText = (t) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(t.replace(/[\p{Defa
 /** 리뷰 칸 해석 — 파일 원문(standard 06-review.md · lite fdr.md)에서 판정 줄·리뷰어 */
 function parseReview(raw, std) {
   const text = std ? raw : ((raw.split(/^## 5\. Review[^\n]*$/m)[1] || '').split(/^## /m)[0]);
-  const verdictLine = text.split('\n').find((l) => /^\s*-\s*(판정[:：]\s*)?(통과|재작업|조건부)/.test(l) && !/통과\s*\|/.test(l)) || '';
-  const reviewerLine = ((text.match(/리뷰어\(모델\)[:：][^\S\n]*([^\n]*)/) || [])[1] || '').trim();   // 줄 끝을 넘지 않는다 — 칸이 비면 다음 줄을 리뷰어로 읽지 않게
+  // 재리뷰 라운드를 §5에 누적해 적으면 판정 줄 · 리뷰어 줄이 여럿이다 — 마지막(가장 새) 것을 읽는다(O67 — 첫 줄 옛 「재작업」을 읽어 마지막 통과를 인정하지 않았다)
+  // 판정 줄(#47 리뷰 P1 — 「- 통과한 시험: …」 · 「- 재작업 고침: …」 같은 목록 줄을 판정으로 읽어 마지막 재작업 뒤 통과로 열렸다):
+  //   lite는 「- 판정:」 키 줄만 · standard는 「## 1. 판정」 절 안의 줄(양식이 키 없이 「- 통과 | …」)에서 다른 키(「낱말: 」)가 없는 줄만 —
+  //   값의 첫 낱말이 통과 · 재작업 · 조건부(뒤에 글자가 붙지 않음)이고 마지막 줄
+  const V = '(통과|재작업|조건부)(?![가-힣A-Za-z0-9_])';
+  const keyed = new RegExp(`^\\s*-\\s*판정\\s*[:：]\\s*${V}`); const bare = new RegExp(`^\\s*-\\s*${V}`);
+  const sec1 = std ? ((text.split(/^## 1\.[^\n]*$/m)[1] || '').split(/^## /m)[0]) : '';
+  //   lite에서 「- 판정:」 값이 비고 바로 다음 목록 줄 하나에 「- 통과(…)」를 적은 꼴(실제 기록 다수 — #47 재확인 P1)은 그 줄을 판정 값으로
+  const emptyKey = /^\s*-\s*판정\s*[:：]\s*$/;
+  //   lite에 판정 키 줄이 하나도 없으면(옛 기록 — §5 첫머리에 「- 통과(…)」만) standard와 같이 다른 키가 없는 「- 통과 …」 줄을 읽는다
+  const lines = (std ? sec1 : text).split('\n');
+  const noOtherKey = (l) => bare.test(l) && !/^\s*-\s*[^:：()|]{1,30}[:：]/.test(l);
+  const afterEmptyKey = (i) => { let k = i - 1; while (k >= 0 && !lines[k].trim()) k--; return k >= 0 && emptyKey.test(lines[k]); };   // 빈 줄은 건너 바로 앞 줄
+  const ok = (l) => !/통과\s*\|/.test(l);
+  const keyedLines = std ? [] : lines.filter((l, i) => ok(l) && (keyed.test(l) || (bare.test(l) && afterEmptyKey(i))));
+  const hasKey = !std && lines.some((l) => emptyKey.test(l) || keyed.test(l));
+  const verdictLine = (std || !hasKey ? lines.filter((l) => ok(l) && (keyed.test(l) || noOtherKey(l))) : keyedLines).pop() || '';
+  const reviewerLine = ([...text.matchAll(/리뷰어\(모델\)[:：][^\S\n]*([^\n]*)/g)].map((m) => m[1].trim()).filter(Boolean).pop() || '');   // 줄 끝을 넘지 않는다 — 칸이 비면 다음 줄을 리뷰어로 읽지 않게
   const reviewer = reviewerLine.split('·')[0].trim();
   return { text, verdictLine, reviewer, reviewerLine };
 }
@@ -95,7 +111,7 @@ export function sameAsAuthor(r) {
 export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np = NON_PRODUCT) {
   // 기준점 = 판정 줄 · 리뷰어 · 「판정 기준」 줄 중 하나라도 마지막으로 바뀐 커밋. 재리뷰가 판정 기준(커밋)만 고쳐 적어도 그 커밋이 기준이 된다(실증 O25 — 기준이 1차 판정에 머물러 재리뷰 뒤에도 무효였다)
   // 「판정 기준:」은 리뷰 칸(§5 · 06-review.md) 어디든 — 줄 머리든 리뷰어 줄 안의 한 조각이든(O59: 「- 리뷰어(모델): … · 판정 기준: abc123」을 못 읽어 판정 뒤 변경으로 거부)
-  const basisOf = (raw) => (((parseReview(raw, std).text || '').match(/판정\s*기준[:：][^·\n]*/) || [''])[0]).replace(/\s+/g, ' ').trim();
+  const basisOf = (raw) => (([...(parseReview(raw, std).text || '').matchAll(/판정\s*기준[:：][^·\n]*/g)].pop() || [''])[0]).replace(/\s+/g, ' ').trim();   // 마지막 「판정 기준:」(O67)
   //   판정 기준 줄만 바뀐 커밋은 같은 커밋에 리뷰 원문(<기록>/evidence/review/) 변경이 있을 때만 기준점으로 인정한다 — 구현 쪽이 기준 줄만 고쳐 판정을 옮기지 못하게(리뷰 #29 P2)
   const evDir = reviewPath.replace(/[^/]+$/, '') + 'evidence/review/';
   //   첫 판정 뒤의 이동(판정 줄 · 리뷰어 · 판정 기준 줄이 바뀜)은 같은 커밋에 **판정 줄을 담은 리뷰 원문**(evidence/review/ 아래 — 통과 · 조건부 · 재작업 줄)이 있을 때만 인정한다.
@@ -115,11 +131,19 @@ export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np
   // 판정 뒤 제품 경로는 **내용**으로 본다(실증 O25 · O48): 판정 커밋과 머리의 그 파일 내용이 같으면(고쳤다 되돌림 · rebase로 해시만 바뀜) 판정 그대로.
   // 내용이 하나라도 다르면 무효 — 판정 뒤 반영(P2 포함)은 다시 판정한다
   const later = commits.slice(at + 1).filter((c) => product(c.files).length);
-  const headSha = commits[commits.length - 1].sha;
-  const touched = [...new Set(later.flatMap((c) => product(c.files)))];
+  const headSha = showAt.head || commits[commits.length - 1].sha;
   const idAt = showAt.blob ?? ((sha, f) => showAt(sha, f));   // 실제 이력: git blob id(없음도 값) · 픽스처: 원문
-  const differ = touched.filter((f) => idAt(commits[at].sha, f) !== idAt(headSha, f));
-  if (differ.length) { const by = later.filter((c) => c.files.some((f) => differ.includes(f))); p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} — ${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」을 고쳐 적어 리뷰 원문(evidence/review/)과 한 커밋으로 올린다. 예: 「- 판정: 통과」 · 「- 판정 기준: ${headSha.slice(0, 7)}」(리뷰 칸 어디든 — 리뷰어 줄 안 「· 판정 기준: …」도 읽는다) + evidence/review/<라운드>.md`); }
+  let differ;
+  if (showAt.treeDiff) {
+    // 실제 git(#47 재확인 2 · 3 — PM 결정 · 내용 기준): 판정 커밋 트리와 HEAD 트리가 다른 제품 경로마다, base가 그 경로를 실제로 바꿨고(merge-base blob ≠ base blob) HEAD 내용이 base와 같을 때만 「base에서 온 것」으로 빼고
+    //   나머지는 판정 뒤 변경 — 이력 모양(ff · 첫 부모 뒤집기 · evil merge · 옆 브랜치)과 무관. 트리 차이를 못 읽으면 막는다(fail-closed)
+    const td = showAt.treeDiff(commits[at].sha, headSha);
+    differ = td === null ? ['(트리 차이를 읽지 못함)'] : product(td).filter((f) => !(showAt.fromBase && showAt.fromBase(commits[at].sha, headSha, f)));
+  } else {   // 픽스처(커밋 목록만): 판정 뒤 커밋이 건드린 경로의 내용 비교
+    const touched = [...new Set(later.flatMap((c) => product(c.files)))];
+    differ = touched.filter((f) => idAt(commits[at].sha, f) !== idAt(headSha, f));
+  }
+  if (differ.length) { const by0 = later.filter((c) => c.files.some((f) => differ.includes(f))); const by = by0.length ? by0 : [{ sha: headSha }]; p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} —${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」을 고쳐 적어 리뷰 원문(evidence/review/)과 한 커밋으로 올린다. 예: 「- 판정: 통과」 · 「- 판정 기준: ${headSha.slice(0, 7)}」(리뷰 칸 어디든 — 리뷰어 줄 안 「· 판정 기준: …」도 읽는다) + evidence/review/<라운드>.md`); }
   if (roundDir) {   // 리뷰 서브에이전트 재판정 — 마지막 제품 코드 커밋 뒤에 새 report 경로가 있어야 한다. 판정 줄만 다시 쓴 재판정을 막는다
     const isReport = (f) => f.startsWith(roundDir + '/') && /^report(-[a-z0-9-]+)?\.md$/i.test(f.slice(roundDir.length + 1));
     let last = -1; commits.forEach((c, i) => { if (i <= at && product(c.files).length) last = i; });
@@ -187,14 +211,32 @@ function planReview(root, id, { commits, changed, np }) {
 }
 
 /** 판정 뒤 제품 코드(⑧)는 커밋 순서로 본다 — ranges 중 처음 되는 범위의 { commits(오래된 것부터 [{sha, files, added}] — added는 그 커밋이 새로 만든 경로), showAt }. CI(PR)와 work.mjs finish(ff)가 같이 쓴다 */
-export function commitHistory(root, ranges) {
-  const lg = ranges.map((r) => gx(['log', '-z', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r], root)).find((x) => x.ok);
+export function commitHistory(root, ranges, bases) {
+  // 이력은 범위의 모든 커밋(첫 부모만이 아니다)에서 base(기본: 범위 왼쪽 · 그 이름 · origin/ 짝 — 부를 때 지정 가능)에 닿는 커밋을 뺀 것을 위상 순서로 걷는다.
+  //   판정 커밋이 첫 부모 사슬 밖에 있어도(옆 브랜치가 fdr을 merge한 뒤 ff) 기준점을 찾는다(#47 재확인 2 P1). 판정 뒤 제품 변경은 afterVerdict가 **내용**으로 본다(showAt.treeDiff · baseBlobs)
+  //   — 이력 모양(ff · 첫 부모 뒤집기 · evil merge · 옆 브랜치 --no-ff)과 무관하게 같은 답. merge 커밋은 --cc(충돌 해소 · evil merge 파일)
+  const used = ranges.find((r) => gx(['rev-parse', '-q', '--verify', r.split('..')[0]], root).ok) || ranges[0];
+  const left = used.split('..')[0];
+  const bs = bases || [...new Set([left, left.replace(/^origin\//, ''), `origin/${left.replace(/^origin\//, '')}`])];
+  const okBases = bs.filter((b) => gx(['rev-parse', '-q', '--verify', `${b}^{commit}`], root).ok);
   // -z로 읽는다 — 경로를 다듬지(trim) 않는다: 끝 공백 이름(「x.ts 」)을 잘라 ⑧이 그 파일을 못 보던 판정 우회(#39 리뷰 P2). 꼴: \x01<sha>\0 \n <상태>\0<경로>\0 …
-  // 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다
+  const logOf = (r) => gx(['log', '-z', '--topo-order', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r, ...okBases.map((b) => `^${b}`)], root);
+  const lg = [used, ...ranges.filter((r) => r !== used)].map(logOf).find((x) => x.ok);
   const commits = lg ? lg.out.split('\x01').filter((s) => s.length).map((s) => parseLogZ(s)) : null;
   const showAt = (sha, path) => { const r = gx(['show', `${sha}:${path}`], root); return r.ok ? r.out : ''; };
   // ⑧ 내용 비교는 blob id로 — 글(utf8 · 잘림 · 공백 정리)이 아니라 git 객체 이름. 없는 경로는 「(없음)」
   showAt.blob = (sha, path) => { const r = gx(['rev-parse', '-q', '--verify', `${sha}:${path}`], root); return r.ok && r.out.trim() ? r.out.trim() : '(없음)'; };
+  // 두 판의 트리 차이(경로) — 실패하면 null(afterVerdict가 막는다 · fail-closed)
+  showAt.treeDiff = (a, b) => { const r = gx(['diff', '-z', '--no-renames', '--name-only', a, b], root); return r.ok ? r.out.split('\0').filter(Boolean) : null; };
+  showAt.head = (gx(['rev-parse', 'HEAD'], root).out || '').trim();
+  // 「base에서 온 것」(#47 재확인 3 — PM 결정): base가 그 경로를 실제로 바꿨을 때만 — merge-base(판정 커밋, base)의 blob ≠ base blob 이고 HEAD blob == base blob.
+  //   base가 안 바꾼 경로를 base 내용으로 되돌린 꼴(git restore --source=main -- <구현 파일>)은 판정 뒤 변경이다. merge-base를 못 구하면 base에서 온 것이 아니다(fail-closed)
+  const mbCache = new Map();
+  showAt.fromBase = (atSha, headSha, path) => okBases.some((b) => {
+    const key = `${atSha} ${b}`; if (!mbCache.has(key)) { const r = gx(['merge-base', atSha, b], root); mbCache.set(key, r.ok ? r.out.trim() : ''); }
+    const mb = mbCache.get(key); if (!mb) return false;
+    const bb = showAt.blob(b, path); return showAt.blob(mb, path) !== bb && showAt.blob(headSha, path) === bb;
+  });
   return { commits, showAt };
 }
 
@@ -226,7 +268,7 @@ export function run(root = ROOT, { base = '', head = '' } = {}) {
   if (existsSync(join(root, 'init.mjs'))) {   // 템플릿 저장소 — 코어 전 self-test
     const fails = [];
     for (const f of [join(root, 'init.mjs'), ...['.harness/scripts', '.harness/scripts/lib'].flatMap((d) => readdirSync(join(root, d)).filter((n) => n.endsWith('.mjs')).map((n) => join(root, d, n))), ...readdirSync(join(root, '.claude', 'hooks')).filter((n) => /^guard-.*\.mjs$/.test(n)).map((n) => join(root, '.claude', 'hooks', n))]) {
-      if (/ci\.mjs$/.test(f)) continue;
+      // ci.mjs 자신도 — 예전엔 건너뛰어 ⑧ 고정물(O67 · O68 · #47)이 PR CI에서 돌지 않았다(#47 재확인 4). self-test는 run()을 부르지 않으니 재귀 없음
       const r = nd([f, '--self-test']); if (!r.ok) fails.push(`${f.replace(root, '').replace(/\\/g, '/')}: ${r.out.split('\n').pop()}`);
     }
     step('코어 self-test', { ok: !fails.length, out: fails.join('\n') });
@@ -242,7 +284,7 @@ export function run(root = ROOT, { base = '', head = '' } = {}) {
 
 const IS_MAIN = process.argv[1] && /ci\.mjs$/.test(process.argv[1]);
 if (IS_MAIN && process.argv.includes('--self-test')) {
-  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
+  const { execSync, execFileSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
   const t = mkdtempSync(join(tmpdir(), 'ci-st-')); const fails = [];
   const w = (p, s) => { mkdirSync(dirname(join(t, p)), { recursive: true }); writeFileSync(join(t, p), s); };
@@ -253,6 +295,46 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     lite('FDR-260101-blank'); if (!PR('FDR-260101-blank').some((x) => /판정 없음/.test(x))) fails.push('양식 그대로 = 판정 없음');
     lite('FDR-260101-ok', { verdict: '통과', reviewer: 'reviewer(b)' }); if (PR('FDR-260101-ok').length) fails.push('통과 오탐: ' + PR('FDR-260101-ok').join(' | '));
     lite('FDR-260101-rework', { verdict: '재작업', reviewer: 'reviewer(b)' }); if (!PR('FDR-260101-rework').some((x) => /재작업/.test(x))) fails.push('재작업 미차단');
+    // O67 — §5에 재리뷰 라운드를 누적해 적으면 마지막 판정 줄 · 리뷰어 줄을 읽는다(첫 줄 옛 재작업을 읽던 막힘) · 거꾸로 마지막이 재작업이면 막는다
+    { const rounds = (id, a, b) => w(`docs/features/${id}/fdr.md`, `---\nid: ${id}\nstatus: shipped\nrisk: low\nscope: [src/a/**]\n---\n\n# ${id}\n\n- 작성: dev(a) · 2026-01-01\n\n## 5. Review (접점 ②)\n\n### 1차\n- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: ${a}\n\n### 2차(재리뷰)\n- 리뷰어(모델): reviewer(c) · 2026-01-03\n- 판정: ${b}\n- 판정 기준: abc1234\n\n## 세션 로그\n`);
+      rounds('FDR-260101-o67a', '재작업 — 오류 처리 없음', '통과'); if (PR('FDR-260101-o67a').length) fails.push('O67 누적 라운드 — 마지막 통과를 인정하지 않음: ' + PR('FDR-260101-o67a').join(' | '));
+      rounds('FDR-260101-o67b', '통과', '재작업 — 회귀');
+      // #47 리뷰 P1 — 「- 판정: 재작업」 뒤 「- 통과한 시험: …」 목록 줄 → 재작업 / git-safe-all 실제 §5(판정 통과 뒤 「- 재작업 고침: …」 · 라운드 이력) → 통과 / 「판정: 통과한 …」 → 판정 없음
+      const s5 = (id, body) => w(`docs/features/${id}/fdr.md`, `---\nid: ${id}\nstatus: shipped\nrisk: low\nscope: [src/a/**]\n---\n\n# ${id}\n\n- 작성: dev(a) · 2026-01-01\n\n## 5. Review (접점 ②)\n\n${body}\n## 6. 다음\n`);
+      s5('FDR-260101-p1a', '- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: 재작업 — 오류 처리 없음\n- 통과한 시험: 단위 12\n');
+      if (!PR('FDR-260101-p1a').some((x) => /재작업/.test(x))) fails.push('#47 P1 판정 재작업 뒤 「- 통과한 시험」 목록 줄을 판정으로 읽음');
+      s5('FDR-260101-p1b', [
+        '- 리뷰어(모델): 리뷰 세션 f15e5d66 (claude-opus-5-5) · 메모: 서브에이전트 아님 · 최종 원문 `evidence/review/review-f15e5d66-3.md`',
+        '- 독립성 한계(서브에이전트면 필수 — 같은 모델·구현자가 띄움 · 지시문 `evidence/review/brief*.md` · 보고 원문 `report*.md`)',
+        '- 판정: 통과', '- 판정 기준: ad99b7d',
+        '- 판정 기준 재확인: 리뷰어가 원문 `review-f15e5d66-3.md` 끝 절에 적음(ad99b7d 뒤 브랜치 쪽 제품 변경 0 · main merge만)',
+        '- 재리뷰 3 결과: P2-1(서명 검증 · %G · pretty 별칭) 닫힘 · P3(COUNT · 셸 목록) 닫힘',
+        '- 라운드 이력(구현자가 형식만 정리 — 내용은 리뷰어 원문 그대로 · 마지막 판정만 위 두 줄):',
+        '  - 1차(기준 커밋 8af3846) 재작업 — 원문 `evidence/review/review-f15e5d66.md` · 차단 결함: P1',
+        '  - 2차(차분 8af3846..882aaf2 · 기준 커밋 882aaf2) 조건부 — 원문 `evidence/review/review-f15e5d66-2.md` · 조건: 읽기 셸',
+        '  - 3차(차분 882aaf2..ad99b7d) 통과 — 위 판정 줄',
+        '- 사람 사인오프(risk high): 이 저장소 꺼짐(high_signoff false)',
+        '- 재작업 고침: 882aaf2(1차 P1 · P2) · ad99b7d(2차 조건 · P3)',
+        '- 종결: shipped(사람 대기: ) | closed(스펙 병합: )', ''].join('\n'));
+      if (PR('FDR-260101-p1b').some((x) => /재작업|판정 없음/.test(x))) fails.push('#47 P1 git-safe-all 실제 §5를 통과로 읽지 않음: ' + PR('FDR-260101-p1b').join(' | '));
+      s5('FDR-260101-p1d', '- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: 재작업 — 회귀\n- 통과 — 단위 시험 12(목록 줄 · 판정 키 없음)\n');
+      if (!PR('FDR-260101-p1d').some((x) => /재작업/.test(x))) fails.push('#47 P1 lite에서 판정 키 없는 「- 통과 — …」 목록 줄을 판정으로 읽음');
+      s5('FDR-260101-p1c','- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: 통과한 것 없음\n');
+      if (!PR('FDR-260101-p1c').some((x) => /판정 없음/.test(x))) fails.push('#47 P1 「판정: 통과한 …」을 통과로 읽음');
+      // #47 재확인 P1 — harnessC-vscode 실제 §5 꼴: 빈 「- 판정:」 + 다음 목록 줄 · 판정 키 없는 옛 기록(첫머리 「- 통과(…)」 · 아래 「- 앞 판정(…)」)
+      const RV = '- 리뷰어(모델): Claude Code (claude-opus-5-5) 리뷰 세션 21a748b1 · 2026-12-02\n';
+      for (const [id, body, want] of [
+        ['FDR-260101-p2a', RV + '- 판정:\n- 통과(차분 재리뷰) — 앞 판정 P1 닫힘(surface.ts:741)\n- 앞 판정(기준 dbec820): 재작업(Stage impl) — P1\n', '통과'],
+        ['FDR-260101-p2b', RV + '- 판정:\n\n- 통과\n- 재작업 고침: 882aaf2\n', '통과'],
+        ['FDR-260101-p2c', RV + '- 판정:\n- 재작업(Stage impl) — P1(결정 어김)\n- 통과한 시험: 12\n', '재작업'],
+        ['FDR-260101-p2d', RV + '- 판정:\n- 통과한 시험: 12\n', '없음'],
+        ['FDR-260101-p2e', RV + '- 통과(2단계 정식 — 기준 `5b828dc` · 충돌 해소 0)\n- 앞 판정(093048b · 재작업) — 리뷰어: 리뷰 세션 21a748b1\n- 차단 결함: tools.ts:156\n- 앞 판정(093048b): 재작업 — 재개 Stage: Impl\n', '통과'],
+        ['FDR-260101-p2f', RV + '- 판정: 재작업 — P1\n- 판정:\n- 통과(재리뷰)\n', '통과'],
+      ]) {
+        s5(id, body); const ps = PR(id);
+        const got = ps.some((x) => /판정 없음/.test(x)) ? '없음' : ps.some((x) => /재작업/.test(x)) ? '재작업' : '통과';
+        if (got !== want) fails.push(`#47 재확인 P1 실제 §5 꼴 ${id}: ${want}이어야 하는데 ${got} — ${ps.join(' | ')}`);
+      } if (!PR('FDR-260101-o67b').some((x) => /재작업/.test(x))) fails.push('O67 누적 라운드 — 마지막 재작업을 놓침'); }
     lite('FDR-260101-self', { verdict: '통과', reviewer: 'dev(a)' }); if (!PR('FDR-260101-self').some((x) => /자기 검증자/.test(x))) fails.push('자기 리뷰 미차단');
     // O59 — 같은 모델의 다른 세션 · 서브에이전트는 다른 검증자(줄 전체로) / 같은 세션 ID · 구분 표지 없음은 같다 / 메시지에 예시
     { const M = 'Claude Code (claude-opus-5-5)';
@@ -382,6 +464,15 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3n', RP, EV)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 판정 줄 없는 evidence 파일로 기준점이 옮겨짐');
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('j3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 판정 줄 글자 하나(마침표)로 기준점이 옮겨짐');
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP, EV), c('b4', 'src/a/x.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('재리뷰 뒤 다시 바꾼 코드 미차단');
+      // O67 — 판정 줄을 라운드마다 덧붙인 재리뷰(첫 줄은 그대로 · 마지막 줄 · 판정 기준이 새것) + 리뷰 원문이면 기준이 옮겨진다
+      { const show4 = (sha, path) => (path === RP && sha[0] === 'm' ? judged.replace('- 판정: 통과', '- 판정: 통과\n\n### 2차\n- 리뷰어(모델): reviewer(c)\n- 판정: 통과 — 반영 확인\n- 판정 기준: 1234abc') : show2(sha, path));
+        const PRm = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show4 });
+        { const rr = PRm([c('v1', RP), c('a2', 'src/a/x.ts'), c('m3', RP, EV)]); if (rr.length) fails.push('O67 누적 재리뷰 + 원문이면 기준이 옮겨져야: ' + rr.join(' | ')); }
+        if (!PRm([c('v1', RP), c('a2', 'src/a/x.ts'), c('m3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('O67 원문 없이 누적 라운드만 더한 커밋이 기준점을 옮김'); }
+      // O67 — 판정 줄 · 리뷰어는 그대로 두고 「판정 기준:」만 새로 덧붙인 재리뷰(+ 원문) — 마지막 기준을 읽어야 기준점이 옮겨진다
+      { const show5 = (sha, path) => (path === RP && sha[0] === 'q' ? judged.replace('- 판정: 통과', '- 판정: 통과\n- 판정 기준: 1111aaa') : path === RP && sha[0] === 'n' ? judged.replace('- 판정: 통과', '- 판정: 통과\n- 판정 기준: 1111aaa\n- 판정: 통과\n- 판정 기준: 2222bbb') : path === 'src/a/x.ts' ? (sha === 'q1' ? 'A' : 'B') : show2(sha, path));   /* 제품 파일은 판정 뒤 바뀜(q1 A → B) */
+        const PRn = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show5 });
+        { const rr = PRn([c('q1', RP), c('a2', 'src/a/x.ts'), c('n3', RP, EV)]); if (rr.length) fails.push('O67 마지막 판정 기준을 읽지 않음: ' + rr.join(' | ')); } }
       // O59 — 「판정 기준:」이 리뷰어 줄 안의 한 조각이어도 읽는다(i = 리뷰어 줄 끝에 「· 판정 기준: …」) · 메시지에 예시
       const show3 = (sha, path) => (path === RP && sha[0] === 'i' ? judged.replace(/(- 리뷰어\(모델\):[^\n]*)/, '$1 · 판정 기준: 1234abc (재리뷰)') : show2(sha, path));
       const PRi = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show3 });
@@ -456,6 +547,56 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (!(hist.commits || []).some((x) => x.files.includes('src/b.ts'))) fails.push('커밋 이력에 이동 전 경로 누락');
       if (!(hist.commits || []).some((x) => x.added.includes('docs/b.md') && !x.added.includes('src/a.ts') && x.files.includes('src/a.ts') && !x.added.includes('docs/x.md') && x.files.includes('docs/x.md'))) fails.push('커밋 이력의 추가(A) 경로 판별 틀림(삭제·수정은 추가가 아니다): ' + JSON.stringify(hist.commits));
     } finally { rmSync(g, { recursive: true, force: true }); }
+    // O68 — 판정 → main merge(제품 파일 바뀜) → 통과 / 판정 → 브랜치 커밋 → 거부 / merge 충돌 해소로 브랜치 쪽 내용 바뀜 → 거부(실제 git · base 참조는 옛 main)
+    { const g3 = mkdtempSync(join(tmpdir(), 'ci-o68-')); const G3 = (args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: g3, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const RP3 = 'docs/features/FDR-260101-ok/fdr.md'; const W3 = (p, c) => { mkdirSync(dirname(join(g3, p)), { recursive: true }); writeFileSync(join(g3, p), c); };
+      const AV3 = () => { const h = commitHistory(g3, ['old-main..HEAD'], ['old-main', 'main']); return afterVerdict(h.commits, RP3, false, h.showAt); };   // base 참조(old-main)는 옛판 · 받은 main은 base 이름(main)
+      try {
+        G3(['init', '-q', '-b', 'main']); W3('src/a/x.ts', '1\n'); W3('src/a/y.ts', '1\n'); W3(RP3, readFileSync(join(t, RP), 'utf8').replace('- 판정: 통과', '- 판정: 통과 | 재작업 | 조건부')); G3(['add', '-A']); G3(['commit', '-q', '-m', 'base']); G3(['branch', 'old-main']);
+        G3(['switch', '-q', '-c', 'fdr/FDR-260101-ok']); W3('src/a/x.ts', '2\n'); G3(['commit', '-q', '-am', 'impl']);
+        W3(RP3, readFileSync(join(t, RP), 'utf8')); W3('docs/features/FDR-260101-ok/evidence/review/r1.md', '- 통과\n'); G3(['add', '-A']); G3(['commit', '-q', '-m', 'verdict']);
+        G3(['switch', '-q', 'main']); W3('src/a/y.ts', '2\n'); G3(['commit', '-q', '-am', 'main-y']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--no-edit', 'main']);
+        if (AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 판정 뒤 main merge(깨끗한 제품 변경)를 판정 뒤 변경으로 봄: ' + AV3().join(' | '));
+        // #47 재확인 P2 — 판정 뒤 옆 브랜치(base에 없음)를 --no-ff merge로 들여온 제품 변경은 판정 뒤 변경 · 기본 bases(범위 왼쪽에서)로도 같게
+        G3(['switch', '-q', '-c', 'side', 'old-main']); W3('src/a/z.ts', 'side\n'); G3(['add', '-A']); G3(['commit', '-q', '-m', 'side-z']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--no-ff', '--no-edit', 'side']);
+        if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 P2 판정 뒤 옆 브랜치 --no-ff merge의 제품 변경을 숨김');
+        { const h = commitHistory(g3, ['main..HEAD']); if (!afterVerdict(h.commits, RP3, false, h.showAt).some((x) => /판정 뒤/.test(x))) fails.push('#47 P2 기본 bases(main · origin/main)로 옆 브랜치 merge를 base 받기로 봄'); }
+        G3(['reset', '-q', '--hard', 'HEAD~1']);
+        G3(['switch', '-q', 'main']); W3('src/a/x.ts', 'main\n'); G3(['commit', '-q', '-am', 'main-x']); G3(['switch', '-q', 'fdr/FDR-260101-ok']);
+        try { G3(['merge', '-q', '--no-edit', 'main']); } catch { /* 충돌 */ } W3('src/a/x.ts', 'resolved-by-branch\n'); G3(['add', '-A']); G3(['commit', '-q', '--no-edit']);
+        if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 merge 충돌 해소로 브랜치 쪽 제품 내용이 바뀌었는데 통과');
+        G3(['reset', '-q', '--hard', 'HEAD~1']); W3('src/a/y.ts', 'branch\n'); G3(['commit', '-q', '-am', 'after-verdict']);
+        if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 판정 뒤 브랜치 커밋이 통과');
+        // #47 재확인 2 P1 — 판정 뒤 옆 브랜치에서 제품 고침 → 옆 브랜치가 fdr을 merge(옆이 첫 부모) → fdr을 ff로 옮김: 판정 커밋이 첫 부모 사슬 밖이어도 내용 기준으로 잡는다
+        G3(['reset', '-q', '--hard', 'HEAD~1']); const before = G3(['rev-parse', 'HEAD']).trim();
+        if (AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 시험 준비: 되돌린 상태가 통과가 아님 ' + AV3().join(' | '));
+        G3(['switch', '-q', '-c', 'side2', 'old-main']); W3('src/a/w.ts', 'fix-on-side\n'); G3(['add', '-A']); G3(['commit', '-q', '-m', 'side2-fix']);
+        G3(['merge', '-q', '--no-edit', 'fdr/FDR-260101-ok']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--ff-only', 'side2']);
+        if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 P1 옆 브랜치가 fdr을 merge한 뒤 ff — 판정 커밋이 첫 부모 사슬 밖이라 판정 뒤 제품 변경을 놓침');
+        { const h = commitHistory(g3, ['main..HEAD']); if (!afterVerdict(h.commits, RP3, false, h.showAt).some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 P1 기본 bases로 첫 부모 뒤집기를 놓침'); }
+        // 같은 꼴인데 옆 브랜치 내용이 main에 이미 있음(main에서 온 것) → 통과
+        G3(['reset', '-q', '--hard', before]); G3(['switch', '-q', 'main']); G3(['merge', '-q', '--no-edit', 'side2~1']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--ff-only', 'side2']);
+        if (AV3().some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 2 P1 main에 이미 있는 내용(같은 blob)을 판정 뒤 변경으로 봄: ' + AV3().join(' | '));
+      } catch (e) { fails.push('O68 시험 예외 ' + String(e.stderr || e.message).split('\n')[0]); } finally { rmSync(g3, { recursive: true, force: true }); } }
+    // #47 재확인 3 — 판정 뒤 git restore --source=main -- <구현 파일>로 리뷰된 변경을 base 내용으로 되돌림 → 거부(base가 그 경로를 안 바꿈) · 진짜 main 변경 받기 → 통과
+    { const g4 = mkdtempSync(join(tmpdir(), 'ci-47r3-')); const G4 = (args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: g4, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const RP4 = 'docs/features/FDR-260101-ok/fdr.md'; const W4 = (p, c) => { mkdirSync(dirname(join(g4, p)), { recursive: true }); writeFileSync(join(g4, p), c); };
+      const AV4 = () => { const h = commitHistory(g4, ['main..HEAD']); return afterVerdict(h.commits, RP4, false, h.showAt).some((x) => /판정 뒤/.test(x)); };
+      try {
+        G4(['init', '-q', '-b', 'main']); W4('src/a/a.ts', '1\n'); W4('src/a/c.ts', '1\n'); W4(RP4, readFileSync(join(t, RP), 'utf8').replace('- 판정: 통과', '- 판정: 통과 | 재작업 | 조건부')); G4(['add', '-A']); G4(['commit', '-q', '-m', 'base']);
+        G4(['switch', '-q', '-c', 'fdr/FDR-260101-ok']); W4('src/a/a.ts', 'reviewed\n'); W4('src/a/b.ts', 'new\n'); G4(['add', '-A']); G4(['commit', '-q', '-m', 'impl']);
+        W4(RP4, readFileSync(join(t, RP), 'utf8')); W4('docs/features/FDR-260101-ok/evidence/review/r1.md', '- 통과\n'); G4(['add', '-A']); G4(['commit', '-q', '-m', 'verdict']); const v = G4(['rev-parse', 'HEAD']).trim();
+        G4(['restore', '--source=main', '--', 'src/a/a.ts']); G4(['commit', '-q', '-am', 'restore-from-main']);
+        if (!AV4()) fails.push('#47 재확인 3 판정 뒤 restore --source=main으로 구현 파일을 되돌렸는데 통과(base가 안 바꾼 경로)');
+        { // base 참조가 이 이력과 무관(merge-base 없음 — 고아 판)이면 내용이 같아도 base에서 온 것이 아니다(fail-closed)
+          const cur = G4(['rev-parse', 'HEAD']).trim(); G4(['switch', '-q', '--orphan', 'orphan']); W4('src/a/a.ts', '1\n'); G4(['add', '--', 'src/a/a.ts']); G4(['commit', '-q', '-m', 'orphan']); G4(['clean', '-fdq']); G4(['switch', '-q', '-f', 'fdr/FDR-260101-ok']);
+          const h = commitHistory(g4, [`${v}~2..HEAD`], ['orphan']); if (!afterVerdict(h.commits, RP4, false, h.showAt).some((x) => /판정 뒤/.test(x))) fails.push('#47 재확인 3 merge-base 없는 base 참조의 같은 내용을 base에서 온 것으로 봄');
+          if (G4(['rev-parse', 'HEAD']).trim() !== cur) fails.push('#47 재확인 3 시험 준비: HEAD가 바뀜'); }
+        G4(['reset', '-q', '--hard', v]); G4(['rm', '-q', 'src/a/b.ts']); G4(['commit', '-q', '-m', 'drop-new-file']);
+        if (!AV4()) fails.push('#47 재확인 3 판정 뒤 새 파일을 지워 base 상태(없음)로 만들었는데 통과');
+        G4(['reset', '-q', '--hard', v]); G4(['switch', '-q', 'main']); W4('src/a/c.ts', 'main-change\n'); G4(['commit', '-q', '-am', 'main-c']); G4(['switch', '-q', 'fdr/FDR-260101-ok']); G4(['merge', '-q', '--no-edit', 'main']);
+        if (AV4()) fails.push('#47 재확인 3 진짜 main 변경(merge-base 뒤 base가 바꾼 경로)을 받았는데 판정 뒤 변경으로 봄');
+      } catch (e) { fails.push('#47 재확인 3 시험 예외 ' + String(e.stderr || e.message).split('\n')[0]); } finally { rmSync(g4, { recursive: true, force: true }); } }
     // N1·r3 R3-2 — run의 연결부(prCheck)가 base 쪽 harness.yaml을 읽는다: head만 등재한 pyproject.toml은 scope 밖, base에 등재된 뒤에는 면제
     const g2 = mkdtempSync(join(tmpdir(), 'ci-git2-')); const g2x = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g2, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
     try {
