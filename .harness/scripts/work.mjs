@@ -513,6 +513,7 @@ if (process.argv.includes('--self-test')) {
     // O65 — ff 직전 다른 세션이 main에 커밋: 늘 나아가면 상한에서 멈추고(worktree · 브랜치 그대로) · 한 번이면 base를 merge로 받고 다시 ff
     let o65n = 0; const advanceMain = () => { o65n++; const rel = `docs/o65-${o65n}.md`; writeFileSync(join(tmp, ...rel.split('/')), `다른 세션 커밋 ${o65n}\n`); git(tmp, ['add', '--', rel]); git(tmp, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', `다른 세션 ${o65n}`, '--', rel], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); };
     try { finish(tmp, p.fdr, { gates: false, beforeFf: () => advanceMain() }); fails.push('O65 finish: main이 늘 나아가는데 상한 없이 끝남'); } catch (e) { if (!/계속 나아간다/.test(e.message)) fails.push('O65 상한 사유: ' + e.message); }
+    if (o65n !== FF_RETRIES + 1) fails.push(`O65 finish: 재시도 상한 ${FF_RETRIES}(시도 ${FF_RETRIES + 1})에서 멈춰야 하는데 ${o65n}번 시도`);
     if (!existsSync(join(tmp, '.worktrees', p.fdr)) || isAncestor(tmp, branchOf(p.fdr), 'main')) fails.push('O65 finish: 상한에서 멈췄는데 worktree가 없거나 병합됨');
     // gates: true — 재시도 때 검사(lint · 리뷰 하한)를 다시 돈다: 처음 1 + 재시도 1. 검사기는 시험용(이 임시 저장소의 lint · 리뷰 판정은 다른 시험이 본다)
     const gateCalls = []; let f2; try { f2 = finish(tmp, p.fdr, { gates: true, gateRunner: (k) => gateCalls.push(k), beforeFf: (a) => { if (a === 0) advanceMain(); } }); } catch (e) { fails.push('O56 · O69 · O65 finish: 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
