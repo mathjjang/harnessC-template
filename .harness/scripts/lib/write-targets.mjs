@@ -404,11 +404,21 @@ export function gitOutputTargets(cmd, depth = 0) {
         else if (sub === 'format-patch' && name.length >= 8 && 'output-directory'.startsWith(name)) add(v(), '--output-directory');
         else if (name === 'separate-git-dir') push('gitdir', v(), `git ${sub} --separate-git-dir`);
         else if (name === 'source' && (sub === 'restore')) { pos.sourceGiven = true; if (val === undefined) k++; }
+        else if (sub === 'checkout-index' && name === 'prefix') add(v(), '--prefix');   // 경로 앞에 붙여 쓴다 — 저장소 밖에 파일이 생겼다(#43 리뷰 P1)
+        else if (sub === 'checkout-index' && name === 'temp') add('.', '--temp');   // 작업 폴더에 임시 파일
+        else if ((sub === 'restore' && (name === 'staged')) ) pos.staged = true;
+        else if ((sub === 'restore' && (name === 'worktree')) ) pos.worktree = true;
+        else if (sub === 'reset' && ['hard', 'merge', 'keep'].includes(name)) pos.hard = true;
+        else if (sub === 'read-tree' && name === 'reset') pos.rtReset = true;
         else if (['-b', '-B', '--reason', '--orig', '--depth', '--branch', '--origin', '--template', '--reference', '--config', '--prefix', '--format', '--remote', '--exec', '-c', '--file', '--blob', '--type', '--default', '--comment'].includes(`--${name}`) && val === undefined) k++;
         continue;
       }
       if (a === '-o' && (sub === 'format-patch' || sub === 'archive')) { add(args[++k], '-o'); continue; }
       if (/^-o.+/.test(a) && (sub === 'format-patch' || sub === 'archive')) { add(a.slice(2), '-o'); continue; }
+      if (sub === 'restore' && a === '-S') { pos.staged = true; continue; }
+      if (sub === 'restore' && a === '-W') { pos.worktree = true; continue; }
+      if (sub === 'read-tree' && a === '-u') { pos.rtUpdate = true; continue; }
+      if (sub === 'read-tree' && a === '-m') { pos.rtReset = true; continue; }
       if (sub === 'restore' && a === '-s') { pos.sourceGiven = true; k++; continue; }
       if (sub === 'restore' && /^-s.+/.test(a)) { pos.sourceGiven = true; continue; }
       if ((sub === 'worktree' && ['-b', '-B', '--reason'].includes(a)) || (sub === 'clone' && ['-b', '-o', '-c', '-u', '-j'].includes(a)) || (sub === 'config' && ['-f', '--file', '--blob', '--type'].includes(a)) || (sub === 'checkout' && ['-b', '-B', '--orphan'].includes(a))) { k++; continue; }
@@ -422,7 +432,10 @@ export function gitOutputTargets(cmd, depth = 0) {
     if (sub === 'init') add(pos[0] ?? '.', '<폴더>');
     if (sub === 'config') for (const w of gitConfigWrites(seg)) if (w.scope === 'file' && w.file) add(w.file, '--file');
     // checkout · restore · reset의 pathspec — 코어 경로 · 다른 판에서 전체 트리를 되돌리는가
-    if (['checkout', 'restore', 'reset'].includes(sub)) {
+    // 작업 트리 전체를 다른 판으로 — reset --hard/--merge/--keep <판> · read-tree -u --reset|-m <판>: 대상 판의 코어가 지금과 다를 때만 판정 쪽이 거부(#43 리뷰 P2 · 오탐 피함)
+    if (sub === 'reset' && pos.hard && pos.length && dashdash !== 0) push('revreset', pos[0], 'git reset --hard');
+    if (sub === 'read-tree' && pos.rtUpdate && pos.rtReset && pos.length) push('revreset', pos[pos.length - 1], 'git read-tree -u');
+    if (['checkout', 'restore', 'reset'].includes(sub) && !(sub === 'reset' && pos.hard && dashdash < 0) && !(sub === 'restore' && pos.staged && !pos.worktree)) {   // restore --staged(작업 트리 아님)는 색인만 — 코어 파일을 덮지 않는다(#43 리뷰 P3 오탐)
       let specs, source;
       if (sub === 'restore') { specs = pos; source = Boolean(pos.sourceGiven); }
       else if (dashdash >= 0) { specs = pos.slice(dashdash); source = dashdash > 0; }
