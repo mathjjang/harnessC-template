@@ -301,6 +301,62 @@ export function ghRefWrites(cmd, opts = {}) {
   return out;
 }
 
+/**
+ * git이 파일 · 폴더를 쓰는 대상(O64 — `git diff --output=../../outside.txt` · `git log --output=.harness/HARNESS.md`가 셸 판정을 통과했다).
+ * [{ path, cwd(-C · cd를 누적한 상대 단계 배열), why }]. 판정(저장소 밖 · 코어 · 보호 경로)은 부르는 쪽(guard-scratch judgeGitOutput)이 한다.
+ *   모든 하위 명령: --output(접두어 --ou · --out · --outp … 포함) · format-patch: -o · --output-directory(접두어) · archive: -o · --output ·
+ *   bundle create <파일> · worktree add <경로> · clone <저장소> <폴더> · init <폴더> · 감싸기 · bash -c · eval · $( ) · 백틱 · -C
+ */
+export function gitOutputTargets(cmd, depth = 0) {
+  const out = []; const { segs, subs } = splitShell(String(cmd || ''));
+  if (depth < 3) for (const s of subs) out.push(...gitOutputTargets(s, depth + 1));
+  const WRAP = /^(env|command|exec|sudo|nohup|time|nice|builtin|xargs)$/i;
+  const SHELL = /^(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd)(\.exe)?$/i;
+  const steps = [];
+  for (const seg of segs) {
+    const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const words = raw.map(dequote);
+    let i = 0;
+    for (;;) { const w = words[i]; if (w === undefined) break; if (/^[A-Za-z_]\w*=/.test(w)) { i++; continue; } if (WRAP.test(w)) { i++; while (words[i] && /^-/.test(words[i])) i += words[i] === '-u' ? 2 : 1; continue; } break; }
+    const head = words[i]; if (head === undefined) continue; const base = head.split(/[\\/]/).pop();
+    if (/^(cd|pushd|Set-Location|sl|chdir)$/i.test(head) && words[i + 1]) { steps.push(words[i + 1]); continue; }
+    if (SHELL.test(base) || head === 'eval') {
+      const k = raw.findIndex((w, n) => n > i && /^(-c|-Command|\/c)$/i.test(dequote(w)));
+      const inner = head === 'eval' ? raw.slice(i + 1).map(unq).join(' ') : k > 0 ? raw.slice(k + 1).map(unq).join(' ') : '';
+      if (inner && depth < 3) for (const t of gitOutputTargets(inner, depth + 1)) out.push({ ...t, cwd: [...steps, ...t.cwd] });
+      continue;
+    }
+    if (!/^git(\.exe)?$/i.test(base)) continue;
+    const st = [...steps]; i++;
+    for (; i < words.length && words[i].startsWith('-'); i++) { const w = words[i]; if (w === '-C') st.push(words[++i]); else if (['-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'].includes(w)) i++; }
+    const sub = words[i]; const args = words.slice(i + 1); const text = seg.trim(); if (!sub) continue;
+    const add = (path, why) => { if (path && path !== '-') out.push({ path, cwd: st, why: `git ${sub} ${why}`, text }); };
+    const pos = [];
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      if (a === '--') { pos.push(...args.slice(k + 1)); break; }
+      const long = a.match(/^--([a-z-]+)(?:=(.*))?$/);
+      if (long) {
+        const [, name, val] = long; const v = () => (val !== undefined ? val : args[++k]);
+        if (name.length >= 2 && 'output'.startsWith(name) && name !== 'o') add(v(), '--output');   // --ou · --out · --outp …(git 접두어)
+        else if (sub === 'format-patch' && name.length >= 8 && 'output-directory'.startsWith(name)) add(v(), '--output-directory');
+        else if (['-b', '-B', '--reason', '--orig', '--depth', '--branch', '--origin', '--template', '--separate-git-dir', '--reference', '--config', '--prefix', '--format', '--remote', '--exec', '-c'].includes(`--${name}`) && val === undefined) k++;
+        continue;
+      }
+      if (a === '-o' && (sub === 'format-patch' || sub === 'archive')) { add(args[++k], '-o'); continue; }
+      if (/^-o.+/.test(a) && (sub === 'format-patch' || sub === 'archive')) { add(a.slice(2), '-o'); continue; }
+      if (sub === 'worktree' && ['-b', '-B', '--reason'].includes(a)) { k++; continue; }
+      if (sub === 'clone' && ['-b', '-o', '-c', '-u', '-j'].includes(a)) { k++; continue; }
+      if (a.startsWith('-')) continue;
+      pos.push(a);
+    }
+    if (sub === 'bundle' && pos[0] === 'create') add(pos[1], 'create');
+    if (sub === 'worktree' && pos[0] === 'add') add(pos[1], 'add');
+    if (sub === 'clone') add(pos[1] ?? (pos[0] || '').replace(/[\\/]+$/, '').split(/[\\/:]/).pop().replace(/\.git$/, ''), '<폴더>');
+    if (sub === 'init') add(pos[0] ?? '.', '<폴더>');
+  }
+  return out;
+}
+
 if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.argv.includes('--self-test')) {
   const w = writeTargets('node x.mjs > .tmp-out.log 2>&1; echo hi | tee -a app/build.log; cp a b.txt; mkdir -p .scratch/s; Out-File -FilePath C:\\x\\y.log; cat > docs/a.md <<EOF; echo x>src/b.ts');
   const d = destructiveTargets('rm -rf dist src/x.ts; sed -i s/a/b/ src/y.ts; mv src/z.ts src/w.ts');
