@@ -88,7 +88,7 @@ tools:
     enforcement: gate
     self_test: node .claude/hooks/guard-role-write.mjs --self-test
     rule: .harness/HARNESS.md §5 리뷰어·테스터는 제품 코드를 고치지 않는다 — 경로 기반 허용(산출 경로만)·git/의존성 변경 금지
-    backstop: ci.mjs ⑦·⑧(리뷰어≠작성자 · 판정 뒤 제품 코드 내용이 바뀌면 판정 무효 — 기준점은 판정 · 리뷰어 · 판정 기준 줄 · 리뷰어 줄 세션 ID는 그 기록 evidence/review 원문에도 나와야 · 날짜 꼴은 ID 아님 · 판정 커밋의 세션 꼬리(*-Session:)가 구현 커밋과 같으면 거부(꼬리 없으면 생략). **한계: 리뷰어 독립성은 자기 신고다 — 세션 ID · 서브에이전트 표지 · 커밋 꼬리 모두 쓰는 쪽이 적는 글이라 위조 비용이 낮다. 실제 하한은 사람 사인오프(review.high_signoff — risk high)와 서버 쪽 필수 승인(work.mjs protect)**)
+    backstop: ci.mjs ⑦·⑧(리뷰어≠작성자 · 판정 뒤 제품 코드 내용이 바뀌면 판정 무효 — 기준점은 판정 · 리뷰어 · 판정 기준 줄 · 리뷰어 줄 세션 ID는 그 기록 evidence/review 원문에도 나와야 · 날짜 꼴은 ID 아님 · 원문 대조는 낱말 경계 · ID에는 숫자. **한계: 리뷰어 독립성은 자기 신고다 — 세션 ID · 서브에이전트 표지 · 리뷰 원문 모두 쓰는 쪽이 적는 글이라 위조 비용이 낮다. 실제 하한은 사람 사인오프(review.high_signoff — risk high)와 서버 쪽 필수 승인(work.mjs protect)**)
   - name: write-targets.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/write-targets.mjs

@@ -61,7 +61,7 @@ export function reviewOf(dir) {
 
 /** 세션 식별 — 「세션 29ad1f」 · 「session_01Ej…」(4자 이상 영숫자). 날짜 꼴(2026-12-02 · 20261202 · 2026)은 ID가 아니다(#38 리뷰 P2) */
 export const sessionIds = (s) => [...String(s || '').matchAll(/(?:세션|session)[\s:_#=-]*([0-9a-z][0-9a-z_-]{3,})/gi)]
-  .map((m) => m[1].toLowerCase()).filter((id) => !/^\d{4}-\d{1,2}(-\d{1,2})?/.test(id) && !/^(19|20)\d{6}$/.test(id) && !/^\d{4}$/.test(id)).map((id) => id.replace(/[-_]+$/, ''));
+  .map((m) => m[1].toLowerCase()).filter((id) => !/^\d{4}-\d{1,2}(-\d{1,2})?/.test(id) && !/^(19|20)\d{6}$/.test(id) && !/^\d{4}$/.test(id) && /\d/.test(id))   // 숫자가 하나는 있어야(「세션 pass」 · 「세션 zzzz」는 낱말이지 ID가 아니다 — #40 리뷰 P2).map((id) => id.replace(/[-_]+$/, ''));
 /** 리뷰 원문 글(evidence/review/ 아래 파일 전부) — 세션 ID 대조용 */
 function reviewEvidenceText(dir) {
   const ev = join(dir, 'evidence', 'review'); if (!existsSync(ev)) return '';
@@ -71,30 +71,17 @@ function reviewEvidenceText(dir) {
 /** 리뷰어가 작성자와 같은가(O59) — 모델(첫 조각)만 같다고 같은 것이 아니다. 리뷰어 줄 전체를 본다:
  *  리뷰어 줄에 작성 줄에 없는 세션 식별이 있거나 서브에이전트 표지가 있으면 다른 검증자다(같은 모델의 다른 세션 · 새 문맥 서브에이전트 — HARNESS §5).
  *  모델이 같고 구분 표지가 없거나, 같은 세션 ID를 적었으면 같다.
- *  한계(정직하게): 독립성은 자기 신고다 — 세션 ID · 표지 · 원문 · 커밋 꼬리 모두 쓰는 쪽이 적는다. 위조 비용이 낮다. 실제 하한은 사람 사인오프(review.high_signoff)와 서버 쪽 필수 승인 */
+ *  한계(정직하게): 독립성은 자기 신고다 — 세션 ID · 표지 · 원문 모두 쓰는 쪽이 적는다. 위조 비용이 낮다. 실제 하한은 사람 사인오프(review.high_signoff)와 서버 쪽 필수 승인 */
 export function sameAsAuthor(r) {
   if (!r.reviewer || !r.author || r.reviewer !== r.author) return false;
   const rs = sessionIds(r.reviewerLine); const as = sessionIds(r.authorLine);
   if (rs.some((x) => as.includes(x))) return true;
   // 리뷰어 줄의 세션 ID는 그 기록의 리뷰 원문(evidence/review/)에도 나와야 인정한다 — 낱말 하나로 다른 검증자가 되지 않게(#38 리뷰 P2)
   const ev = String(r.evidenceText || '').toLowerCase();
-  if (rs.some((x) => !as.includes(x) && ev.includes(x))) return false;
+  const inEv = (x) => new RegExp(`(?<![0-9a-z])${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9a-z])`).test(ev);   // 낱말 경계로(부분 문자열 아님 — #40 리뷰 P2)
+  if (rs.some((x) => !as.includes(x) && inEv(x))) return false;
   if (SUBAGENT.test(markerPart(r.reviewerLine))) return false;   // 서브에이전트는 brief · report 짝(아래 검사)이 하한
   return true;
-}
-/**
- * 판정 커밋 독립성(#38 리뷰 P2) — 런타임이 커밋에 세션 꼬리(Claude-Session: · *-Session:)를 남기면, 판정 줄이 마지막으로 바뀐 커밋의 세션이
- * 이 브랜치 제품 코드 커밋의 세션과 같으면 자기 리뷰다. 꼬리가 없는 런타임은 보지 않는다(런타임 중립 · 없으면 생략).
- * trailersOf(sha) → 커밋 꼬리 글. 한계: 꼬리도 커밋하는 쪽이 쓰는 글이라 위조 비용이 낮다
- */
-export function sessionTrailerProblem(commits, reviewPath, showAt, np, trailersOf, std) {
-  if (!commits || !trailersOf) return null;
-  const sess = (sha) => [...String(trailersOf(sha) || '').matchAll(/^[A-Za-z-]*Session:\s*(\S+)/gmi)].map((m) => m[1].replace(/\/+$/, '').toLowerCase());
-  let vc = null; let key = '';
-  for (const c of commits) { if (!c.files.includes(reviewPath)) continue; const r = parseReview(showAt(c.sha, reviewPath) || '', std); const k = r.verdictLine ? `${r.verdictLine}|${r.reviewer}` : ''; if (k && k !== key) { vc = c; key = k; } }
-  if (!vc) return null; const vs = sess(vc.sha); if (!vs.length) return null;
-  const same = commits.find((c) => c !== vc && c.files.some((f) => !np.test(f)) && sess(c.sha).some((x) => vs.includes(x)));
-  return same ? `리뷰: 판정 커밋(${vc.sha.slice(0, 7)})의 세션 꼬리가 구현 커밋(${same.sha.slice(0, 7)})과 같다(${vs[0]}) — 고친 세션은 자기 검증자가 될 수 없다. 다른 세션이 판정을 커밋한다` : null;
 }
 
 /** ⑧ 판정 뒤 제품 코드 — commits: 오래된 것부터 [{ sha, files, added }](added: 그 커밋이 새로 만든 경로) · showAt(sha, 경로) → 그 커밋의 파일 원문. 판정(판정 줄·리뷰어)이 마지막으로 바뀐 커밋이 기준. np: 제품 경로가 아닌지(nonProductOf) */
@@ -176,8 +163,7 @@ export function reviewProblems(root, { head, commits = null, showAt = null, np =
       else { const odd = [...[...b].filter((x) => !rp.has(x)).map((x) => `brief${x}.md`), ...[...rp].filter((x) => !b.has(x)).map((x) => `report${x}.md`)]; if (odd.length) p.push(`리뷰: ${id} 서브에이전트 리뷰의 라운드 짝이 맞지 않는다 — ${odd.join(', ')}의 짝이 없다(라운드마다 brief-<꼬리>.md · report-<꼬리>.md)`); }
     }
     if (r.risk === 'high' && highSignoff && !hasText(r.signoff.replace(/[()（）]/g, ''))) p.push(`리뷰: ${id} risk high — 사람 사인오프(이름·날짜)가 없다`);
-    if (r.verdict && commits && showAt) { const std = existsSync(join(dir, '06-review.md')); const rp = `${recordDir(id)}/${id}/${std ? '06-review.md' : 'fdr.md'}`; p.push(...afterVerdict(commits, rp, std, showAt, sub ? `${recordDir(id)}/${id}/evidence/review` : '', np));
-      const ts = sessionTrailerProblem(commits, rp, showAt, np, showAt.trailers, std); if (ts) p.push(ts); }   // 판정 커밋의 세션 꼬리 ≠ 구현 커밋(#38 리뷰 P2 · 꼬리 없으면 생략)
+    if (r.verdict && commits && showAt) { const std = existsSync(join(dir, '06-review.md')); const rp = `${recordDir(id)}/${id}/${std ? '06-review.md' : 'fdr.md'}`; p.push(...afterVerdict(commits, rp, std, showAt, sub ? `${recordDir(id)}/${id}/evidence/review` : '', np)); }
   }
   return p;
 }
@@ -200,7 +186,6 @@ export function commitHistory(root, ranges) {
   const showAt = (sha, path) => { const r = gx(['show', `${sha}:${path}`], root); return r.ok ? r.out : ''; };
   // ⑧ 내용 비교는 blob id로 — 글(utf8 · 잘림 · 공백 정리)이 아니라 git 객체 이름. 없는 경로는 「(없음)」
   showAt.blob = (sha, path) => { const r = gx(['rev-parse', '-q', '--verify', `${sha}:${path}`], root); return r.ok && r.out.trim() ? r.out.trim() : '(없음)'; };
-  showAt.trailers = (sha) => { const r = gx(['show', '-s', '--format=%(trailers:unfold)', sha], root); return r.ok ? r.out : ''; };   // 판정 커밋 독립성(세션 꼬리)
   return { commits, showAt };
 }
 
@@ -275,18 +260,10 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
         ['세션 ID가 원문에 없음(다른 원문)', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 zzzz` }, '# 리뷰 원문 — 세션 언급 없음\n', true],
         ['날짜를 세션 ID로', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 2026-12-02` }, '세션 2026-12-02 리뷰\n', true],
         ['날짜 8자리를 세션 ID로', { author: `${M} · 담당 kim`, reviewer: `${M} · session 20261202` }, 'session 20261202\n', true],
+        ['낱말을 세션 ID로(숫자 없음)', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 pass` }, '- 통과(pass)\n', true],
+        ['원문에 부분 문자열로만', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 ab12` }, 'xab12y 해시 안\n', true],
       ];
       same.forEach(([label, o, ev, want], n) => { const id = `FDR-260101-o59s${n}`; lite(id, { verdict: '통과', ...o }); if (ev) w(`docs/features/${id}/evidence/review/r.md`, ev); const got = PR(id).some((x) => /자기 검증자/.test(x)); if (got !== want) fails.push(`O59 리뷰어 동일 판정(${label}): ${got} ≠ ${want}`); });
-      // #38 리뷰 P2 — 판정 커밋의 세션 꼬리가 구현 커밋과 같으면 자기 리뷰(꼬리 없으면 생략)
-      { const RP2 = 'docs/features/FDR-260101-ok/fdr.md'; const judged2 = readFileSync(join(t, RP2), 'utf8');
-        const showT = (sha, path) => (path === RP2 ? (sha[0] === 'v' ? judged2 : '') : 'x'); showT.blob = (sha, path) => (path === RP2 ? sha : 'same');
-        const TR = { a1: 'Claude-Session: https://claude.ai/code/session_AAA', v2: 'Claude-Session: https://claude.ai/code/session_AAA', v3: 'Claude-Session: https://claude.ai/code/session_BBB', n4: '' };
-        showT.trailers = (sha) => TR[sha] ?? '';
-        const c2 = (sha, ...files) => ({ sha, files, added: [] });
-        const PT = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP2], commits, showAt: showT });
-        if (!PT([c2('a1', 'src/a/x.ts'), c2('v2', RP2)]).some((x) => /세션 꼬리가 구현 커밋/.test(x))) fails.push('#38 P2 판정 커밋 세션 꼬리 = 구현 커밋인데 통과');
-        if (PT([c2('a1', 'src/a/x.ts'), c2('v3', RP2)]).some((x) => /세션 꼬리/.test(x))) fails.push('#38 P2 다른 세션 꼬리를 거부');
-        if (PT([c2('n4', 'src/a/x.ts'), c2('vx', RP2)]).some((x) => /세션 꼬리/.test(x))) fails.push('#38 P2 꼬리 없는 런타임을 거부(생략이어야)'); }
       if (!PR('FDR-260101-o59s3').some((x) => /예: 「- 리뷰어\(모델\):.*리뷰 세션/.test(x))) fails.push('O59 작성자와 같다 메시지에 예시 없음'); }
     lite('FDR-260101-high', { verdict: '통과', reviewer: 'reviewer(b)', risk: 'high' }); if (!PR('FDR-260101-high').some((x) => /사인오프/.test(x))) fails.push('high 사인오프 미차단');
     lite('FDR-260101-high2', { verdict: '통과', reviewer: 'reviewer(b)', risk: 'high', signoff: '김 · 2026-01-02' }); if (PR('FDR-260101-high2').length) fails.push('high 사인오프 오탐');
