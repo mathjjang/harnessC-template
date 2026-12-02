@@ -65,6 +65,19 @@ export function remoteClaim(root, branch) {
   catch { throw new Error(`origin에 닿지 못해 ${branch}가 다른 곳에서 이미 착수됐는지 알 수 없다 — 네트워크를 확인한다. 오프라인이거나 혼자 쓰는 저장소면 --no-claim(원격 점유 없이 시작 — 다른 곳과 겹칠 수 있다)`); }
 }
 const clean = (dir) => git(dir, ['status', '--porcelain', '--untracked-files=all']) === '';
+/** 작업 트리 상태를 추적 파일 변경(staged · unstaged)과 미추적 경로로 나눈다(-z — 따옴표 · 탈출 없이) */
+export function treeStatus(dir) {
+  const parts = String(git(dir, ['status', '--porcelain', '--untracked-files=all', '-z'], { raw: true })).split('\0'); const tracked = [], untracked = [];
+  for (let i = 0; i < parts.length; i++) { const e = parts[i]; if (!e) continue; const xy = e.slice(0, 2), p = e.slice(3); if (xy === '??') untracked.push(p); else { tracked.push(p); if (/[RC]/.test(xy)) i++; } }
+  return { tracked, untracked };
+}
+/** finish가 본 트리에서 막을 것(O56) — 추적 파일 변경 전부 · 병합/반입이 건드릴 경로와 겹치는 미추적 경로. 겹치지 않는 미추적(다른 세션이 막 만든 기록 등)은 그대로 둔다 */
+export function rootBlockers(root, touched) {
+  const { tracked, untracked } = treeStatus(root);
+  const under = (a, b) => a === b || a.startsWith(b.replace(/\/?$/, '/'));
+  const overlap = untracked.filter((p) => touched.some((t) => under(p, t) || under(t, p)));
+  return { tracked, overlap, others: untracked.filter((p) => !overlap.includes(p)) };
+}
 
 function ensureIgnored(root, dir) {
   const gi = join(root, '.gitignore');
@@ -269,11 +282,23 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
   settleLocalIndexes(wt);
   if (!clean(wt)) throw new Error(`worktree에 미커밋 변경이 있다 — 커밋하거나 버린 뒤 finish`);
   if (git(root, ['branch', '--show-current']) !== c.base) throw new Error(`본 트리가 ${c.base}가 아니다: ${git(root, ['branch', '--show-current'])}`);
-  if (!clean(root)) throw new Error(`본 트리에 미커밋 변경이 있다 — 병합 전에 정리`);
+  // 본 트리 검사(O56) — 여러 세션이 한 본 트리를 같이 쓴다. 다른 세션이 new-doc으로 막 만든 미추적 기록 때문에 남의 finish가 막히지 않게,
+  // 이 finish가 본 트리에 실제로 쓰는 경우(ff 병합 · 기록만 반입)에 추적 파일 변경 전부와 건드릴 경로에 겹치는 미추적만 막는다. PR(병합은 서버)은 본 트리를 쓰지 않는다
+  const rootNotes = [];
+  const writesRoot = !draft && !(['FDR', 'PLAN'].includes(r.type) && c.merge === 'pr');
+  if (writesRoot) {
+    const isFlow = ['FDR', 'PLAN'].includes(r.type);
+    const touched = isFlow ? git(root, ['diff', '--name-only', '-z', `${c.base}...${branch}`], { raw: true }).split('\0').filter(Boolean)
+      : [recordRel(id), `${recordRel(id)}.md`];
+    const b = rootBlockers(root, touched);
+    if (b.tracked.length) throw new Error(`본 트리에 추적 파일 변경이 있다 — 병합 전에 커밋하거나 되돌린다: ${b.tracked.slice(0, 5).join(', ')}${b.tracked.length > 5 ? ` 외 ${b.tracked.length - 5}` : ''}`);
+    if (b.overlap.length) throw new Error(`본 트리의 미추적 경로가 이 병합이 쓸 경로와 겹친다 — 옮기거나 지운 뒤 finish: ${b.overlap.slice(0, 5).join(', ')}`);
+    if (b.others.length) rootNotes.push(`본 트리의 미추적 경로 ${b.others.length}개(예: ${b.others[0]})는 이 병합과 겹치지 않아 그대로 둔다 — 다른 세션의 새 기록일 수 있다`);
+  }
   // R11 — 이 브랜치가 고친 기록에 오늘 세션 로그 행이 없으면 보고(막지 않는다 · 강제 등급 report). Stop 훅이 없는 런타임도 여기서 받는다
   let logMissing = [];
   try { logMissing = findMissing(wt, git(root, ['diff', '--name-only', `${c.base}...${branchOf(id)}`], { quiet: true }).split('\n').filter(Boolean)); } catch { /* base가 없음 등 — 보고만이라 넘어간다 */ }
-  const notes = [hooksPathNote(root), logMissing.length ? `세션 로그 미기록: ${logMissing.join(', ')} — 오늘 행(완료·가설·미결·재개점)을 남기면 다음 세션이 이어받는다` : ''].filter(Boolean);
+  const notes = [hooksPathNote(root), logMissing.length ? `세션 로그 미기록: ${logMissing.join(', ')} — 오늘 행(완료·가설·미결·재개점)을 남기면 다음 세션이 이어받는다` : '', ...rootNotes].filter(Boolean);
   const env = { HARNESS_WORK_FINISH: '1' };
   let merged = 'none';
   if (draft) {   // 상태를 바꾸지 않는다 — rebase · lint · push · 초안 PR
@@ -452,7 +477,18 @@ if (process.argv.includes('--self-test')) {
       try { finish(tmp, 'FDR-260101-stdpre', { gates: false }); fails.push('finish: worktree가 design인데 본 트리 사본(impl)으로 받음'); } catch (e) { if (!/design 단계다/.test(e.message)) fails.push('finish worktree 단계 거부 사유: ' + e.message); }
       rmSync(join(tmp, '.worktrees', 'FDR-260101-stdpre'), { recursive: true, force: true });
       rmSync(sd, { recursive: true, force: true }); }
-    const f2 =finish(tmp, p.fdr, { gates: false });
+    // O56 — 본 트리: 추적 파일 변경은 막고 · 병합이 쓸 경로와 겹치는 미추적은 막고 · 다른 세션의 새 미추적 기록은 막지 않는다
+    { const hy = join(tmp, 'harness.yaml'); const keep = rd(hy); writeFileSync(hy, keep + '# 손댐\n');
+      try { finish(tmp, p.fdr, { gates: false }); fails.push('O56 finish: 본 트리 추적 파일 변경을 넘김'); } catch (e) { if (!/추적 파일 변경/.test(e.message)) fails.push('O56 추적 변경 거부 사유: ' + e.message); }
+      writeFileSync(hy, keep);
+      mkdirSync(join(tmp, 'src'), { recursive: true }); writeFileSync(join(tmp, 'src', 'spike.ts'), 'untracked same path');
+      try { finish(tmp, p.fdr, { gates: false }); fails.push('O56 finish: 병합이 쓸 경로의 미추적 파일을 넘김'); } catch (e) { if (!/겹친다/.test(e.message)) fails.push('O56 겹침 거부 사유: ' + e.message); }
+      rmSync(join(tmp, 'src', 'spike.ts')); }
+    const otherRec = join(tmp, FDR_DIR, 'FDR-260101-othersession'); mkdirSync(otherRec, { recursive: true }); writeFileSync(join(otherRec, 'fdr.md'), '다른 세션이 new-doc으로 막 만든 기록(미커밋)\n');
+    let f2; try { f2 = finish(tmp, p.fdr, { gates: false }); } catch (e) { fails.push('O56 finish: 다른 세션의 미추적 새 기록 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
+    if (!f2.notes.some((n) => /겹치지 않아 그대로/.test(n))) fails.push('O56 finish: 겹치지 않는 미추적을 알리지 않음');
+    if (!existsSync(join(otherRec, 'fdr.md'))) fails.push('O56 finish: 다른 세션의 미추적 기록이 사라짐');
+    rmSync(otherRec, { recursive: true, force: true });
     if (f2.merged !== 'ff' || !existsSync(join(tmp, 'src', 'spike.ts'))) fails.push(`finish(fdr): ff 병합 (${f2.merged})`);
     if (!/^status: shipped/m.test(rd(join(tmp, FDR_DIR, p.fdr, 'fdr.md')))) fails.push('finish(fdr): 병합된 기록이 shipped가 아니다');
     if (g('status --porcelain')) fails.push('finish(fdr): 병합 뒤 작업 트리가 깨끗하지 않다 — ' + g('status --porcelain'));
@@ -539,7 +575,10 @@ if (process.argv.includes('--self-test')) {
     const w3 = start(tmp, f3.id); writeFileSync(join(w3.path, 'src', 'c.ts'), 'c');
     const wf = join(w3.path, relative(tmp, f3.path), 'fdr.md'); writeFileSync(wf, rd(wf).replace(/(\| AC \| 계층 \| 실행 명령 \| RUN\/결과 원문 \| 판정 \|\n\|---\|---\|---\|---\|---\|\n)/, '$1| AC-1 | unit | `t` | `ok` | 통과 |\n'));   // 시험 결과는 브랜치에만
     g('add -A', w3.path); g('commit -q -m c', w3.path);
-    const f4 = finish(tmp, f3.id, { gates: false, gh: false });
+    // O56 — PR 모드는 본 트리를 쓰지 않는다: 본 트리가 더러워도(추적 변경 · 미추적) 막지 않는다
+    const hyp = join(tmp, 'harness.yaml'); const hyKeep = rd(hyp); writeFileSync(hyp, hyKeep + '# 다른 세션이 손댐\n'); writeFileSync(join(tmp, 'other-untracked.md'), 'x');
+    let f4; try { f4 = finish(tmp, f3.id, { gates: false, gh: false }); } catch (e) { fails.push('O56 finish(pr): 본 트리 변경으로 막힘 — ' + e.message); f4 = { merged: 'error' }; }
+    writeFileSync(hyp, hyKeep); rmSync(join(tmp, 'other-untracked.md'));
     if (f4.merged !== 'pr' || !execSync(`git --git-dir="${bare}" branch --list "fdr/${f3.id}"`, { encoding: 'utf8' }).trim()) fails.push(`finish(pr): 원격 push (${f4.merged})`);   // shell-ok: self-test 임시 저장소 · 고정 값
     const body = rd(join(tmp, '.git', `PR_BODY_${f3.id}.md`)); if (!/AC-1 목록이 보인다/.test(body) || !/scope: `src\/\*\*`/.test(body) || !/미기입/.test(body) || !/\| AC-1 \| unit \|/.test(body)) fails.push('PR 본문(브랜치의 시험 행 포함):\n' + body);
     if (!existsSync(join(tmp, '.worktrees', f3.id))) fails.push('finish(pr): worktree는 병합 전까지 남아야');
@@ -582,7 +621,7 @@ if (process.argv.includes('--self-test')) {
   } catch (e) { fails.push('예외: ' + e.message); }
   try { for (const w of (g('worktree list --porcelain').match(/^worktree (.+)$/gm) || []).slice(1)) g(`worktree remove --force "${w.slice(9)}"`); } catch { /* */ }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (--json list·start·finish · start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (--json list·start·finish · start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·본 트리 O56(추적 변경 거부 · 병합 경로 겹침 거부 · 남의 미추적 새 기록 통과 · PR은 본 트리 안 봄)·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
   process.exit(fails.length ? 1 : 0);
 }
 
