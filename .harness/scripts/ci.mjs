@@ -9,8 +9,8 @@
 //   ⑧ 판정 뒤 제품 코드 — 판정(판정 줄 · 리뷰어 · 「판정 기준:」 줄)이 마지막으로 바뀐 커밋에 제품 경로가 섞였거나, 그 뒤 커밋이 바꾼 제품 파일의 **내용**이 머리에서 판정 커밋과 다르면 판정 무효(다시 리뷰). 고쳤다 되돌림 · rebase로 해시만 바뀜은 무효가 아니다(실증 O25 · O48). 런타임과 무관한 하한:
 //   Claude Code의 리뷰어 쓰기 차단(guard-role-write)이 없는 Codex·Gemini에서도 「리뷰어가 고치고 통과」는 병합되지 않는다.
 // 검사하지 않는 것: 리뷰 내용의 타당성 — 판정이 기록됐는지·누가 했는지까지만. --self-test: 판정 파싱·PR 판정을 픽스처로.
-import { execSync, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, appendFileSync, readdirSync } from 'node:fs';
+import { git as runGit, node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { judge, fdrScope, NON_PRODUCT, nonProductOf, nonProductOfYaml, templateRep } from './check-branch-record.mjs';
@@ -178,21 +178,20 @@ export function prCheck(root, b, head) {
 }
 
 /** git을 인자 배열로 부른다(셸 없음). PR이 정하는 경로(`src/$(…).ts` 같은 이름)를 셸 문자열에 넣으면 리눅스 CI에서 명령이 된다(리뷰 #29 보안 P1) */
-function gx(args, cwd = ROOT) { try { return { ok: true, out: execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, windowsHide: true }) }; } catch (e) { return { ok: false, out: String(e.stdout || ''), err: String(e.stderr || e.message || '') }; } }
-function sh(cmd, cwd = ROOT) { try { return { ok: true, out: execSync(cmd, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32' ? undefined : '/bin/bash' }).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || e.message }; } }
+function gx(args, cwd = ROOT) { try { return { ok: true, out: runGit(cwd, args, { raw: true }) }; } catch (e) { return { ok: false, out: String(e.stdout || ''), err: String(e.stderr || e.message || '') }; } }
 
 export function run(root = ROOT, { base = '', head = '' } = {}) {
   const results = [];
   const step = (name, r) => { results.push({ name, ...r }); console.log(`${r.ok ? '✔' : '✘'} ${name}${r.ok ? '' : '\n  ' + r.out.split('\n').slice(0, 12).join('\n  ')}`); };
-  const node = `"${process.execPath}"`;
-  step('lint', sh(`${node} .harness/scripts/lint.mjs`, root));
-  step('생성 인덱스 최신', sh(`${node} .harness/scripts/build-index.mjs --check`, root));
-  step('런타임 입구 최신', sh(`${node} .harness/scripts/harness-build.mjs --check`, root));
+  const nd = (args) => { try { return { ok: true, out: String(runNode(root, args)).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || String(e.message) }; } };   // 인자 배열(셸 없음)
+  step('lint', nd(['.harness/scripts/lint.mjs']));
+  step('생성 인덱스 최신', nd(['.harness/scripts/build-index.mjs', '--check']));
+  step('런타임 입구 최신', nd(['.harness/scripts/harness-build.mjs', '--check']));
   if (existsSync(join(root, 'init.mjs'))) {   // 템플릿 저장소 — 코어 전 self-test
     const fails = [];
     for (const f of [join(root, 'init.mjs'), ...['.harness/scripts', '.harness/scripts/lib'].flatMap((d) => readdirSync(join(root, d)).filter((n) => n.endsWith('.mjs')).map((n) => join(root, d, n))), ...readdirSync(join(root, '.claude', 'hooks')).filter((n) => /^guard-.*\.mjs$/.test(n)).map((n) => join(root, '.claude', 'hooks', n))]) {
       if (/ci\.mjs$/.test(f)) continue;
-      const r = sh(`${node} "${f}" --self-test`, root); if (!r.ok) fails.push(`${f.replace(root, '').replace(/\\/g, '/')}: ${r.out.split('\n').pop()}`);
+      const r = nd([f, '--self-test']); if (!r.ok) fails.push(`${f.replace(root, '').replace(/\\/g, '/')}: ${r.out.split('\n').pop()}`);
     }
     step('코어 self-test', { ok: !fails.length, out: fails.join('\n') });
   }
@@ -207,6 +206,7 @@ export function run(root = ROOT, { base = '', head = '' } = {}) {
 
 const IS_MAIN = process.argv[1] && /ci\.mjs$/.test(process.argv[1]);
 if (IS_MAIN && process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
   const t = mkdtempSync(join(tmpdir(), 'ci-st-')); const fails = [];
   const w = (p, s) => { mkdirSync(dirname(join(t, p)), { recursive: true }); writeFileSync(join(t, p), s); };
@@ -330,7 +330,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (bad.length) fails.push('셸 문자열 git 호출에 ${…}(PR이 정한 값이 셸로 들어간다): ' + bad.map((l) => l.trim().slice(0, 60)).join(' | ')); }
     // #29 P1 ① · ② — 실제 이력(commitHistory): 내용 비교는 blob id · 병합 커밋의 충돌 해소/evil 변경도 본다 · main 받기만은 통과
     { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
-      const r = mkdtempSync(join(tmpdir(), 'ci-o25-')); const G = (x) => execSync(`git ${x}`, { cwd: r, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      const r = mkdtempSync(join(tmpdir(), 'ci-o25-')); const G = (x) => execSync(`git ${x}`, { cwd: r, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();   // shell-ok: self-test 임시 저장소 · 고정 값
       const W = (p, b) => { mkdirSync(dirname(join(r, p)), { recursive: true }); writeFileSync(join(r, p), b); };
       const AV = (from) => { const h = commitHistory(r, [`${from}..HEAD`]); return afterVerdict(h.commits, RP, false, h.showAt); };
       try {
@@ -373,7 +373,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (!NR([c('v1', SP), c('a2', 'src/a/x.ts'), c('a3', `${EVD}/report-r2.md`), c('a4', `+${EVD}/report-r2.md`), c('w2', SP)])) fails.push('base의 report를 지웠다 다시 둔 재판정 미차단');
     if (PRs([c('v1', SP), c('a2', 'src/a/x.ts'), c('a3', `+${EVD}/brief-r3.md`, `+${EVD}/report-r3.md`), c('w2', SP)]).length) fails.push('base에 report가 있는 FDR의 새 라운드 오탐');
     // D4 — 삭제·이동 전 경로도 changed(제품 경로 판정), 임시 파일 검사는 삭제 제외 · 커밋 이력도 --no-renames
-    const g = mkdtempSync(join(tmpdir(), 'ci-git-')); const gx = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+    const g = mkdtempSync(join(tmpdir(), 'ci-git-')); const gx = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
     try {
       gx('init -q -b main'); mkdirSync(join(g, 'src'), { recursive: true }); mkdirSync(join(g, 'docs'), { recursive: true });
       writeFileSync(join(g, 'src', 'a.ts'), 'a\n'); writeFileSync(join(g, 'src', 'b.ts'), 'b\nb\nb\n'); writeFileSync(join(g, 'docs', '.tmp-probe.mjs'), 'x\n'); writeFileSync(join(g, 'docs', 'x.md'), 'x\n'); writeFileSync(join(g, 'init.mjs'), '//\n'); mkdirSync(join(g, '.harness', 'tiers', 'S'), { recursive: true }); writeFileSync(join(g, '.harness', 'tiers', 'S', 'h.yaml'), 'x\n');
@@ -388,7 +388,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (!(hist.commits || []).some((x) => x.added.includes('docs/b.md') && !x.added.includes('src/a.ts') && x.files.includes('src/a.ts') && !x.added.includes('docs/x.md') && x.files.includes('docs/x.md'))) fails.push('커밋 이력의 추가(A) 경로 판별 틀림(삭제·수정은 추가가 아니다): ' + JSON.stringify(hist.commits));
     } finally { rmSync(g, { recursive: true, force: true }); }
     // N1·r3 R3-2 — run의 연결부(prCheck)가 base 쪽 harness.yaml을 읽는다: head만 등재한 pyproject.toml은 scope 밖, base에 등재된 뒤에는 면제
-    const g2 = mkdtempSync(join(tmpdir(), 'ci-git2-')); const g2x = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g2, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+    const g2 = mkdtempSync(join(tmpdir(), 'ci-git2-')); const g2x = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g2, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
     try {
       const FD = 'docs/features/FDR-260101-gb'; mkdirSync(join(g2, FD), { recursive: true });
       writeFileSync(join(g2, FD, 'fdr.md'), readFileSync(join(t, 'docs/features/FDR-260101-ok/fdr.md'), 'utf8').replace(/FDR-260101-ok/g, 'FDR-260101-gb'));

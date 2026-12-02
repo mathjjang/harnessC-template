@@ -7,7 +7,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
 import { listRecords } from './lib/records.mjs';
 import { LOCAL_INDEXES, TRACKED_INDEXES, localIndexProblems } from './lib/generated-index.mjs';
 import { checkShape } from './lib/json-contract.mjs';
@@ -76,6 +75,7 @@ const targets = [...LOCAL_INDEXES, ...(process.argv.includes('--local') ? [] : T
 const strip = (s) => s.replace(/^(<!--[^\n]*?) · \d{4}-\d{2}-\d{2} ·/, '$1 ·');   // 옛 머리 줄(날짜 있음)과도 같게 본다 — sync 직후 --check가 날짜만으로 실패하지 않게. 첫 줄 주석 안만
 
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   // 임시 git 저장소: 셋을 만든다 · 머리에 날짜 없음 · --check는 추적 생성물만 본다 · 로컬 인덱스 추적·미등재를 잡는다(lint ⑳과 같은 함수)
   const tmp = join(HERE, '..', '.build-index-selftest'); rmSync(tmp, { recursive: true, force: true });
   for (const d of ['docs/features/FDR-260101-a', 'docs/queue', 'docs/specs/cap']) mkdirSync(join(tmp, d), { recursive: true });
@@ -83,8 +83,8 @@ if (process.argv.includes('--self-test')) {
   writeFileSync(join(tmp, 'docs/queue/BL-260101-b.md'), '---\nid: BL-260101-b\nstate: open\n---\n# 나\n');
   writeFileSync(join(tmp, 'docs/specs/cap/spec.md'), '# cap\n### Requirement: x\n');
   writeFileSync(join(tmp, 'docs/specs/cond.md'), '# 조건 · 2026-01-02 · 문서\n');   // 생성 본문에 " · 날짜 ·"가 든다 — 날짜 지우기가 첫 줄 밖을 건드리면 옛 머리 줄 비교가 틀린다
-  const run = (a = '') => { try { execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" ${a}`, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? 1; } };
-  const g = (c) => execSync(`git ${c}`, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const run = (a = '') => { try { execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" ${a}`, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? 1; } };   // shell-ok: self-test 임시 저장소 · 고정 값
+  const g = (c) => execSync(`git ${c}`, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });   // shell-ok: self-test 임시 저장소 · 고정 값
   const fails = [];
   try {
     g('init -q -b main'); g('config user.email t@t'); g('config user.name t');
@@ -92,7 +92,7 @@ if (process.argv.includes('--self-test')) {
     if (/\d{4}-\d{2}-\d{2}/.test(rd(join(tmp, 'docs/INDEX.generated.md')).split('\n')[0])) fails.push('머리 줄에 날짜');
     if (run('--check') !== 0) fails.push('--check: 막 만든 직후 실패');
     { const before = rd(join(tmp, 'docs/INDEX.generated.md')); writeFileSync(join(tmp, 'docs/INDEX.generated.md'), 'json 전\n');
-      let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" --json`, { encoding: 'utf8' }).trim()); } catch { /* */ }
+      let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" --json`, { encoding: 'utf8' }).trim()); } catch { /* */ }   // shell-ok: self-test 임시 저장소 · 고정 값
       const f = j && j.records.find((r) => r.id === 'FDR-260101-a'); const q = j && j.queue.find((r) => r.id === 'BL-260101-b');
       if (!j || checkShape(j, 'harnessc.index/1').length || !f || f.kind !== 'FDR' || f.status !== 'draft' || f.path !== 'docs/features/FDR-260101-a' || !q || q.state !== 'open' || q.blocking !== false || q.kind !== 'BL') fails.push('--json 형식: ' + JSON.stringify(j));
       if (rd(join(tmp, 'docs/INDEX.generated.md')) !== 'json 전\n') fails.push('--json이 파일을 썼다');

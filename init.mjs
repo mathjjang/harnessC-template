@@ -14,6 +14,7 @@
 // 템플릿에는 모든 프로젝트에서 동일하게 동작하는 것만 있다. 도메인 규칙은 프로젝트의 rules/domain/에 직접 쓴다(예시: docs/methodology/domain-rules/).
 // 원칙:  의존성 0 · 루트 밖 쓰기 금지 · 비파괴(오버레이 외 기존 파일 보존) · 같은 입력 → 같은 출력.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { node as runNode } from './.harness/scripts/lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hashCore } from './.harness/scripts/lib/core-files.mjs';
@@ -109,6 +110,7 @@ export function run(opts, root = ROOT) {
 }
 
 async function selfTest() {
+  const { execSync } = await import('./.harness/scripts/lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const tmp = join(ROOT, '.init-selftest');
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp);
@@ -132,8 +134,8 @@ async function selfTest() {
     for (const name of readdirSync(ROOT)) if (!['.git', 'node_modules', '.init-selftest', '.init-selftest-q', '.scratch', 'mockup-template'].includes(name)) cpSync(join(ROOT, name), join(tmp2, name), { recursive: true });
     writeFileSync(join(tmp2, '.scratch-answers.json'), JSON.stringify({ name: 'qa-proj', concurrent: 3, ui: 'none', duration_months: 4 }));
     try {
-      const { execSync } = await import('node:child_process'); const { checkShape } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'json-contract.mjs')).href);
-      const out = execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest --owner st --json`, { cwd: tmp2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const { execSync } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'selftest-shell.mjs')).href); const { checkShape } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'json-contract.mjs')).href);
+      const out = execSync(`"${process.execPath}" init.mjs --answers .scratch-answers.json --prune --no-actions --agent init-selftest --owner st --json`, { cwd: tmp2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });   // shell-ok: self-test 임시 저장소 · 고정 값
       let j = null; try { j = JSON.parse(out.trim()); } catch { fails.push('--json 출력이 JSON 한 줄이 아님'); }
       if (j) { const e = checkShape(j, 'harnessc.init/1'); if (e.length || j.name !== 'qa-proj' || j.tier !== 'M' || j.merge !== 'pr' || !/^ADR-\d{6}-project-setup$/.test(j.adr) || !j.files.length || j.lint.ok !== true) fails.push('--json 계약 harnessc.init/1: ' + e.join(' · ') + ' ' + JSON.stringify({ name: j.name, tier: j.tier, merge: j.merge, adr: j.adr, files: j.files.length, lint: j.lint.ok })); }
       const y = readFileSync(join(tmp2, 'harness.yaml'), 'utf8');
@@ -165,7 +167,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const s = await S.setup(ROOT, raw, { agent, remote: opts.remote, actions: !opts.noActions });
     if (opts.json) {   // 기계 출력(계약 harnessc.init/1 — ADR-261201-script-json): 판정 · 만든 파일 · 첫 ADR · 후속 · 적용 뒤 lint 결과
       let lint = { ok: false, violations: ['lint를 돌리지 못함'] };
-      try { const { execFileSync } = await import('node:child_process'); let out; try { out = execFileSync(process.execPath, [join(ROOT, '.harness', 'scripts', 'lint.mjs'), '--json'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { out = String(e.stdout || ''); } const j = JSON.parse(out.trim()); lint = { ok: j.ok, violations: j.violations }; } catch { /* 위 기본값 */ }
+      try { const { node: runNode } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'run.mjs')).href); let out; try { out = runNode(ROOT, [join(ROOT, '.harness', 'scripts', 'lint.mjs'), '--json'], { quiet: true }); } catch (e) { out = String(e.stdout || ''); } const j = JSON.parse(out.trim()); lint = { ok: j.ok, violations: j.violations }; } catch { /* 위 기본값 */ }
       console.log(JSON.stringify(initJson(answers, d, r, s, lint))); process.exit(0);
     }
     console.log(`적용 완료 — ${answers.name} · tier ${d.tier}(FDR ${d.profile}) · merge ${d.merge} · 필수 승인 ${d.reviews} · gate ${d.gate_mode} · 규칙 상한 ${d.always_on_kb}KB · 코어 ${Object.keys(r.manifest.core).length}파일 해시`);

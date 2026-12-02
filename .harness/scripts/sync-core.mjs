@@ -5,7 +5,7 @@
 //   CORE_PATHS(lib/core-files.mjs)를 복사하고 {{PROJECT_NAME}}·{{TIER}}를 harness.yaml 값으로 치환한 뒤 .harness/init-manifest.json의 core 해시를 갱신한다.
 //   프로젝트 고유 파일(rules/ · docs/ · harness.yaml · README.md)은 건드리지 않는다. --self-test: 임시 모형에서 복사·치환·해시 갱신 확인.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { execSync, spawnSync } from 'node:child_process';
+import { node as runNode, runResult } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { corePathsOf, hashCore, sha } from './lib/core-files.mjs';
@@ -59,7 +59,7 @@ export function sync(root, from, { dryRun = false, source = null, allowOlder = f
     writeFileSync(mp, JSON.stringify(m, null, 2) + '\n');
     // 런타임 입구(.claude/skills 등)는 코어가 아니라 생성물 — 내려받은 런북으로 다시 만든다
     const hb = join(root, '.harness', 'scripts', 'harness-build.mjs');
-    if (existsSync(hb)) { try { execSync(`"${process.execPath}" "${hb}"`, { cwd: root, stdio: 'ignore' }); } catch { /* pre-commit --check가 알린다 */ } }
+    if (existsSync(hb)) { try { runNode(root, [hb], { quiet: true }); } catch { /* pre-commit --check가 알린다 */ } }
   }
   return { changed, vars };
 }
@@ -104,7 +104,7 @@ if (process.argv.includes('--self-test')) {
     try { sync(proj, tpl, { allowOlder: true }); } catch (e) { fails.push('--allow-older도 거부: ' + e.message); }
     for (const [a, b, w] of [['0.4.19', '0.4.20', -1], ['v0.5.0', '0.4.99', 1], ['0.4.2', '0.4.10', -1], ['1.0', '1.0.0', 0]]) if (cmpVersion(a, b) !== w) fails.push(`cmpVersion ${a} ${b}`);
     // O55 — --help · 모르는 인자는 내려받지 않는다(CLI 자식 프로세스)
-    const cli = (args) => spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd: proj, encoding: 'utf8', env: { ...process.env, HARNESS_SYNC_DRY_PARSE: '1' } });
+    const cli = (args) => runResult(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd: proj, env: { HARNESS_SYNC_DRY_PARSE: '1' } });   // 인자 배열(lint ㉔)
     for (const a of [['--help'], ['-h']]) { const r = cli(a); if (r.status !== 0 || !/사용:/.test(r.stdout) || /출처 /.test(r.stdout)) fails.push(`${a[0]}가 사용법만 내지 않음`); }
     for (const a of [['--form', 'x'], ['--dryrun'], ['extra']]) { const r = cli(a); if (r.status !== 2 || !/모르는 인자/.test(r.stderr)) fails.push(`모르는 인자 ${a[0]}를 받음`); }
     { const r = cli(['--from']); if (r.status !== 2) fails.push('--from 값 없음을 받음'); }

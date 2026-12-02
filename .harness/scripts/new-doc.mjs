@@ -8,9 +8,9 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
+import { runResult } from './lib/run.mjs';   // 외부 명령은 셸 없이 인자 배열(lint ㉔)
 import { findReference, refPath } from './lib/refs.mjs';
-import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner } from './lib/records.mjs';
+import { RECORD_DIRS, DOCS_DIRS, recordDir, ownerOf, withOwner, ownerConfigMismatch } from './lib/records.mjs';
 import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -168,7 +168,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   } catch (e) { fails.push('예외: ' + e.message); }
   // O51 — Git Bash 경로 변환 흔적
   for (const [s, want] of [['C:/Program Files/Git/init 정리', true], ['D:\\Tools\\Git\\usr\\bin\\x 정리', true], ['C:/Program Files/Git/mingw64/x', true], ['/init 정리', false], ['GitHub 연동 · C:/work 경로', false], ['init-setup', false]]) if (Boolean(msysMangled(s)) !== want) fails.push(`O51 msysMangled 「${s}」 기대 ${want}`);
-  { let code = 0; try { execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" adr x "C:/Program Files/Git/init 정리" --owner t`, { stdio: 'ignore' }); } catch (e) { code = e.status; } if (code !== 2) fails.push('O51 CLI가 바뀐 제목을 거부하지 않음(' + code + ')'); }
+  { const code = runResult(process.execPath, [fileURLToPath(import.meta.url), 'adr', 'x', 'C:/Program Files/Git/init 정리', '--owner', 't'], { quiet: true }).status; if (code !== 2) fails.push('O51 CLI가 바뀐 제목을 거부하지 않음(' + code + ')'); }
   rmSync(tmp, { recursive: true, force: true });
   { const k = kindsJson(); const e = checkShape(k, 'harnessc.new-doc-kinds/1'); const names = k.kinds.map((x) => x.kind);
     if (e.length || !Object.keys(KINDS).every((n) => names.includes(n)) || !names.includes('reply') || !k.kinds.find((x) => x.kind === 'fdr').options.includes('--profile') || !k.kinds.find((x) => x.kind === 'mtg').requiresRef) fails.push('--kinds --json: ' + e.join(' · ')); }
@@ -202,6 +202,8 @@ if (IS_MAIN && !process.argv.includes('--self-test')) {
   // 담당 — 개발 저장소 기록 전부. 협업 저장소(다른 조직이 본다)에 만드는 종류는 붙이지 않는다
   const external = !!(KINDS[kind] && KINDS[kind].ref);
   const agent = external ? bare : withOwner(bare, ownerOf(DEFAULT_ROOT, opt('--owner')));
+  // 담당을 git에서 읽었고 저장소 로컬 이름이 전역과 다르면 경고(실증 O45 — 세션이 심은 로컬 이름이 담당이 됐다). 막지는 않는다
+  if (!external && !opt('--owner') && !process.env.HARNESS_OWNER) { const mm = ownerConfigMismatch(DEFAULT_ROOT); if (mm) console.error(`경고: 이 저장소의 로컬 git user.name(${mm.local})이 전역(${mm.global})과 다르다 — 담당 ${mm.local}로 적는다. 의도한 것이 아니면 사람이 \`git config --local --unset user.name\` 후 다시 만들거나 --owner로 정한다 (실증 O45)`); }
   if (!external && (kind === 'reply' || (kind && slug && title)) && !/·\s*담당\s+\S/.test(agent)) { console.error('담당을 알 수 없다 — git config user.name을 정하거나 --owner <담당>(또는 HARNESS_OWNER)을 준다. 기록 머리에 누가 한 일인지 남긴다(HARNESS §8)'); process.exit(2); }
   if (kind === 'reply') {
     try { const r = reply(DEFAULT_ROOT, slug, { agent, result: argv.includes('--result') }); console.log(argv.includes('--json') ? JSON.stringify(jsonOut(r, DEFAULT_ROOT)) : `${r.id} → ${r.path}`); } catch (e) { console.error(e.message); process.exit(2); }

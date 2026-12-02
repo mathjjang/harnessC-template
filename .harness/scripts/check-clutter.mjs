@@ -6,8 +6,8 @@
 //   --gc <days> [--apply]  .scratch/ 에서 <days>일 넘은 항목 삭제 (기본 dry-run)
 //   --self-test
 // baseline: .harness/scripts/clutter-baseline.json (있으면 그 이름들은 차단 대상이 아니라 보고 대상 — 래칫: 늘지 않는다)
-import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { git as runGit } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -77,7 +77,7 @@ if (has('--gc')) {
 
 // 기본: pre-commit 게이트
 let staged = [];
-try { staged = execSync('git -c core.quotepath=false diff --cached --name-only --diff-filter=A', { cwd: ROOT, encoding: 'utf8' }).split('\n').map((s) => s.trim()).filter(Boolean); } catch { /* */ }
+try { staged = runGit(ROOT, ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '--diff-filter=A'], { raw: true }).split('\n').map((s) => s.trim()).filter(Boolean); } catch { /* */ }
 const base = baseline(ROOT);
 const bad = staged.filter((p) => !base.has(p) && (isClutter(p) || (!p.includes('/') && TEMP_RE.test(p))));
 if (bad.length) { console.log('[check-clutter] 임시 파일을 커밋하지 않는다 — ' + scratchDir(ROOT) + '/ 또는 evidence/ 로: ' + bad.join(', ')); process.exit(1); }

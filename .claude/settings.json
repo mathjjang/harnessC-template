@@ -77,6 +77,17 @@
             "statusMessage": "참조 저장소 쓰기 검사 (셸 리다이렉션)"
           }
         ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .claude/hooks/guard-scratch.mjs",
+            "timeout": 10,
+            "statusMessage": "git 설정 쓰기 · 임시 파일 자리 검사"
+          }
+        ]
       }
     ]
   }

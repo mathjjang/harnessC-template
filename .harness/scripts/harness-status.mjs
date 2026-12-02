@@ -5,13 +5,13 @@
 //   다른 개발자가 병합한 기록 · 규칙 · 요구를 모른 채 시작하지 않게(ADR-261116-session-sync-base). 네트워크 없음 · 인증 실패 · 시간 초과(5초)는 한 줄 알리고 넘어간다. HARNESS_NO_FETCH=1이면 하지 않는다.
 // --json: 기계 출력 한 줄(계약 harnessc.status/1 — ADR-261201-script-json). 글 카드는 그대로.
 // --self-test: 빈 저장소 모형에서 출력이 나오는지 · base 받기(받음 · 앞섬 · 갈라짐 · 겹침 · origin 없음 · 다른 브랜치)를 확인.
-import { execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseReferences, refPath, dirtyReadOnlyRefs } from './lib/refs.mjs';
 import { listRecords, recordDir } from './lib/records.mjs';
-import { hooksPathNote } from './lib/gates.mjs';
+import { hooksPathNote, gitConfigRisks } from './lib/gates.mjs';
+import { git as runGit, node as runNode, SAFE_REF } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { checkShape } from './lib/json-contract.mjs';
 
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -92,6 +92,7 @@ function alwaysOnKb(root) { return Math.round(rulesFiles(root).bytes / 1024); }
 export function gateLines(root, hy) {
   const out = [];
   const g0 = hooksPathNote(root); if (g0) out.push(g0);
+  out.push(...gitConfigRisks(root));   // G1 로컬 git 설정 위험 키(O45 — 쓰기 전 훅이 못 본 길의 결과)
   const dirty = dirtyReadOnlyRefs(root, hy);
   if (dirty.length) out.push(`⚠ 읽기 전용 참조 저장소에 고친 흔적: ${dirty.map((d) => `${d.path} ${d.count}건`).join(' · ')} — 커밋 전에 lint ㉑이 막는다. 되돌리거나 그 저장소 담당에게`);
   return out;
@@ -107,7 +108,7 @@ export function statusData(root) {
   const wtDir = ((hy.match(/^work:[^\n]*\n((?:[ \t]+.*\n?)*)/m) || [])[1] || '').match(/^\s*dir:\s*(\S+)/m)?.[1] || '.worktrees';
   const wts = existsSync(join(root, wtDir)) ? readdirSync(join(root, wtDir)).filter((n) => existsSync(join(root, wtDir, n, '.git'))) : [];
   const stale = wts.filter((n) => { const h = rd(join(root, recordDir(n), n, 'manifest.yaml')) || rd(join(root, recordDir(n), n, 'fdr.md')) || rd(join(root, recordDir(n), n, 'rfc.md')); return /^(closed|abandoned|concluded)$/i.test(yamlScalar(h, 'status') || (h.match(/^- 상태:\s*(\S+)/m) || [])[1] || ''); });
-  let clutter; try { clutter = execSync('node .harness/scripts/check-clutter.mjs --report', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { clutter = '잡동사니: (check-clutter 없음)'; }
+  let clutter; try { clutter = String(runNode(root, ['.harness/scripts/check-clutter.mjs', '--report'], { quiet: true })).trim(); } catch { clutter = '잡동사니: (check-clutter 없음)'; }
   return {
     schema: 'harnessc.status/1',
     harness: yamlScalar(hy, 'harness') || null, tier: yamlScalar(hy, 'tier') || null,
@@ -142,26 +143,28 @@ export function syncBase(root, { timeout = 5000 } = {}) {
   if (process.env.HARNESS_NO_FETCH === '1') return '';
   const hy = rd(join(root, 'harness.yaml'));
   const base = ((hy.match(/^work:[^\n]*\n((?:[ \t]+.*\n?)*)/m) || [])[1] || '').match(/^\s*base:\s*([^\s#]+)/m)?.[1] || 'main';
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' };
-  const g = (c, t = 3000) => execSync(`git ${c}`, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: t, env }).trim();
-  try { g('rev-parse --is-inside-work-tree'); g('remote get-url origin'); } catch { return ''; }
-  try { g(`fetch -q origin ${base}`, timeout); }
+  const env = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' };
+  const g = (args, t = 3000) => runGit(root, args, { timeout: t, env });   // 인자 배열(셸 없음 — lib/run.mjs)
+  if (!SAFE_REF.test(base)) return `⚠ harness.yaml work.base(${JSON.stringify(base)})가 브랜치 이름 꼴이 아니다 — 원격을 받지 않았다`;
+  try { g(['rev-parse', '--is-inside-work-tree']); g(['remote', 'get-url', 'origin']); } catch { return ''; }
+  try { g(['fetch', '-q', 'origin', base], timeout); }
   catch (e) { return `원격: origin/${base}를 받지 못함(${e.signal === 'SIGTERM' || /ETIMEDOUT/.test(String(e.code)) ? '시간 초과' : '네트워크 · 인증'}) — 최신이 아닐 수 있다. git pull 뒤 시작`; }
   let behind = 0, ahead = 0;
-  try { [behind, ahead] = g(`rev-list --left-right --count origin/${base}...${base}`).split(/\s+/).map(Number); } catch { return ''; }
-  let head = ''; try { head = g('symbolic-ref -q --short HEAD'); } catch { /* detached */ }
+  try { [behind, ahead] = g(['rev-list', '--left-right', '--count', `origin/${base}...${base}`]).split(/\s+/).map(Number); } catch { return ''; }
+  let head = ''; try { head = g(['symbolic-ref', '-q', '--short', 'HEAD']); } catch { /* detached */ }
   if (!behind && !ahead) return '';
   if (behind && ahead) return `⚠ 원격: ${base}가 origin과 갈라짐(뒤 ${behind} · 앞 ${ahead}) — 받지 않았다. 병합 · 푸시를 정리한 뒤 시작`;
   if (ahead) return `원격: ${base}가 origin보다 ${ahead} 앞 — 푸시 안 됨`;
   if (head !== base) return `⚠ 원격: ${base}가 origin보다 ${behind} 뒤 — 지금 브랜치(${head || 'detached'})라 받지 않았다. 새 작업은 최신 origin/${base}에서`;
-  try { g(`merge --ff-only -q origin/${base}`, 15000); return `원격: ${base} ← origin ${behind}개 받음(ff)`; }
+  try { g(['merge', '--ff-only', '-q', `origin/${base}`], 15000); return `원격: ${base} ← origin ${behind}개 받음(ff)`; }
   catch { return `⚠ 원격: ${base}가 origin보다 ${behind} 뒤 — 받지 못함(로컬 변경이 겹침). 로컬 변경을 정리하고 git pull 뒤 시작`; }
 }
 
 /** 로컬 전용 생성 인덱스만 다시 만든다(build-index --local) — 추적 생성물(specs/index.md)은 건드리지 않는다. 실패해도 카드는 낸다 */
-export function refreshLocalIndexes(root) { try { const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) execSync(`"${process.execPath}" "${bi}" --root "${root}" --local`, { stdio: 'ignore', timeout: 20000 }); } catch { /* */ } }
+export function refreshLocalIndexes(root) { try { const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) runNode(root, [bi, '--root', root, '--local'], { quiet: true, timeout: 20000 }); } catch { /* */ } }
 
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const out = card(ROOT);
   const n = out.split('\n').length;
   let ok = /harnessC/.test(out) && n >= 5 && n <= 8;
@@ -169,14 +172,14 @@ if (process.argv.includes('--self-test')) {
   const { mkdirSync, rmSync, writeFileSync, copyFileSync } = await import('node:fs');
   const t = join(ROOT, '.harness', '.status-selftest'); rmSync(t, { recursive: true, force: true });
   for (const d of ['.harness/scripts/lib', 'docs/queue', 'docs/specs']) mkdirSync(join(t, d), { recursive: true });
-  for (const f of ['build-index.mjs', 'lib/records.mjs', 'lib/generated-index.mjs', 'lib/json-contract.mjs']) copyFileSync(join(ROOT, '.harness', 'scripts', f), join(t, '.harness', 'scripts', f));
+  for (const f of ['build-index.mjs', 'lib/records.mjs', 'lib/generated-index.mjs', 'lib/json-contract.mjs', 'lib/run.mjs']) copyFileSync(join(ROOT, '.harness', 'scripts', f), join(t, '.harness', 'scripts', f));
   writeFileSync(join(t, 'docs', 'specs', 'index.md'), '손댐\n'); refreshLocalIndexes(t);
   const made = existsSync(join(t, 'docs', 'INDEX.generated.md')) && existsSync(join(t, 'docs', 'queue', 'INDEX.generated.md')) && readFileSync(join(t, 'docs', 'specs', 'index.md'), 'utf8') === '손댐\n';
   rmSync(t, { recursive: true, force: true }); if (!made) ok = false;
   // base 받기 — 맨 저장소(origin) · 내 복제 · 남의 복제로
   const sfail = [];
   { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
-    const w = mkdtempSync(join(tmpdir(), 'status-sync-')); const x = (c, cwd) => execSync(`git -c user.name=t -c user.email=t@t -c init.defaultBranch=main ${c}`, { cwd, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim();
+    const w = mkdtempSync(join(tmpdir(), 'status-sync-')); const x = (c, cwd) => execSync(`git -c user.name=t -c user.email=t@t -c init.defaultBranch=main ${c}`, { cwd, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim();   // shell-ok: self-test 임시 저장소 · 고정 값
     const commit = (cwd, f, s) => { writeFileSync(join(cwd, f), s); x(`add ${f}`, cwd); x(`commit -q -m ${f}`, cwd); };
     try {
       const o = join(w, 'o.git'); const me = join(w, 'me'); const you = join(w, 'you');
@@ -220,12 +223,22 @@ if (process.argv.includes('--self-test')) {
       if (!a || a.status !== 'in-progress' || a.stage !== '2' || a.resume !== '§2 구현' || !b || b.stage !== null || b.resume !== null) jfail.push('activeFdrs 원소 값: ' + JSON.stringify(d.activeFdrs));
     } catch (e) { jfail.push('활성 FDR 모형 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
     rm(t, { recursive: true, force: true }); }
+  // G1 연결 — 로컬 user.name이 전역과 다르면 세션 카드 gates에 경고가 실린다(O45 결과 쪽 하한 · 판정 자체는 lib/gates.mjs --self-test)
+  { const { mkdtempSync, writeFileSync: wf, rmSync: rm } = await import('node:fs'); const { tmpdir } = await import('node:os');
+    const t = mkdtempSync(join(tmpdir(), 'status-g1-')); const saved = { g: process.env.GIT_CONFIG_GLOBAL, n: process.env.GIT_CONFIG_NOSYSTEM };
+    try {
+      process.env.GIT_CONFIG_GLOBAL = join(t, 'global.cfg'); process.env.GIT_CONFIG_NOSYSTEM = '1'; wf(join(t, 'global.cfg'), '[user]\n\tname = kim\n');
+      execSync('git init -q && git config --local user.name reviewer', { cwd: t, stdio: 'ignore', shell: true });   // shell-ok: self-test 임시 저장소 · 고정 값
+      if (!gateLines(t, '').some((l) => /user\.name\(reviewer\)/.test(l))) jfail.push('세션 카드 gates에 로컬 이름 경고 없음(G1 연결)');
+    } catch (e) { jfail.push('G1 연결 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
+    for (const [k, v] of [['GIT_CONFIG_GLOBAL', saved.g], ['GIT_CONFIG_NOSYSTEM', saved.n]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rm(t, { recursive: true, force: true }); }
   { const d = statusData(ROOT); jfail.push(...checkShape(d, 'harnessc.status/1'));   // 정확한 키 집합(중첩 포함) — lib/json-contract.mjs
     if (!d.rules.files.some((f) => f.path === '.harness/HARNESS.md' && f.kb > 0)) jfail.push('rules.files에 HARNESS.md 없음');
     if (existsSync(join(ROOT, '.claude', 'rules', 'docs.md')) && !d.rules.scoped.some((s) => s.path === '.claude/rules/docs.md' && s.paths.includes('docs/**'))) jfail.push('rules.scoped에 docs.md(docs/**) 없음');
     if (d.rules.files.some((f) => d.rules.scoped.some((s) => s.path === f.path))) jfail.push('scoped 규칙이 files(예산)에도 듦');
     if (card(ROOT, d) !== out) jfail.push('글 카드 ≠ 데이터로 그린 카드');
-    try { const j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${ROOT}" --json`, { encoding: 'utf8', env: { ...process.env, HARNESS_NO_FETCH: '1' } }).trim());
+    try { const j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${ROOT}" --json`, { encoding: 'utf8', env: { ...process.env, HARNESS_NO_FETCH: '1' } }).trim());   // shell-ok: self-test 임시 저장소 · 고정 값
       if (!('sync' in j)) jfail.push('CLI --json: sync 없음'); jfail.push(...checkShape(j, 'harnessc.status/1').map((e) => 'CLI ' + e)); } catch (e) { jfail.push('CLI --json: ' + e.message.split('\n')[0]); } }
   if (jfail.length) ok = false;
   console.log(ok ? `self-test OK (카드 ${n}줄 · 로컬 인덱스 생성·추적 생성물 그대로 · G0 3 · base 받기 7(최신·ff·앞섬·갈라짐·겹침·다른 브랜치·origin 없음·끔) · --json 계약 harnessc.status/1)` : 'self-test FAIL\n' + out + (made ? '' : '\n로컬 인덱스 미생성 또는 추적 생성물을 고침') + (sfail.length ? '\nbase 받기: ' + sfail.join(' · ') : '') + (jfail.length ? '\n--json: ' + jfail.join(' · ') : ''));

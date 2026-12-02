@@ -11,7 +11,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execSync } from 'node:child_process';
+import { node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { createInterface } from 'node:readline';
 import { ownerOf, withOwner } from './lib/records.mjs';
 import { badProductEntry } from './check-branch-record.mjs';
@@ -201,9 +201,9 @@ export function runActions(root, d, { remote = false, actions = true } = {}) {
   if (!actions) return d.actions;
   for (const x of d.actions) {
     try {
-      if (x.kind === 'mockup-embedded' && !existsSync(join(root, 'mockups'))) { execSync(`"${process.execPath}" .harness/scripts/mockup-diff.mjs init embedded`, { cwd: root, stdio: 'ignore' }); x.done = '완료(mockups/)'; }
-      else if (x.kind === 'mockup-separate' && remote) { execSync(`"${process.execPath}" .harness/scripts/mockup-diff.mjs init separate`, { cwd: root, stdio: 'ignore' }); x.done = '완료(별도 저장소)'; }
-      else if (x.kind === 'protect' && remote) { execSync(`"${process.execPath}" .harness/scripts/work.mjs protect`, { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] }); x.done = '완료'; }
+      if (x.kind === 'mockup-embedded' && !existsSync(join(root, 'mockups'))) { runNode(root, ['.harness/scripts/mockup-diff.mjs', 'init', 'embedded'], { quiet: true }); x.done = '완료(mockups/)'; }
+      else if (x.kind === 'mockup-separate' && remote) { runNode(root, ['.harness/scripts/mockup-diff.mjs', 'init', 'separate'], { quiet: true }); x.done = '완료(별도 저장소)'; }
+      else if (x.kind === 'protect' && remote) { runNode(root, ['.harness/scripts/work.mjs', 'protect']); x.done = '완료'; }
     } catch (e) { x.done = `실패 — ${String(e.stderr || e.message).trim().split('\n').pop().slice(0, 160)}`; }
   }
   return d.actions;
@@ -221,7 +221,7 @@ export async function setup(root, raw, { agent, reconfigure = false, remote = fa
   runActions(root, d, { remote, actions });
   const adr = await writeAdr(root, answers, d, { agent, previous });
   applyConfig(root, answers, d, { adrId: adr.id });
-  const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) { try { execSync(`"${process.execPath}" "${bi}"`, { cwd: root, stdio: 'ignore' }); } catch { /* */ } }
+  const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) { try { runNode(root, [bi], { quiet: true }); } catch { /* */ } }
   return { answers, derived: d, adr, tierSource };
 }
 
@@ -249,6 +249,7 @@ export async function ask(prev = {}, io) {
 
 const IS_MAIN = process.argv[1] && /setup\.mjs$/.test(process.argv[1]);
 if (IS_MAIN && process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const fails = []; const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
   const D = (raw) => derive(normalize({ name: 'p', ...raw }).answers);
   const eq = (got, want, m) => { if (JSON.stringify(got) !== JSON.stringify(want)) fails.push(`${m}: ${JSON.stringify(got)}`); };
@@ -298,7 +299,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     const r3 = await setup(t, { scale: 'large' }, { agent: 'setup(st)', reconfigure: true }); if (r3.derived.tier !== 'L' || !existsSync(join(t, '.harness', 'templates', 'FDR-full')) || !/^  always_on_kb: 40/m.test(rd(join(t, 'harness.yaml')))) fails.push(`L 승격: ${r3.derived.tier} · FDR-full ${existsSync(join(t, '.harness', 'templates', 'FDR-full'))}`);
     try { await setup(t, { concurrent: 'x' }, { reconfigure: true }); fails.push('잘못된 답 통과'); } catch { /* 기대 */ }
     // 파이프 입력(에이전트·스크립트) — 질문 전에 도착한 줄도 버리지 않는다: 이전 답이 기본값, Q2만 4로
-    execSync(`"${process.execPath}" "${join(HERE, 'setup.mjs')}" --interactive --reconfigure --no-actions --root "${t}" --agent pipe`, { input: '\n4\n\n\n', stdio: ['pipe', 'ignore', 'pipe'] });
+    execSync(`"${process.execPath}" "${join(HERE, 'setup.mjs')}" --interactive --reconfigure --no-actions --root "${t}" --agent pipe`, { input: '\n4\n\n\n', stdio: ['pipe', 'ignore', 'pipe'] });   // shell-ok: self-test 임시 저장소 · 고정 값
     if (!/^  concurrent: 4$/m.test(rd(join(t, 'harness.yaml')))) fails.push('파이프 입력 재설정');
     // 터미널 질문 — 가짜 입력
     const answersQ = ['', 'demo', '2', 'self', 'n', '5', 'medium', 'y', 'n', 'public'];
