@@ -16,7 +16,7 @@
 // 자리: harness.yaml work: { dir: .worktrees, base: main, merge: ff|pr, link: [.env.local …], setup: "pnpm install" }
 // 브랜치 이름은 ID에서 나온다 — 따로 선언하지 않는다. main에는 제품 코드를 직접 커밋하지 않는다(check-branch-record).
 // --self-test: 임시 git 저장소에서 start→finish(rfc 기록만 반입)→promote(squash)→finish(ff)→gc 를 끝까지 돈다.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, linkSync, symlinkSync, appendFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, linkSync, symlinkSync, appendFileSync } from 'node:fs';
 import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { dirname, join, resolve, relative, basename, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -85,6 +85,20 @@ function ensureIgnored(root, dir) {
   if (t.split('\n').some((l) => l.trim() === `${dir}/` || l.trim() === `/${dir}/` || l.trim() === dir)) return;
   appendFileSync(gi, `${t.endsWith('\n') || !t ? '' : '\n'}${dir}/\n`);
   try { git(root, ['add', '--', '.gitignore']); git(root, ['commit', '-q', '-m', `${dir}/ gitignore 등재 (work.mjs)`, '--', '.gitignore'], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); } catch { /* 커밋 불가 환경이면 작업 트리 변경으로 남긴다 */ }
+}
+/** worktree를 지우기 전에 무시된 파일(.scratch 등 — git worktree remove가 말없이 지운다)을 본 트리 .scratch/<ID>-worktree/로 옮긴다(O61 — 다음 단계 patch가 사라짐).
+ *  다시 만들 수 있거나 본 트리에서 이어 온 것은 옮기지 않는다: node_modules · 빌드 · 캐시 · 런타임 입구 생성물 · 로컬 인덱스 · work.link 항목 · 링크.
+ *  discard면 옮기지 않고 목록만. 반환: { moved: [상대 경로], dest } */
+const REGEN = /^(node_modules|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|\.venv|venv|__pycache__|target|\.pytest_cache|\.mypy_cache|\.gradle)(\/|$)|(^|\/)(node_modules|__pycache__)(\/|$)|^(\.claude\/skills|\.agents\/skills|\.gemini\/commands)(\/|$)/;
+export function rescueIgnored(root, wt, id, { link = [], discard = false } = {}) {
+  let list = []; try { list = String(git(wt, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], { raw: true })).split('\0').filter(Boolean); } catch { return { moved: [], dest: '' }; }
+  const skip = (p) => { const q = p.replace(/\/$/, ''); return REGEN.test(q) || LOCAL_INDEXES.includes(q) || link.some((l) => q === l || q.startsWith(l.replace(/\/$/, '') + '/')); };
+  const keep0 = list.map((p) => p.replace(/\/$/, '')).filter((p) => p && !skip(p)).filter((p) => { try { return !lstatSync(join(wt, p)).isSymbolicLink(); } catch { return false; } });
+  const keep = keep0.filter((p) => !keep0.some((q) => q !== p && p.startsWith(q + '/')));   // 조상이 이미 있으면 뺀다(--directory가 폴더와 그 안을 함께 낼 때)
+  const dest = join(root, '.scratch', `${id}-worktree`);
+  if (discard || !keep.length) return { moved: discard ? [] : [], dropped: discard ? keep : [], dest: relative(root, dest).split(sep).join('/') };
+  for (const p of keep) { const d = join(dest, p); mkdirSync(dirname(d), { recursive: true }); cpSync(join(wt, p), d, { recursive: true, dereference: false, verbatimSymlinks: true }); }
+  return { moved: keep, dropped: [], dest: relative(root, dest).split(sep).join('/') };
 }
 function linkMaterials(root, wt, items) {
   for (const rel of items) {
@@ -266,7 +280,7 @@ function rebaseOnto(root, wt, base) {
 }
 const syncNote = (mode, base) => (mode === 'already' ? `${base}를 이미 품음 — rebase 건너뜀(커밋 해시 그대로)` : mode === 'merge' ? `병합 커밋이 있는 브랜치 — ${base}를 merge로 받음(rebase 안 함)` : '');
 
-export function finish(root, id, { gates = true, gh = true, draft = false } = {}) {
+export function finish(root, id, { gates = true, gh = true, draft = false, discardIgnored = false } = {}) {
   const c = config(root);
   const r = record(root, id) || { id, type: id.split('-')[0] };
   // 구현 전 FDR을 finish가 shipped로 올리면 안 된다 — 설계 검토는 상태를 두고 초안 PR로(--draft)
@@ -328,6 +342,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false } = {}
     git(root, ['checkout', branch, '--', relRec], { quiet: true });
     try { git(root, ['commit', '-q', '-m', `${id} 기록 반입 (${branch} — 코드는 병합하지 않음)`, '--', relRec], { env, quiet: true }); merged = 'records-only'; } catch { merged = 'records-unchanged'; }
   }
+  { const rs = rescueIgnored(root, wt, id, { link: c.link, discard: discardIgnored }); if (rs.moved.length) notes.push(`worktree의 무시 파일 ${rs.moved.length}개(${rs.moved.slice(0, 3).join(' · ')}${rs.moved.length > 3 ? ' …' : ''})를 ${rs.dest}/로 옮겼다 — worktree를 지우면 사라지기 때문(O61)`); if (rs.dropped?.length) notes.push(`--discard-ignored: worktree의 무시 파일 ${rs.dropped.length}개를 옮기지 않고 지웠다`); }
   git(root, ['worktree', 'remove', wt], { quiet: true });
   git(root, ['branch', '-D', branch], { quiet: true });
   // start가 올린 원격 점유 브랜치 — 여기(ff 병합·기록만 반입)는 PR이 없어 아무도 지우지 않는다. 남으면 다음 start가 「이미 착수」로 읽는다
@@ -391,7 +406,7 @@ export function mergedPrBranches(root) {
 export function gc(root, { apply = false, merged = mergedPrBranches(root) } = {}) {
   const c = config(root);
   const out = [];
-  for (const w of list(root).map((x) => (merged.has(branchOf(x.id)) ? { ...x, closed: true, status: `${x.status} · PR 병합됨` } : x))) if (!w.closed && w.unknown) out.push({ ...w, action: 'skip(기록 없음 — 손으로 확인)' }); else if (w.closed) { if (w.dirty) out.push({ ...w, action: 'skip(dirty)' }); else { if (apply) { git(root, ['worktree', 'remove', join(root, c.dir, w.id)], { quiet: true }); if (branchExists(root, branchOf(w.id))) git(root, ['branch', '-D', branchOf(w.id)], { quiet: true }); } out.push({ ...w, action: apply ? 'removed' : 'would-remove' }); } }
+  for (const w of list(root).map((x) => (merged.has(branchOf(x.id)) ? { ...x, closed: true, status: `${x.status} · PR 병합됨` } : x))) if (!w.closed && w.unknown) out.push({ ...w, action: 'skip(기록 없음 — 손으로 확인)' }); else if (w.closed) { if (w.dirty) out.push({ ...w, action: 'skip(dirty)' }); else { let rescued = []; if (apply) { rescued = rescueIgnored(root, join(root, c.dir, w.id), w.id, { link: c.link }).moved; git(root, ['worktree', 'remove', join(root, c.dir, w.id)], { quiet: true }); if (branchExists(root, branchOf(w.id))) git(root, ['branch', '-D', branchOf(w.id)], { quiet: true }); } out.push({ ...w, action: apply ? 'removed' : 'would-remove', ...(rescued.length ? { rescued: `.scratch/${w.id}-worktree/ (${rescued.length})` } : {}) }); } }
   for (const b of git(root, ['branch', '--list', 'fdr/*', 'rfc/*', 'ho/*', 'plan/*', 'mtg/*']).split('\n').map((s) => s.replace(/^\*?\s*/, '')).filter(Boolean)) {
     const id = b.split('/')[1]; const r = record(root, id);
     if (existsSync(join(root, c.dir, id))) continue;   // worktree가 있는 브랜치는 위 고리가 판정한다
@@ -485,7 +500,16 @@ if (process.argv.includes('--self-test')) {
       try { finish(tmp, p.fdr, { gates: false }); fails.push('O56 finish: 병합이 쓸 경로의 미추적 파일을 넘김'); } catch (e) { if (!/겹친다/.test(e.message)) fails.push('O56 겹침 거부 사유: ' + e.message); }
       rmSync(join(tmp, 'src', 'spike.ts')); }
     const otherRec = join(tmp, FDR_DIR, 'FDR-260101-othersession'); mkdirSync(otherRec, { recursive: true }); writeFileSync(join(otherRec, 'fdr.md'), '다른 세션이 new-doc으로 막 만든 기록(미커밋)\n');
+    // O61 — worktree의 무시 파일(.scratch 작업물)은 finish가 worktree를 지우기 전에 본 트리 .scratch/<ID>-worktree/로 옮긴다 · node_modules 같은 재생성물은 옮기지 않는다
+    mkdirSync(join(tmp, '.git', 'info'), { recursive: true }); appendFileSync(join(tmp, '.git', 'info', 'exclude'), '\n.scratch/*\nnode_modules/\n');   // 시험 저장소에 템플릿과 같은 무시 규칙(worktree가 같이 쓴다)
+    const w2p = join(tmp, '.worktrees', p.fdr); mkdirSync(join(w2p, '.scratch', '261202-next'), { recursive: true }); writeFileSync(join(w2p, '.scratch', '261202-next', 'step2.patch'), '다음 단계 patch\n');
+    mkdirSync(join(w2p, 'node_modules', 'x'), { recursive: true }); writeFileSync(join(w2p, 'node_modules', 'x', 'i.js'), '');
     let f2; try { f2 = finish(tmp, p.fdr, { gates: false }); } catch (e) { fails.push('O56 finish: 다른 세션의 미추적 새 기록 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
+    { const kept = join(tmp, '.scratch', `${p.fdr}-worktree`, '.scratch', '261202-next', 'step2.patch');
+      if (!existsSync(kept)) fails.push('O61 finish: worktree의 .scratch 작업물이 사라짐');
+      if (existsSync(join(tmp, '.scratch', `${p.fdr}-worktree`, 'node_modules'))) fails.push('O61 finish: node_modules까지 옮김');
+      if (!f2.notes.some((n) => /무시 파일 \d+개.*옮겼다/.test(n))) fails.push('O61 finish: 옮긴 것을 알리지 않음 ' + JSON.stringify(f2.notes));
+      rmSync(join(tmp, '.scratch', `${p.fdr}-worktree`), { recursive: true, force: true }); }
     if (!f2.notes.some((n) => /겹치지 않아 그대로/.test(n))) fails.push('O56 finish: 겹치지 않는 미추적을 알리지 않음');
     if (!existsSync(join(otherRec, 'fdr.md'))) fails.push('O56 finish: 다른 세션의 미추적 기록이 사라짐');
     rmSync(otherRec, { recursive: true, force: true });
@@ -630,7 +654,7 @@ if (process.argv.includes('--self-test')) {
   } catch (e) { fails.push('예외: ' + e.message); }
   try { for (const w of (g('worktree list --porcelain').match(/^worktree (.+)$/gm) || []).slice(1)) g(`worktree remove --force "${w.slice(9)}"`); } catch { /* */ }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (--json list·start·finish · start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·본 트리 O56(추적 변경 거부 · 병합 경로 겹침 거부 · 남의 미추적 새 기록 통과 · PR은 본 트리 안 봄)·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (--json list·start·finish · start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·worktree 무시 파일 보존(O61)·본 트리 O56(추적 변경 거부 · 병합 경로 겹침 거부 · 남의 미추적 새 기록 통과 · PR은 본 트리 안 봄)·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
   process.exit(fails.length ? 1 : 0);
 }
 
@@ -640,8 +664,8 @@ const JSON_OUT = process.argv.includes('--json'); // 기계 출력(jsonOut) — 
 try {
   if (cmd === 'start' && JSON_OUT) { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); console.log(JSON.stringify(jsonOut('start', r, DEFAULT_ROOT))); }
   else if (cmd === 'start') { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); for (const x of r.notes || []) console.log(x); console.log(`${r.id} → ${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}  (cd 해서 작업 · 끝나면 work.mjs finish ${r.id})${r.claimed === 'pushed' ? ' · origin에 브랜치를 올려 점유했다 — 커밋할 때마다 push' : r.claimed === 'remote' ? ' · origin 브랜치를 이어 연다' : ''}`); }
-  else if (cmd === 'finish' && JSON_OUT) { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(JSON.stringify(jsonOut('finish', r, DEFAULT_ROOT))); }
-  else if (cmd === 'finish') { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(`${r.id}: ${r.merged}${r.note ? ' — ' + r.note : ''} · worktree·브랜치 ${r.merged === 'pr' ? '유지' : '제거'}`); for (const x of r.notes || []) console.log(x); }
+  else if (cmd === 'finish' && JSON_OUT) { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft'), discardIgnored: process.argv.includes('--discard-ignored') }); console.log(JSON.stringify(jsonOut('finish', r, DEFAULT_ROOT))); }
+  else if (cmd === 'finish') { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft'), discardIgnored: process.argv.includes('--discard-ignored') }); console.log(`${r.id}: ${r.merged}${r.note ? ' — ' + r.note : ''} · worktree·브랜치 ${r.merged === 'pr' ? '유지' : '제거'}`); for (const x of r.notes || []) console.log(x); }
   else if (cmd === 'promote') { const r = await promote(DEFAULT_ROOT, a, b, c, { agent: withOwner(opt('--agent') || process.env.HARNESS_AGENT || '(모델 미확인)', ownerOf(DEFAULT_ROOT, opt('--owner'))) }); console.log(`${r.from} → ${r.fdr} (${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}) — spike 커밋 1개로 재기반. 스펙 델타·테스트를 붙여 finish`); }
   else if (cmd === 'list' && JSON_OUT) console.log(JSON.stringify(jsonOut('list', list(DEFAULT_ROOT), DEFAULT_ROOT)));
   else if (cmd === 'list') { const l = list(DEFAULT_ROOT); console.log(l.length ? l.map((w) => `${w.id}  ${w.status}${w.dirty ? '  (미커밋)' : ''}${w.closed ? '  ← 닫힘: gc 대상' : ''}`).join('\n') : '열린 worktree 없음'); }
