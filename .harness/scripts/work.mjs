@@ -311,6 +311,24 @@ function rebaseOnto(root, wt, base) {
   }
   return 'rebase';
 }
+/** worktree 브랜치에 base를 merge로 받는다(O65 재시도). 충돌이 생성 인덱스뿐이면 rebaseOnto와 같이 푼다 — 추적 인덱스는 base 쪽을 받고 다시 만들어 커밋 · 로컬 인덱스는 지움.
+ *  그 밖 파일이 충돌하면 abort하고 { ok: false, conflicts }(#51 리뷰 P3 — 스펙을 함께 바꾼 FDR 둘이 거의 같이 finish하면 docs/specs/index.md가 늘 충돌했다) */
+export function mergeBaseRegen(root, wt, base, env = {}) {
+  try { git(wt, ['merge', '--no-edit', base], { env, quiet: true }); return { ok: true, regen: null }; } catch { /* 아래 */ }
+  const un = gitPaths(wt, ['diff', '--name-only', '--diff-filter=U']);
+  const abort = () => { try { git(wt, ['merge', '--abort'], { quiet: true }); } catch { /* */ } };
+  if (!un.length || un.some((f) => !LOCAL_INDEXES.includes(f) && !TRACKED_INDEXES.includes(f))) { abort(); return { ok: false, conflicts: un.length ? un : ['(시작 전 거부)'] }; }
+  const lo = un.filter((f) => LOCAL_INDEXES.includes(f)), tr = un.filter((f) => TRACKED_INDEXES.includes(f));
+  if (lo.length) git(wt, ['rm', '-q', '-f', '--', ...lo], { quiet: true });
+  if (tr.length) { git(wt, ['checkout', '--theirs', '--', ...tr], { quiet: true }); git(wt, ['add', '--', ...tr], { quiet: true }); }   // merge 중 theirs = base
+  git(wt, ['commit', '-q', '--no-edit'], { env: { ...env, HARNESS_WORK_FINISH: '1' }, quiet: true });
+  const bi = [root, wt].map((d) => join(d, '.harness', 'scripts', 'build-index.mjs')).find(existsSync);
+  if (bi) runNode(wt, [bi, '--root', wt], { quiet: true });
+  const changed = TRACKED_INDEXES.filter((f) => existsSync(join(wt, f)) && git(wt, ['status', '--porcelain', '--', f]));
+  if (changed.length) git(wt, ['commit', '-q', '-m', `생성 인덱스 다시 만듦 — ${base} merge 뒤 (work.mjs finish)`, '--', ...changed], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true });
+  return { ok: true, regen: un };
+}
+
 const syncNote = (mode, base) => (mode === 'already' ? `${base}를 이미 품음 — rebase 건너뜀(커밋 해시 그대로)` : mode === 'merge' ? `병합 커밋이 있는 브랜치 — ${base}를 merge로 받음(rebase 안 함)` : '');
 
 const FF_RETRIES = 2;   // O65 — ff 직전 base가 나아가면 merge로 받고 다시 검사하는 횟수 상한
@@ -380,9 +398,11 @@ export function finish(root, id, { gates = true, gh = true, draft = false, disca
       try { git(root, ['merge', '--ff-only', branch], { env, quiet: true }); break; }
       catch (e) {
         if (isAncestor(root, c.base, branch)) throw e;   // base가 나아간 것이 아니다 — 다른 까닭(작업 트리 덮어쓰기 등)은 그대로
-        if (attempt >= FF_RETRIES) throw new Error(`ff 병합 직전 ${c.base}가 계속 나아간다(${attempt + 1}회) — 잠시 뒤 다시 finish (O65)`);
-        try { git(wt, ['merge', '--no-edit', c.base], { env, quiet: true }); }
-        catch { try { git(wt, ['merge', '--abort'], { quiet: true }); } catch { /* */ } throw new Error(`ff 병합 직전 ${c.base}가 나아갔고 merge로 받다 충돌 — worktree ${relative(root, wt)}에서 git merge ${c.base}로 풀고 커밋한 뒤 다시 finish (O65)`); }
+        // 상한 — 마지막 ff 오류 원문을 붙인다: ff를 막은 것이 base 나아감이 아니라 본 트리 상태(겹치는 dirty 등)여도 가려지지 않게(#51 리뷰 P3)
+        if (attempt >= FF_RETRIES) throw new Error(`ff 병합 직전 ${c.base}가 계속 나아간다(${attempt + 1}회) — 잠시 뒤 다시 finish (O65) · 마지막 ff 오류: ${String(e.stderr || e.message).trim().split('\n').filter(Boolean).slice(-1)[0] || '(원문 없음)'}`);
+        const mr = mergeBaseRegen(root, wt, c.base, env);
+        if (!mr.ok) throw new Error(`ff 병합 직전 ${c.base}가 나아갔고 merge로 받다 충돌(${mr.conflicts.slice(0, 3).join(' · ')}) — worktree ${relative(root, wt)}에서 git merge ${c.base}로 풀고 커밋한 뒤 다시 finish (O65)`);
+        if (mr.regen) notes.push(`merge 중 생성 인덱스(${mr.regen.join(' · ')})만 충돌 — ${c.base} 쪽을 받아 다시 만들었다(#51 리뷰 P3)`);
         notes.push(`ff 직전 ${c.base}가 나아가 merge로 받고 lint · 리뷰 하한을 다시 돌렸다(${attempt + 1}회 · O65)`);
         if (gates) runGates('retry');
       }
@@ -585,10 +605,27 @@ if (process.argv.includes('--self-test')) {
     writeFileSync(hoAbs, 'status: taken\n');
     // O65 — ff 직전 다른 세션이 main에 커밋: 늘 나아가면 상한에서 멈추고(worktree · 브랜치 그대로) · 한 번이면 base를 merge로 받고 다시 ff
     let o65n = 0; const advanceMain = () => { o65n++; const rel = `docs/o65-${o65n}.md`; writeFileSync(join(tmp, ...rel.split('/')), `다른 세션 커밋 ${o65n}\n`); git(tmp, ['add', '--', rel]); git(tmp, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', `다른 세션 ${o65n}`, '--', rel], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); };
-    try { finish(tmp, p.fdr, { gates: false, rescueLimit: 1024, beforeFf: () => advanceMain() }); fails.push('O65 finish: main이 늘 나아가는데 상한 없이 끝남'); } catch (e) { if (!/계속 나아간다/.test(e.message)) fails.push('O65 상한 사유: ' + e.message); }
+    try { finish(tmp, p.fdr, { gates: false, rescueLimit: 1024, beforeFf: () => advanceMain() }); fails.push('O65 finish: main이 늘 나아가는데 상한 없이 끝남'); } catch (e) { if (!/계속 나아간다/.test(e.message)) fails.push('O65 상한 사유: ' + e.message); else if (!/마지막 ff 오류: \S/.test(e.message)) fails.push('#51 P3 상한 오류에 마지막 ff 오류 원문이 없음: ' + e.message); }
     if (o65n !== FF_RETRIES + 1) fails.push(`O65 finish: 재시도 상한 ${FF_RETRIES}(시도 ${FF_RETRIES + 1})에서 멈춰야 하는데 ${o65n}번 시도`);
     if (!existsSync(join(tmp, '.worktrees', p.fdr)) || isAncestor(tmp, branchOf(p.fdr), 'main')) fails.push('O65 finish: 상한에서 멈췄는데 worktree가 없거나 병합됨');
     // gates: true — 재시도 때 검사(lint · 리뷰 하한)를 다시 돈다: 처음 1 + 재시도 1. 검사기는 시험용(이 임시 저장소의 lint · 리뷰 판정은 다른 시험이 본다)
+    // #51 리뷰 P3 — 재시도 merge의 충돌: 생성 인덱스뿐이면 base 쪽을 받아 풀고 · 다른 파일이면 abort · 충돌 없으면 그대로
+    { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const mr = mkdtempSync(join(tmpdir(), 'mergeregen-'));
+      const G = (args, cwd = mr) => git(cwd, args, { quiet: true, env: { HARNESS_WORK_FINISH: '1' } }); const W = (rel, t) => { mkdirSync(dirname(join(mr, rel)), { recursive: true }); writeFileSync(join(mr, rel), t); };
+      try {
+        G(['init', '-q', '-b', 'main']); G(['config', 'user.name', 't']); G(['config', 'user.email', 't@t']);
+        W('docs/specs/index.md', 'base\n'); W('a.txt', 'a\n'); G(['add', '-A']); G(['commit', '-q', '-m', 'init']);
+        const side = (br, idx, a) => { G(['checkout', '-q', '-B', br, 'main']); if (idx) W('docs/specs/index.md', idx); if (a) W('a.txt', a); G(['add', '-A']); G(['commit', '-q', '-m', br]); };
+        side('b1', 'branch\n'); G(['checkout', '-q', 'main']); W('docs/specs/index.md', 'main\n'); G(['add', '-A']); G(['commit', '-q', '-m', 'm1']); G(['checkout', '-q', 'b1']);
+        const r1 = mergeBaseRegen(mr, mr, 'main');
+        if (!r1.ok || JSON.stringify(r1.regen) !== '["docs/specs/index.md"]' || !isAncestor(mr, 'main', 'b1') || existsSync(join(mr, '.git', 'MERGE_HEAD')) || readFileSync(join(mr, 'docs/specs/index.md'), 'utf8').trim() !== 'main') fails.push('#51 P3 인덱스만 충돌인데 풀지 못함 ' + JSON.stringify(r1));
+        side('b2', 'branch2\n', 'branch-a\n'); G(['checkout', '-q', 'main']); W('a.txt', 'main-a\n'); W('docs/specs/index.md', 'main2\n'); G(['add', '-A']); G(['commit', '-q', '-m', 'm2']); G(['checkout', '-q', 'b2']);
+        const head2 = G(['rev-parse', 'HEAD']); const r2 = mergeBaseRegen(mr, mr, 'main');
+        if (r2.ok || !r2.conflicts.includes('a.txt') || existsSync(join(mr, '.git', 'MERGE_HEAD')) || G(['rev-parse', 'HEAD']) !== head2) fails.push('#51 P3 다른 파일 충돌인데 abort하지 않음 ' + JSON.stringify(r2));
+        G(['checkout', '-q', '-B', 'b3', 'main~1']); W('c.txt', 'c\n'); G(['add', '-A']); G(['commit', '-q', '-m', 'b3']);
+        const r3 = mergeBaseRegen(mr, mr, 'main'); if (!r3.ok || r3.regen !== null || !isAncestor(mr, 'main', 'b3')) fails.push('#51 P3 충돌 없는 merge ' + JSON.stringify(r3));
+      } catch (e) { fails.push('#51 P3 시험 예외: ' + String(e.message).split('\n')[0]); }
+      rmSync(mr, { recursive: true, force: true }); }
     const gateCalls = []; let f2; try { f2 = finish(tmp, p.fdr, { gates: true, rescueLimit: 1024, gateRunner: (k) => gateCalls.push(k), beforeFf: (a) => { if (a === 0) advanceMain(); } }); } catch (e) { fails.push('O56 · O69 · O65 finish: 다른 세션의 미추적 새 기록 · 받은 HO request.md 변경 · main 나아감 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
     if (gateCalls.join(',') !== 'first,retry') fails.push('O65 finish: 재시도 때 검사를 다시 돌리지 않음 ' + gateCalls.join(','));
     if (!f2.notes.some((n) => /ff 직전 main가 나아가 merge로 받고/.test(n)) || !existsSync(join(tmp, 'docs', `o65-${o65n}.md`)) || f2.merged !== 'ff') fails.push('O65 finish: main이 한 번 나아갔을 때 merge로 받고 다시 ff하지 않음 ' + JSON.stringify(f2.notes));
