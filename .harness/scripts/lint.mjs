@@ -215,19 +215,54 @@ export function scopeOverlap(a, b) {
   return go(0, 0);
 }
 
-/** ㉗ 보이지 않는 날 문자 — [「보이지 않는 문자: <파일>:<줄>:U+XXXX(이름)」]. git이 무시하는 파일 · 2MB 넘는 파일 · UTF-8 아닌 파일은 보지 않는다 */
-const INVISIBLE = /[\u202A-\u202E\u2066-\u2069\u200B-\u200D\u0080-\u009F\uFEFF]/g;
-const INVISIBLE_NAME = (c) => (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) ? 'bidi 제어' : c >= 0x200b && c <= 0x200d ? '너비 0' : c === 0xfeff ? '줄 중간 BOM' : 'C1 제어';
+/** ㉗ 보이지 않는 날 문자 — [{ text, warn }]. git이 무시하는 파일 · 2MB 넘는 파일 · UTF-8 아닌 파일은 보지 않는다.
+ *  docs 아래 evidence 폴더의 원문은 역사라 경고(warn)만 · 그 밖(제품 소스 · 시험 · 문서 본문)은 gate(#57 리뷰 · PM 결정).
+ *  한계: TEXT_EXT 밖 확장자(이름 없는 설정 파일 등)는 보지 않는다. 판정은 코드포인트 숫자로 — 소스에 그 문자의 이스케이프 글자도 두지 않는다 */
+const INV_RANGES = [
+  [0x0080, 0x009f, 'C1 제어'], [0x061c, 0x061c, 'bidi 제어(ALM)'], [0x200b, 0x200d, '너비 0'], [0x200e, 0x200f, 'bidi 제어(LRM · RLM)'],
+  [0x2028, 0x2029, '줄 · 문단 구분'], [0x202a, 0x202e, 'bidi 제어'], [0x2060, 0x2064, '너비 0(단어 결합 · 보이지 않는 연산자)'], [0x2066, 0x2069, 'bidi 제어'],
+  [0xfe00, 0xfe0f, '변형 선택자'], [0xfeff, 0xfeff, '줄 중간 BOM'], [0xe0000, 0xe007f, '태그 문자'], [0xe0100, 0xe01ef, '변형 선택자'],
+];
+const invKind = (cp) => { for (const [a, b, name] of INV_RANGES) if (cp >= a && cp <= b) return name; return ''; };
+const isPicto = (ch) => /\p{Extended_Pictographic}/u.test(ch);
+const isVS = (cp) => (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef);
+const isSkin = (cp) => cp >= 0x1f3fb && cp <= 0x1f3ff;
+/** 한 줄에서 정상 쓰임은 빼고 날 문자 [{ col, cp, kind }] — 정상: 이모지 사이 ZWJ · 보이는 글자 바로 뒤 변형 선택자 하나 · 깃발(U+1F3F4) 태그 열(끝 U+E007F) */
+export function invisibleInLine(line) {
+  const cps = Array.from(line); const out = [];
+  for (let i = 0; i < cps.length; i++) {
+    const cp = cps[i].codePointAt(0); const kind = invKind(cp); if (!kind) continue;
+    const prev = i > 0 ? cps[i - 1] : ''; const prevCp = prev ? prev.codePointAt(0) : -1;
+    if (cp === 0x200d) {   // 이모지 ZWJ 열(👨\u200D👩\u200D👧) — 앞뒤가 그림 문자(앞은 변형 선택자 · 피부색 뒤여도)
+      let j = i - 1; while (j >= 0 && (isVS(cps[j].codePointAt(0)) || isSkin(cps[j].codePointAt(0)))) j--;
+      if (j >= 0 && isPicto(cps[j]) && i + 1 < cps.length && isPicto(cps[i + 1])) continue;
+    }
+    if (isVS(cp) && prev && !invKind(prevCp) && !/\s/.test(prev)) continue;   // ❤️ · 1️⃣ — 보이는 글자 뒤 하나만(연속 · 줄 앞 · 공백 뒤는 날 문자 — 변형 선택자로 숨긴 글)
+    if (cp >= 0xe0020 && cp <= 0xe007f) {   // 깃발 태그 열 🏴 + 태그 … + U+E007F
+      let j = i; while (j > 0 && cps[j - 1].codePointAt(0) >= 0xe0020 && cps[j - 1].codePointAt(0) <= 0xe007e) j--;
+      let e = i; while (e < cps.length && cps[e].codePointAt(0) >= 0xe0020 && cps[e].codePointAt(0) <= 0xe007e) e++;
+      if (j > 0 && cps[j - 1].codePointAt(0) === 0x1f3f4 && e < cps.length && cps[e].codePointAt(0) === 0xe007f && e - j <= 7) continue;
+      if (cp === 0xe007f && j > 0 && cps[j - 1].codePointAt(0) === 0x1f3f4) continue;
+    }
+    out.push({ col: i + 1, cp, kind });
+  }
+  return out;
+}
 const TEXT_EXT = /\.(md|markdown|txt|ya?ml|json|jsonl|toml|ini|cfg|conf|m?js|cjs|jsx|ts|tsx|mts|cts|css|scss|less|html?|vue|svelte|xml|svg|sh|bash|ps1|psm1|bat|cmd|py|rb|go|rs|java|kt|kts|cs|cpp|cc|c|h|hpp|swift|php|sql|gradle|properties|env\.example)$/i;
+const EVIDENCE = /^docs\/(?:.*\/)?evidence\//;
+const RUNNABLE = /\.(m?js|cjs|ts|mts|cts|sh|bash|ps1|psm1|bat|cmd|py|rb)(\.txt)?$/i;
 export function invisibleChars(root) {
   const files = walk(root).filter((f) => TEXT_EXT.test(f)); const ign = gitIgnored(root, files); const out = [];
   for (const f of files) {
     const rel = relative(root, f).split(sep).join('/'); if (ign.has(rel)) continue;
     let b; try { b = readFileSync(f); } catch { continue; } if (b.length > 2 * 1024 * 1024) continue;
-    let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { continue; }   // TextDecoder는 파일 첫 BOM을 벗긴다 — 첫 BOM은 ①의 몫으로 남고 여기에는 줄 중간 것만 보인다   // UTF-8 아님 — ① · 인코딩 규칙의 몫
+    let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { continue; }   // TextDecoder는 파일 첫 BOM을 벗긴다 — 첫 BOM은 ①의 몫
     const hits = [];
-    t.split('\n').forEach((line, i) => { for (const m of line.matchAll(INVISIBLE)) { const c = m[0].codePointAt(0); hits.push(`${rel}:${i + 1}:U+${c.toString(16).toUpperCase().padStart(4, '0')}(${INVISIBLE_NAME(c)})`); } });
-    if (hits.length) out.push(`보이지 않는 문자: ${hits.slice(0, 3).join(' · ')}${hits.length > 3 ? ` · 외 ${hits.length - 3}곳` : ''} — 보이는 글과 다르게 읽힌다(㉗ · O73). 문자 자체가 필요하면 \\uXXXX 이스케이프로 적는다`);
+    t.split('\n').forEach((line, i) => { for (const h of invisibleInLine(line)) hits.push(`${rel}:${i + 1}:U+${h.cp.toString(16).toUpperCase().padStart(4, '0')}(${h.kind})`); });
+    if (!hits.length) continue;
+    const warn = EVIDENCE.test(rel);
+    const tail = warn ? (RUNNABLE.test(rel) ? ' — 증거 원문이라 막지 않는다 · 실행하는 스크립트면 실행 전 확인' : ' — 증거 원문이라 막지 않는다') : ' — 보이는 글과 다르게 읽힌다';
+    out.push({ warn, text: `보이지 않는 문자: ${hits.slice(0, 3).join(' · ')}${hits.length > 3 ? ` · 외 ${hits.length - 3}곳` : ''}${tail}(㉗ · O73). 문자가 필요하면 이스케이프 글자로 적는다` });
   }
   return out;
 }
@@ -243,7 +278,7 @@ export function lint(root) {
   // ㉗ 보이지 않는 날 문자 — 추적 텍스트 파일에 bidi 제어(U+202A–202E · U+2066–2069) · 너비 0(U+200B–200D) · 줄 중간 BOM(U+FEFF) · C1 제어(U+0080–009F)가
   //   들어가면 보이는 글과 실행되는 글이 달라진다(Trojan Source 꼴). 실측: 도구가 \uXXXX 이스케이프를 날 문자로 바꿔 시험 파일 11곳에 넣었다(O73).
   //   파일 첫 BOM은 ①이 본다 · 문서에 이스케이프(\u202E)로 적은 것은 날 문자가 아니라 통과
-  problems.push(...invisibleChars(root));
+  for (const x of invisibleChars(root)) (x.warn ? warnings : problems).push(x.text);   // docs 아래 evidence 폴더 원문은 경고만
   // ② 도구 참조 vs 카탈로그
   const catalog = rd(join(root, '.harness', 'catalog.yaml'));
   const active = new Set([...catalog.matchAll(/^\s*-\s*name:\s*(\S+)[\s\S]*?status:\s*(\S+)/gm)].filter((m) => m[2] === 'active').map((m) => m[1]));
@@ -492,6 +527,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     writeFileSync(join(tmp, 'zz-midbom.md'), `# x\n붙여 넣은 ${ch(0xfeff)}글\n`);
     writeFileSync(join(tmp, 'zz-c1.txt'), `다음 줄${ch(0x85)}\n`);
     writeFileSync(join(tmp, 'zz-escaped.md'), `문서에는 ${ch(92)}u202E · ${ch(92)}u200B처럼 이스케이프로 적는다\n`); }
+  { mkdirSync(join(tmp, 'docs', 'research', 'RFC-000000-x', 'evidence'), { recursive: true }); writeFileSync(join(tmp, 'docs', 'research', 'RFC-000000-x', 'evidence', 'probe.mjs'), `// 남의 출력 원문\nconst a = 1; /* ${String.fromCodePoint(0x202e)} */\n`); }
   const p = lint(tmp); rmSync(tmp, { recursive: true, force: true }); const o72want = [];
   for (const x of ['shipped FDR FDR-000003-specnew', 'shipped FDR FDR-000003-specnocap']) { if (p.some((y) => y.includes(x))) p.push(`⑩ shipped 검출: ${x}`); o72want.push(`⑩ shipped 검출: ${x}`); }
   if (!(p.warnings || []).some((y) => y.includes('FDR-000001-specold')) || p.some((y) => y.includes('FDR-000001-specold'))) p.push('⑩ enforce_from 앞 기록이 경고로 가지 않음(또는 위반으로 셈)'); else { p.push('⑩ enforce_from 경고 정상'); } o72want.push('⑩ enforce_from 경고 정상');
@@ -620,6 +656,14 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       const r = invisibleChars(d); if (r.length === 0) p.push('㉗ 첫 BOM · 무시 파일 제외 정상'); else console.error('㉗', r); } catch (e) { console.error('㉗ 단위', e.message); }
     rmSync(d, { recursive: true, force: true }); }
   want.push('㉗ 첫 BOM · 무시 파일 제외 정상');
+  // ㉗ 단위(#57 리뷰 P2) — 넓힌 범위는 잡고 · 이모지 정상 쓰임은 통과
+  { const c = (...xs) => String.fromCodePoint(...xs); const bad = [['LRM', c(0x61, 0x200e, 0x62)], ['ALM', c(0x61, 0x61c)], ['줄 구분', c(0x61, 0x2028)], ['태그 밀반입', c(0x61, 0xe0041, 0xe0042)], ['변형 선택자 연속', c(0x61, 0xfe0f, 0xfe0f)], ['공백 뒤 변형 선택자', c(0x20, 0xfe0f)], ['단어 결합', c(0x61, 0x2060)], ['글자 사이 ZWJ', c(0x61, 0x200d, 0x62)]];
+    const good = [['가족 이모지', c(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467)], ['하트 VS16', c(0x2764, 0xfe0f)], ['키캡', c(0x31, 0xfe0f, 0x20e3)], ['잉글랜드 깃발', c(0x1f3f4, 0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f)], ['피부색 ZWJ', c(0x1f469, 0x1f3fd, 0x200d, 0x1f4bb)]];
+    const missB = bad.filter(([, t]) => !invisibleInLine(t).length).map(([n]) => n); const fpG = good.filter(([, t]) => invisibleInLine(t).length).map(([n]) => n);
+    if (!missB.length && !fpG.length) p.push('㉗ 범위 · 이모지 정상 쓰임 판정 정상'); else console.error('㉗ 단위', { missB, fpG }); }
+  want.push('㉗ 범위 · 이모지 정상 쓰임 판정 정상');
+  if ((p.warnings || []).some((y) => y.includes('evidence/probe.mjs:2:U+202E') && y.includes('실행 전 확인')) && !p.some((y) => y.includes('evidence/probe.mjs'))) p.push('㉗ 증거 원문은 경고 정상'); else console.error('㉗ 증거', p.filter((y) => /probe\.mjs/.test(y)), (p.warnings || []).filter((y) => /probe\.mjs/.test(y)));
+  want.push('㉗ 증거 원문은 경고 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   if (p.some((x) => x.includes('zz-paths.mjs:2'))) miss.push('㉖가 -z로 읽는 줄까지 잡음');
   if (p.some((x) => x.includes('zz-date.mjs:5'))) miss.push('㉕가 자르지 않은 toISOString()까지 잡음');
