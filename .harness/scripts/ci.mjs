@@ -189,7 +189,9 @@ function planReview(root, id, { commits, changed, np }) {
 
 /** 판정 뒤 제품 코드(⑧)는 커밋 순서로 본다 — ranges 중 처음 되는 범위의 { commits(오래된 것부터 [{sha, files, added}] — added는 그 커밋이 새로 만든 경로), showAt }. CI(PR)와 work.mjs finish(ff)가 같이 쓴다 */
 export function commitHistory(root, ranges) {
-  const lg = ranges.map((r) => gx(['log', '-z', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r], root)).find((x) => x.ok);
+  // --first-parent(O68): 판정 뒤 main을 merge로 받으면 main의 커밋이 범위에 들어와(base 참조가 받은 main보다 옛판일 때 — 로컬 main · 옛 origin) 「판정 뒤 제품 코드 바뀜」으로 막았다.
+  //   브랜치 쪽 커밋만 걷고, merge 커밋은 --cc로 충돌 해소 · evil merge 파일만 남긴다(깨끗하게 받은 main 변경은 빈다) — 런북 「판정 뒤 main은 merge로 받아라」와 맞게
+  const lg = ranges.map((r) => gx(['log', '-z', '--first-parent', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r], root)).find((x) => x.ok);
   // -z로 읽는다 — 경로를 다듬지(trim) 않는다: 끝 공백 이름(「x.ts 」)을 잘라 ⑧이 그 파일을 못 보던 판정 우회(#39 리뷰 P2). 꼴: \x01<sha>\0 \n <상태>\0<경로>\0 …
   // 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다
   const commits = lg ? lg.out.split('\x01').filter((s) => s.length).map((s) => parseLogZ(s)) : null;
@@ -243,7 +245,7 @@ export function run(root = ROOT, { base = '', head = '' } = {}) {
 
 const IS_MAIN = process.argv[1] && /ci\.mjs$/.test(process.argv[1]);
 if (IS_MAIN && process.argv.includes('--self-test')) {
-  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
+  const { execSync, execFileSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
   const t = mkdtempSync(join(tmpdir(), 'ci-st-')); const fails = [];
   const w = (p, s) => { mkdirSync(dirname(join(t, p)), { recursive: true }); writeFileSync(join(t, p), s); };
@@ -470,6 +472,22 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (!(hist.commits || []).some((x) => x.files.includes('src/b.ts'))) fails.push('커밋 이력에 이동 전 경로 누락');
       if (!(hist.commits || []).some((x) => x.added.includes('docs/b.md') && !x.added.includes('src/a.ts') && x.files.includes('src/a.ts') && !x.added.includes('docs/x.md') && x.files.includes('docs/x.md'))) fails.push('커밋 이력의 추가(A) 경로 판별 틀림(삭제·수정은 추가가 아니다): ' + JSON.stringify(hist.commits));
     } finally { rmSync(g, { recursive: true, force: true }); }
+    // O68 — 판정 → main merge(제품 파일 바뀜) → 통과 / 판정 → 브랜치 커밋 → 거부 / merge 충돌 해소로 브랜치 쪽 내용 바뀜 → 거부(실제 git · base 참조는 옛 main)
+    { const g3 = mkdtempSync(join(tmpdir(), 'ci-o68-')); const G3 = (args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: g3, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const RP3 = 'docs/features/FDR-260101-ok/fdr.md'; const W3 = (p, c) => { mkdirSync(dirname(join(g3, p)), { recursive: true }); writeFileSync(join(g3, p), c); };
+      const AV3 = () => { const h = commitHistory(g3, ['old-main..HEAD']); return afterVerdict(h.commits, RP3, false, h.showAt); };
+      try {
+        G3(['init', '-q', '-b', 'main']); W3('src/a/x.ts', '1\n'); W3('src/a/y.ts', '1\n'); W3(RP3, readFileSync(join(t, RP), 'utf8').replace('- 판정: 통과', '- 판정: 통과 | 재작업 | 조건부')); G3(['add', '-A']); G3(['commit', '-q', '-m', 'base']); G3(['branch', 'old-main']);
+        G3(['switch', '-q', '-c', 'fdr/FDR-260101-ok']); W3('src/a/x.ts', '2\n'); G3(['commit', '-q', '-am', 'impl']);
+        W3(RP3, readFileSync(join(t, RP), 'utf8')); W3('docs/features/FDR-260101-ok/evidence/review/r1.md', '- 통과\n'); G3(['add', '-A']); G3(['commit', '-q', '-m', 'verdict']);
+        G3(['switch', '-q', 'main']); W3('src/a/y.ts', '2\n'); G3(['commit', '-q', '-am', 'main-y']); G3(['switch', '-q', 'fdr/FDR-260101-ok']); G3(['merge', '-q', '--no-edit', 'main']);
+        if (AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 판정 뒤 main merge(깨끗한 제품 변경)를 판정 뒤 변경으로 봄: ' + AV3().join(' | '));
+        G3(['switch', '-q', 'main']); W3('src/a/x.ts', 'main\n'); G3(['commit', '-q', '-am', 'main-x']); G3(['switch', '-q', 'fdr/FDR-260101-ok']);
+        try { G3(['merge', '-q', '--no-edit', 'main']); } catch { /* 충돌 */ } W3('src/a/x.ts', 'resolved-by-branch\n'); G3(['add', '-A']); G3(['commit', '-q', '--no-edit']);
+        if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 merge 충돌 해소로 브랜치 쪽 제품 내용이 바뀌었는데 통과');
+        G3(['reset', '-q', '--hard', 'HEAD~1']); W3('src/a/y.ts', 'branch\n'); G3(['commit', '-q', '-am', 'after-verdict']);
+        if (!AV3().some((x) => /판정 뒤/.test(x))) fails.push('O68 판정 뒤 브랜치 커밋이 통과');
+      } catch (e) { fails.push('O68 시험 예외 ' + String(e.stderr || e.message).split('\n')[0]); } finally { rmSync(g3, { recursive: true, force: true }); } }
     // N1·r3 R3-2 — run의 연결부(prCheck)가 base 쪽 harness.yaml을 읽는다: head만 등재한 pyproject.toml은 scope 밖, base에 등재된 뒤에는 면제
     const g2 = mkdtempSync(join(tmpdir(), 'ci-git2-')); const g2x = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g2, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
     try {
