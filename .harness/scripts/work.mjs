@@ -25,6 +25,7 @@ import { LOCAL_INDEXES, TRACKED_INDEXES } from './lib/generated-index.mjs';
 import { reviewProblems, commitHistory, highSignoffOfYaml } from './ci.mjs';   // ff 병합 전 리뷰 조건 — PR 모드의 CI와 같은 판정(⑦·⑧)
 import { parseWork, nonProductOfYaml } from './check-branch-record.mjs';
 import { findMissing } from './check-session-log.mjs';   // finish의 session-log 보고 — Stop 훅과 같은 판정(훅 없는 런타임도 받는다)
+import { specMergeProblem, enforceFromOf, beforeEnforce } from './lib/spec-merge.mjs';   // O72 — shipped 전 스펙 병합(lint ⑩과 같은 판정)
 
 import { hooksPathNote } from './lib/gates.mjs';   // G0 — 세션 카드와 같은 판정
 import { checkShape } from './lib/json-contract.mjs';
@@ -357,6 +358,10 @@ export function finish(root, id, { gates = true, gh = true, draft = false, disca
     return { id, branch, merged: 'draft', notes, note: `${pr.note} · 상태 그대로(${pre || r.status}) — 구현·시험을 마친 뒤 --draft 없이 finish` };
   }
   if (['FDR', 'PLAN'].includes(r.type)) {
+    // O72 — shipped로 올리기 전에 스펙 병합: §1 델타가 있으면 이 브랜치의 docs/specs/<capability>/spec.md에 병합 흔적(ID) 또는 「- 스펙 영향 없음: <사유>」(lint ⑩과 같은 판정)
+    //   specs.enforce_from보다 앞선 ID는 알림만(옛 기록 이행) — 없으면 전부 막는다
+    if (r.type === 'FDR') { const wr = record(wt, id); const sm = wr ? specMergeProblem(wt, wr.path, id) : '';
+      if (sm) { if (beforeEnforce(id, enforceFromOf(rd(join(wt, 'harness.yaml'))))) notes.push(`스펙 병합 미완(specs.enforce_from 앞 기록이라 막지 않음): ${sm}`); else throw new Error(`스펙 병합 전에는 finish하지 않는다 — ${sm} (O72 · 런북 「스펙 병합 → 07-close → finish」)`); } }
     markShipped(wt, id, root);   // 병합되면 main에서 이 기록은 shipped — 활성 FDR로 남아 scope 겹침(lint ⑭)·카드에 걸리지 않게. ff면 곧바로, pr이면 병합될 때 main에 닿는다
     // rebase 먼저 — lint가 main의 최신 기록(다른 FDR의 shipped 등)을 보고 판정해야 한다
     settleLocalIndexes(wt);   // markShipped의 build-index가 브랜치가 아직 추적하는 로컬 인덱스를 다시 썼다 — 버려야 rebase가 시작된다
@@ -561,6 +566,12 @@ if (process.argv.includes('--self-test')) {
       mkdirSync(join(tmp, 'src'), { recursive: true }); writeFileSync(join(tmp, 'src', 'spike.ts'), 'untracked same path');
       try { finish(tmp, p.fdr, { gates: false }); fails.push('O56 finish: 병합이 쓸 경로의 미추적 파일을 넘김'); } catch (e) { if (!/겹친다/.test(e.message)) fails.push('O56 겹침 거부 사유: ' + e.message); }
       rmSync(join(tmp, 'src', 'spike.ts')); }
+    // O72 — §1에 이름 있는 델타가 있는데 스펙 병합 흔적도 「스펙 영향 없음」도 없으면 finish(shipped로 올리기 전) 거부 · enforce_from 앞 ID면 알림만 · 「스펙 영향 없음: 사유」면 통과(아래 본 finish)
+    { const wfp = join(tmp, '.worktrees', p.fdr, FDR_DIR, p.fdr, 'fdr.md'); const keep72 = rd(wfp);
+      writeFileSync(wfp, keep72.replace(/^## 1\.[^\n]*$/m, (h) => `${h}\n\n### ADDED Requirement: 새 동작\n#### Scenario: x`)); g('add -A', join(tmp, '.worktrees', p.fdr)); g('commit -q -m delta', join(tmp, '.worktrees', p.fdr));
+      try { finish(tmp, p.fdr, { gates: false }); fails.push('O72 finish: §1 델타가 있는데 스펙 병합 없이 shipped'); } catch (e) { if (!/스펙 병합 전에는 finish하지 않는다/.test(e.message)) fails.push('O72 거부 사유: ' + e.message); }
+      if (/^status: shipped/m.test(rd(wfp))) fails.push('O72 finish: 거부했는데 기록을 shipped로 올림');
+      writeFileSync(wfp, rd(wfp) + '\n- 스펙 영향 없음: 시험 — 동작 바뀜 없음\n'); g('add -A', join(tmp, '.worktrees', p.fdr)); g('commit -q -m no-spec-impact', join(tmp, '.worktrees', p.fdr)); }
     const otherRec = join(tmp, FDR_DIR, 'FDR-260101-othersession'); mkdirSync(otherRec, { recursive: true }); writeFileSync(join(otherRec, 'fdr.md'), '다른 세션이 new-doc으로 막 만든 기록(미커밋)\n');
     // O61 — worktree의 무시 파일(.scratch 작업물)은 finish가 worktree를 지우기 전에 본 트리 .scratch/<ID>-worktree/로 옮긴다 · node_modules 같은 재생성물은 옮기지 않는다
     mkdirSync(join(tmp, '.git', 'info'), { recursive: true }); appendFileSync(join(tmp, '.git', 'info', 'exclude'), '\n.scratch/*\nnode_modules/\n');   // 시험 저장소에 템플릿과 같은 무시 규칙(worktree가 같이 쓴다)

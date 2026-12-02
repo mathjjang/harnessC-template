@@ -17,6 +17,9 @@ ids:
   scheme: date-slug          # <TYPE>-<YYMMDD>-<slug>
   # owner_from: 261117       # 담당 검사(lint ⑤) 시작일 — ID 날짜가 이 날부터인 기록은 작성 줄에 담당이 있어야 한다. 없으면 코어 기본(261117). 늦게 동기화했으면 그날로
 
+specs:
+  # enforce_from: 261203    # 스펙 병합 검사(lint ⑩ shipped · work.mjs finish) 시작일 — ID 날짜가 이 날보다 앞선 shipped FDR은 경고(report)로만 센다. 없으면 전부 gate(새 프로젝트 기본). 옛 기록이 많은 프로젝트의 이행용(O72)
+
 requirements:
   mode: monorepo             # monorepo | separate-repo (다른 조직·역할이 쓰면 separate-repo)
   path: docs/requirements
