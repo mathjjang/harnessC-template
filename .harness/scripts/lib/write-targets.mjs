@@ -125,24 +125,42 @@ export function gitConfigWrites(cmd, depth = 0) {
 
 /**
  * 원격 히스토리를 덮거나 지우는 push(O58 · AGENTS.md 「force-push · 히스토리 재작성 금지」의 집행).
- * 명령의 각 마디에서 git 호출을 풀어(감싸는 명령 · 경로로 부른 git · 따옴표 · 이어 붙인 따옴표 · `bash -c`/`eval` 문자열 · $( ) · 백틱 · `-c alias.x=…` · 저장된 별칭)
+ * 명령의 각 마디에서 git 호출을 풀어(감싸는 명령 · 경로로 부른 git · `git-push` 대시 꼴 · 따옴표 · 이어 붙인 따옴표 · `bash -c`/`eval` 문자열 · $( ) · 백틱 · `-c alias.x=…` · 저장된 별칭)
  * push · send-pack의 위험 꼴을 [{ text, why }]로 돌려준다:
- *   덮기: --force · -f(짧은 묶음 포함) · --force-with-lease · --force-if-includes · `+refspec` · --mirror
- *   지우기: --prune · 보호 브랜치를 --delete/-d · `:보호브랜치` refspec
- *   하한 끄기: push --no-verify(pre-push 훅을 건너뜀) · git -c core.hooksPath=…
+ *   덮기: --force · -f(짧은 묶음 포함) · --force-with-lease · --force-if-includes · `+refspec` · --mirror — 긴 옵션은 git처럼 **접두어**로 견준다(--mirr · --force-w · --no-verif)
+ *   지우기: --prune · 보호 브랜치 · 보호 태그(v*)를 --delete/-d · `:보호ref` refspec
+ *   하한 끄기: push --no-verify · 어느 git 명령이든 -c core.hooksPath · --config-env
+ *   설정 주입(push 꼴): -c는 허용 키(user.* · core.quotepath · color.* · advice.*)만 — remote.<x>.push=+… · remote.<x>.mirror 같은 덮기가 설정에서 온다 ·
+ *     명령 어디든 GIT_CONFIG*(COUNT · KEY_n · VALUE_n · PARAMETERS · GLOBAL · SYSTEM) · GIT_DIR · GIT_EXEC_PATH를 정하면(앞 환경 · export · set · $env:) 거부
+ *   예외 표지: 명령이 HARNESS_WORK_FINISH를 정하면 거부 — 그 표지는 work.mjs 안에서만(pre-push 예외가 에이전트 몫이 되지 않게)
  *   모름: 머리나 하위 명령이 변수($G · ${G})인데 위 꼴의 인자가 있다 — 보수적으로 위험
- * opts: { protectedRe(브랜치 이름 → 보호인가), aliases({ 이름: 값 } — 저장된 git 별칭) }
- * 한계: 스크립트 파일 안 · 변수에 담은 인자 · 별칭을 바꾸는 다른 경로 — 결과 쪽 하한은 pre-push 훅(check-push.mjs)이 실제 ref 이동으로 판정한다
+ * opts: { protectedRe(ref 이름 → 보호인가), aliases({ 이름: 값 } — 저장된 git 별칭) }
+ * 한계: 스크립트 파일 안 · 변수에 담은 인자 — 결과 쪽 하한은 pre-push 훅(check-push.mjs)이 실제 ref 이동으로 판정한다(훅을 끄는 길은 위에서 막는다)
  */
-const DEFAULT_PROTECTED = (b) => /^(refs\/heads\/)?(main|master|develop|trunk|HEAD|release\/.+)$/.test(b);
+const DEFAULT_PROTECTED = (b) => /^(refs\/heads\/)?(main|master|develop|trunk|HEAD|release\/.+)$/.test(b) || /^(refs\/tags\/)?v\d/.test(b);
 const dequote = (w) => w.replace(/\\(.)/g, '$1').replace(/["']/g, '');   // 이어 붙인 따옴표(pu"sh" · 'git')도 셸처럼 합친다
+/** push · send-pack의 긴 옵션(git push -h) — 접두어 견줌에 쓴다 */
+const PUSH_LONG = ['all', 'branches', 'mirror', 'delete', 'tags', 'dry-run', 'porcelain', 'force', 'force-with-lease', 'force-if-includes', 'recurse-submodules', 'thin', 'receive-pack', 'exec',
+  'set-upstream', 'progress', 'prune', 'no-verify', 'verify', 'follow-tags', 'signed', 'atomic', 'push-option', 'ipv4', 'ipv6', 'repo', 'quiet', 'verbose', 'no-thin', 'no-signed', 'no-atomic', 'no-force-with-lease', 'no-progress', 'stateless-rpc', 'helper-status'];
+const DANGER_LONG = { force: '원격 히스토리를 덮는다', 'force-with-lease': '원격 히스토리를 덮는다(조건부여도 덮기)', 'force-if-includes': '강제 push', mirror: '원격 ref 전체를 덮고 지운다', prune: '원격 브랜치를 지운다', 'no-verify': 'pre-push 훅(히스토리 보호 하한)을 건너뛴다' };
+/** --이름(=값 뺀) → 위험 옵션 이름(정확히 같거나 · 그 위험 옵션의 접두어면) · 안전한 다른 옵션과 정확히 같으면 null */
+function longDanger(name) {
+  if (PUSH_LONG.includes(name) && !DANGER_LONG[name]) return null;   // 정확히 안전한 옵션(--follow-tags · --no-force-with-lease …)
+  const hit = Object.keys(DANGER_LONG).filter((d) => d.startsWith(name));
+  return name.length >= 1 && hit.length ? hit.sort((x, y) => x.length - y.length)[0] : null;   // 모호해도(--f · --no-v) 위험 쪽으로 — git은 모호하면 거부하고, 아니면 그 옵션이다
+}
+const ENV_DENY = /(?:^|[\s;&|(`]|\$env:)(GIT_CONFIG(?:_COUNT|_KEY_\d+|_VALUE_\d+|_PARAMETERS|_GLOBAL|_SYSTEM|_NOSYSTEM)?|GIT_DIR|GIT_EXEC_PATH|GIT_WORK_TREE|GIT_COMMON_DIR)\s*=/i;
+const C_ALLOW = /^(user\.(name|email)|core\.quotepath|color\..+|advice\..+)$/i;
 export function forcePushes(cmd, opts = {}, depth = 0) {
   const isProtected = opts.protectedRe || DEFAULT_PROTECTED; const aliases = opts.aliases || {};
-  const out = []; const { segs, subs } = splitShell(String(cmd || '').replace(/\$\{([A-Za-z_]\w*)\}/g, (m, n) => '$' + n));   // ${G} → $G(splitShell은 { }를 경계로 읽는다)
+  const src = String(cmd || '');
+  const out = []; const { segs, subs } = splitShell(src.replace(/\$\{([A-Za-z_]\w*)\}/g, (m, n) => '$' + n));   // ${G} → $G(splitShell은 { }를 경계로 읽는다)
+  if (depth === 0 && /(?:^|[\s;&|(`]|\$env:)HARNESS_WORK_FINISH\s*=/i.test(src)) out.push({ text: src.trim().slice(0, 120), why: 'HARNESS_WORK_FINISH는 work.mjs가 자기 기록 브랜치를 다시 올릴 때만 쓰는 표지다 — 명령에서 정하지 않는다' });
   if (depth < 3) for (const sub of subs) out.push(...forcePushes(sub, opts, depth + 1));
   const WRAP = /^(env|command|exec|sudo|nohup|time|nice|builtin|xargs)$/i;
   const SHELL = /^(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd)(\.exe)?$/i;
   const isVar = (w) => /^\$(\{?[A-Za-z_]\w*\}?|\(|env:)/.test(w || '');
+  let pushSeen = false;
   for (const seg of segs) {
     const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const words = raw.map(dequote);   // 낱말 안 따옴표(alias.x="push --force")도 한 낱말
     let i = 0;
@@ -152,19 +170,19 @@ export function forcePushes(cmd, opts = {}, depth = 0) {
     if (SHELL.test(base) || head === 'eval') {
       const k = raw.findIndex((w, n) => n > i && /^(-c|-Command|\/c)$/i.test(dequote(w)));
       const inner = head === 'eval' ? raw.slice(i + 1).map(unq).join(' ') : k > 0 ? raw.slice(k + 1).map(unq).join(' ') : '';
-      if (inner && depth < 3) out.push(...forcePushes(inner, opts, depth + 1));
+      if (inner && depth < 3) { const r = forcePushes(inner, opts, depth + 1); out.push(...r); if (/push|send-pack/i.test(inner)) pushSeen = true; }
       continue;
     }
-    const headVar = isVar(raw[i]);
-    if (!/^git(\.exe)?$/i.test(base) && !headVar) continue;
-    i++; const cfg = {};
-    for (; i < words.length && words[i].startsWith('-'); i++) {   // git 전역 옵션 — -c 키=값은 모아 둔다(별칭 · hooksPath)
+    const headVar = isVar(raw[i]); const dash = base.match(/^git-(push|send-pack)(\.exe)?$/i);
+    if (!/^git(\.exe)?$/i.test(base) && !headVar && !dash) continue;
+    i++; const cfg = {}; const text = seg.trim();
+    if (!dash) for (; i < words.length && words[i].startsWith('-'); i++) {   // git 전역 옵션 — -c 키=값은 모아 둔다(별칭 · hooksPath · 허용 키)
       const w = words[i];
       if (w === '-c') { const kv = words[++i] || ''; const eq = kv.indexOf('='); cfg[(eq > 0 ? kv.slice(0, eq) : kv).toLowerCase()] = eq > 0 ? kv.slice(eq + 1) : 'true'; }
-      else if (['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'].includes(w)) i++;
+      else if (/^--config-env(=|$)/.test(w)) { out.push({ text, why: 'git --config-env — 환경 변수로 설정을 들인다(훅 끄기 · 덮기 refspec)' }); if (w === '--config-env') i++; }
+      else if (['-C', '--git-dir', '--work-tree', '--namespace', '--exec-path'].includes(w)) i++;
     }
-    let sub = words[i]; let args = words.slice(i + 1); const subVar = isVar(raw[i]);
-    const text = seg.trim();
+    let sub = dash ? dash[1].toLowerCase() : words[i]; let args = dash ? words.slice(i) : words.slice(i + 1); const subVar = !dash && isVar(raw[i]);
     if (cfg['core.hookspath'] !== undefined) out.push({ text, why: 'git -c core.hooksPath=… — 하네스 git 훅(pre-push · pre-commit)을 끈다' });
     // 별칭 — 이 명령의 -c alias.x=… 먼저, 그다음 저장된 별칭. '!'로 시작하면 셸 명령이다
     for (let n = 0; n < 3 && sub && !subVar; n++) {
@@ -173,35 +191,44 @@ export function forcePushes(cmd, opts = {}, depth = 0) {
       const aw = a.trim().split(/\s+/); sub = aw[0]; args = [...aw.slice(1), ...args];
     }
     if (!sub) continue;
+    const isPush = sub === 'push' || sub === 'send-pack';
     const danger = pushDanger(args, isProtected);
-    if (sub === 'push' || sub === 'send-pack') { for (const why of danger) out.push({ text, why }); }
+    if (isPush || subVar || headVar) {
+      if (isPush) pushSeen = true;
+      const bad = Object.keys(cfg).filter((k) => !C_ALLOW.test(k) && !/^alias\./.test(k) && k !== 'core.hookspath');
+      if (bad.length && (isPush || subVar)) out.push({ text, why: `push 꼴 명령의 git -c ${bad.join(' · ')} — 허용 키(user.* · core.quotepath · color.* · advice.*) 밖 설정은 덮기 refspec(remote.<x>.push=+…) · mirror를 들일 수 있다` });
+    }
+    if (isPush) { for (const why of danger) out.push({ text, why }); }
     else if ((headVar || subVar) && danger.some((d) => !/no-verify/.test(d))) out.push({ text, why: `머리나 하위 명령이 변수다 — ${danger[0]}로 읽힌다(보수적 판정)` });
   }
+  // 앞 환경 · export · set · $env:로 git 설정 · 저장소를 바꾸고 push(명령 어디든 — 마디가 달라도 같은 셸이다)
+  if (depth === 0 && (pushSeen || out.length)) { const m = src.match(ENV_DENY); if (m) out.push({ text: src.trim().slice(0, 120), why: `${m[1]}를 정한 명령의 push — 환경으로 git 설정(core.hooksPath · remote.<x>.push)이나 저장소를 바꿀 수 있다` }); }
   return out;
 }
 /** push 인자 → 위험 사유 목록 */
 function pushDanger(args, isProtected) {
   const why = []; const pos = []; let del = false; let positional = false;
-  const VALUED = ['-o', '--push-option', '--repo', '--receive-pack', '--exec', '--signed'];
+  const VALUED_SHORT = ['-o']; const VALUED_LONG = ['push-option', 'repo', 'receive-pack', 'exec', 'signed', 'recurse-submodules'];
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
     if (positional || !a.startsWith('-') || a === '-') { pos.push(a); continue; }
     if (a === '--') { positional = true; continue; }
-    if (VALUED.includes(a)) { k++; continue; }
-    if (/^--force(=|$)/.test(a)) why.push('push --force — 원격 히스토리를 덮는다');
-    else if (/^--force-with-lease(=|$)/.test(a)) why.push('push --force-with-lease — 원격 히스토리를 덮는다(조건부여도 덮기)');
-    else if (/^--force-if-includes(=|$)/.test(a)) why.push('push --force-if-includes — 강제 push');
-    else if (a === '--mirror') why.push('push --mirror — 원격 ref 전체를 덮고 지운다');
-    else if (a === '--prune') why.push('push --prune — 원격 브랜치를 지운다');
-    else if (a === '--delete') del = true;
-    else if (a === '--no-verify') why.push('push --no-verify — pre-push 훅(히스토리 보호 하한)을 건너뛴다');
-    else if (/^-[A-Za-z]+$/.test(a)) { if (a.includes('f')) why.push(`push ${a} — -f는 강제 push`); if (a.includes('d')) del = true; }
+    if (VALUED_SHORT.includes(a)) { k++; continue; }
+    if (a.startsWith('--')) {
+      const name = a.slice(2).split('=')[0];
+      const d = longDanger(name);
+      if (d) why.push(`push ${a} — ${d === name ? '' : `--${d}의 줄임 · `}${DANGER_LONG[d]}`);
+      else if ('delete'.startsWith(name) && name.length >= 2 && !'dry-run'.startsWith(name)) del = true;   // --de · --del … (git 접두어)
+      else if (!a.includes('=') && VALUED_LONG.some((v) => v.startsWith(name)) && name.length >= 2) k++;
+      continue;
+    }
+    if (/^-[A-Za-z]+$/.test(a)) { if (a.includes('f')) why.push(`push ${a} — -f는 강제 push`); if (a.includes('d')) del = true; }
   }
   const refspecs = pos.slice(1);   // 첫 위치 인자는 원격
   for (const r of refspecs) {
     if (r.startsWith('+')) why.push(`push ${r} — +refspec은 강제 push`);
     const dst = r.includes(':') ? r.slice(r.lastIndexOf(':') + 1) : r; const src = r.includes(':') ? r.slice(0, r.indexOf(':')) : r;
-    if ((del || (r.includes(':') && src.replace(/^\+/, '') === '')) && isProtected(dst)) why.push(`push로 보호 브랜치 ${dst}를 지운다`);
+    if ((del || (r.includes(':') && src.replace(/^\+/, '') === '')) && isProtected(dst)) why.push(`push로 보호 ref ${dst}를 지운다`);
   }
   return why;
 }
@@ -255,7 +282,21 @@ if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.ar
     ['git status && git push --force', true], ['true; git push -f', true], ['bash -c "git push --force"', true], ["sh -c 'cd x && git push -f'", true], ['eval "git push --force"', true],
     ['echo $(git push --force)', true], ['echo "`git push -f`"', true], ['env GIT_X=1 git push -f', true], ['/usr/bin/git push --force', true], ['"C:/Program Files/Git/cmd/git.exe" push -f', true],
     ['HARNESS_WORK_FINISH=1 git push --force-with-lease origin fdr/FDR-1-x', true], ['git -C /r push -f', true], ['git -c core.hooksPath=/dev/null push origin x', true], ['pwsh -Command "git push --force"', true],
+    // #37 리뷰어4 P1 — 긴 옵션 줄임(git은 모호하지 않은 접두어를 받는다)
+    ['git push --no-verif --mirr origin', true], ['git push --forc origin x', true], ['git push --force-with origin x', true], ['git push --no-ver origin x', true], ['git push --mir origin', true], ['git push --pru origin', true],
+    ['git push --del origin main', true], ['git push --force-if origin x', true],
+    // #37 리뷰어4 P1 — 설정 주입 · 훅 끄기
+    ['git -c remote.origin.push=+HEAD:main push origin', true], ['git -c remote.origin.mirror=true push origin', true], ['git -c push.default=matching push', true],
+    ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git push origin x', true], ["GIT_CONFIG_PARAMETERS=\"'core.hookspath'='x'\" git push origin x", true],
+    ['git --config-env=core.hooksPath=H push origin x', true], ['git --config-env core.hooksPath=H status', true], ['export GIT_CONFIG_COUNT=1; git push origin x', true], ['$env:GIT_CONFIG_COUNT=1; git push origin x', true],
+    ['GIT_DIR=/other/.git git push origin x', true], ['set GIT_CONFIG_PARAMETERS=x && git push', true],
+    // #37 리뷰어4 P2 — 예외 표지 · 대시 꼴 · 보호 태그
+    ['HARNESS_WORK_FINISH=1 git push origin fdr/FDR-261201-x', true], ['export HARNESS_WORK_FINISH=1', true], ['$env:HARNESS_WORK_FINISH="1"; git push', true],
+    ['git-push --force origin main', true], ['/usr/lib/git-core/git-push -f origin x', true], ['git-send-pack --force r main', true],
+    ['git push --delete origin v0.4.19', true], ['git push origin :refs/tags/v1.0', true], ['git push -d origin refs/tags/v2', true],
     // 안전 — 오탐 없음
+    ['git push --follow-tags origin x', false], ['git push --no-force-with-lease origin x', false], ['git -c user.name=t -c user.email=t@t push origin x', false], ['git -c core.quotepath=false push -u origin x', false],
+    ['GIT_CONFIG_GLOBAL=/tmp/g git commit -m x', false], ['git push --delete origin feature', false], ['git push origin v-feature', false], ['git push --dr origin x', false], ['git push --tags origin', false],
     ['git push', false], ['git push origin x', false], ['git push -u origin fdr/FDR-261201-x', false], ['git push origin --delete fdr/FDR-261201-x', false], ['git push origin :rep/old', false],
     ['git push --follow-tags origin x', false], ['git push --dry-run origin x', false], ['git push -o ci.skip origin x', false], ['git fetch --force', false], ['git checkout -f x', false], ['git clean -fd', false],
     ['echo git push --force', false], ['echo "git push --force"', false], ["grep -n 'push --force' AGENTS.md", false], ['git log --grep=force', false], ['git pull', false], ['git -c alias.p=push p origin x', false],

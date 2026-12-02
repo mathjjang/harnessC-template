@@ -112,7 +112,7 @@ export function judgeGitConfig(cmd, { root, cwd, gitCommon, home }) {
  * 결과 쪽 하한: pre-push 훅(check-push.mjs — 실제 ref 이동이 fast-forward인가 · 보호 브랜치 삭제인가)
  */
 export function judgePush(cmd, { base = 'main', aliases = {} } = {}) {
-  const isProtected = (b) => { const n = String(b).replace(/^refs\/heads\//, ''); return n === base || /^(main|master|develop|trunk|HEAD|release\/.+)$/.test(n); };
+  const isProtected = (b) => { const n = String(b).replace(/^refs\/heads\//, ''); return n === base || /^(main|master|develop|trunk|HEAD|release\/.+)$/.test(n) || /^(refs\/tags\/)?v\d/.test(n); };   // 보호 태그 v*(릴리스 · #37 P2)
   const hits = forcePushes(cmd, { protectedRe: isProtected, aliases });
   if (!hits.length) return null;
   return `원격 히스토리를 덮거나 지우는 push는 하지 않는다 — ${hits[0].why} (${hits[0].text.slice(0, 120)}). AGENTS.md 「force-push · 히스토리 재작성 금지」. rebase가 필요했다면 merge로 base를 받고 일반 push, 기록 브랜치 재push는 work.mjs finish가 한다. 꼭 필요하면 사람이 직접 (실증 O58)`;

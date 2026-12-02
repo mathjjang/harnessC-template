@@ -17,15 +17,16 @@ const RECORD = /^refs\/heads\/[a-z]+\/[A-Z]+-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*$/;  
 /** 보호 브랜치 판정 — 기본 이름 + harness.yaml work.base */
 export function protectedOf(root) {
   let base = 'main'; try { const hy = join(root, 'harness.yaml'); if (existsSync(hy)) base = parseWork(readFileSync(hy, 'utf8')).values?.base || 'main'; } catch { /* 기본 main */ }
-  return (ref) => { const n = String(ref).replace(/^refs\/heads\//, ''); return n === base || /^(main|master|develop|trunk|release\/.+)$/.test(n); };
+  return (ref) => { const r = String(ref); if (/^refs\/tags\/v\d/.test(r)) return true; if (r.startsWith('refs/tags/')) return false; const n = r.replace(/^refs\/heads\//, ''); return n === base || /^(main|master|develop|trunk|release\/.+)$/.test(n); };   // 보호 태그 refs/tags/v*(#37 P2)
 }
 /** pre-push 표준 입력 줄(<로컬 ref> <로컬 sha> <원격 ref> <원격 sha>) → 거부 사유 목록 */
 export function judgeUpdates(root, lines, env = process.env) {
   const isProtected = protectedOf(root); const out = [];
   for (const line of lines) {
     const [, lsha, rref, rsha] = String(line).trim().split(/\s+/); if (!rref) continue;
-    if (ZERO.test(lsha || '')) { if (isProtected(rref)) out.push(`보호 브랜치를 지운다: ${rref}`); continue; }
-    if (!rsha || ZERO.test(rsha)) continue;   // 새 브랜치
+    if (ZERO.test(lsha || '')) { if (isProtected(rref)) out.push(`보호 ref를 지운다: ${rref}`); continue; }
+    if (!rsha || ZERO.test(rsha)) continue;   // 새 브랜치 · 새 태그
+    if (rref.startsWith('refs/tags/')) { if (rsha !== lsha) out.push(`이미 있는 태그를 옮긴다: ${rref} ${rsha.slice(0, 7)} → ${lsha.slice(0, 7)} — 태그는 다시 쓰지 않는다`); continue; }   // 태그 덮기(#37 P2)
     if (gitTry(root, ['merge-base', '--is-ancestor', rsha, lsha], { quiet: true }).ok) continue;   // fast-forward
     if (env.HARNESS_WORK_FINISH === '1' && RECORD.test(rref) && !isProtected(rref)) continue;     // work.mjs finish — 자기 기록 브랜치 재push
     const known = gitTry(root, ['cat-file', '-e', `${rsha}^{commit}`], { quiet: true }).ok;
@@ -83,8 +84,30 @@ if (isMain && process.argv.includes('--self-test')) {
     g(a, ['push', '-q', 'origin', `${c2}:refs/heads/fdr/FDR-261201-x`]);   // 기록 브랜치 — finish 표지로 재push는 통과
     try { g(a, ['push', '-q', '--force-with-lease', 'origin', 'HEAD:refs/heads/fdr/FDR-261201-x'], { HARNESS_WORK_FINISH: '1' }); } catch (e) { fails.push('work.mjs finish 재push가 막힘: ' + String(e.stderr || e.message).split('\n')[0]); }
     if (g(bare, ['rev-parse', 'fdr/FDR-261201-x']) !== c2x) fails.push('finish 재push가 원격에 닿지 않음');
+    // #37 리뷰어4 재현 — 설정으로 들인 덮기(훅이 켜져 있으면 pre-push가 막는다) · 보호 태그
+    for (const cfgArgs of [['-c', 'remote.origin.push=+HEAD:main', 'push', '-q', 'origin'], ['-c', 'remote.origin.mirror=true', 'push', '-q', 'origin']]) {
+      let bl = false; try { g(a, cfgArgs); } catch { bl = true; }
+      if (!bl || g(bare, ['rev-parse', 'main']) !== c2) fails.push(`git ${cfgArgs.slice(0, 2).join(' ')} push가 원격 main을 덮음(pre-push를 넘음)`);
+    }
+    g(a, ['tag', 'v1.0', c2]); g(a, ['push', '-q', 'origin', 'v1.0']);   // 새 태그 — 통과
+    if (g(bare, ['rev-parse', 'v1.0']) !== c2) fails.push('새 태그 push가 막힘');
+    g(a, ['tag', '-f', 'v1.0', c2x]);
+    for (const args of [['push', '-q', '--force', 'origin', 'v1.0'], ['push', '-q', 'origin', '+refs/tags/v1.0'], ['push', '-q', '--delete', 'origin', 'v1.0'], ['push', '-q', 'origin', ':refs/tags/v1.0']]) {
+      let bl = false; try { g(a, args); } catch { bl = true; }
+      if (!bl) fails.push(`보호 태그를 바꾸는 push가 통과: git ${args.join(' ')}`);
+    }
+    if (g(bare, ['rev-parse', 'v1.0']) !== c2) fails.push('보호 태그 v1.0이 바뀌거나 지워짐');
+    // 훅을 건너뛰거나 끄는 꼴은 pre-push가 볼 수 없다 — 셸 판정(forcePushes)이 막아야 하는 리뷰어4 재현 명령 전부
+    const { forcePushes } = await import('./lib/write-targets.mjs');
+    const bypass = ['git push --no-verif --mirr origin', 'git push --no-verify -c x origin', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/nonexistent git -c remote.origin.push=+HEAD:main push origin',
+      'git push --no-verif -c remote.origin.push=+HEAD:main origin', "GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/x'\" git push origin", 'git --config-env=core.hooksPath=H push origin', 'git -c core.hooksPath=/x push -f origin',
+      'HARNESS_WORK_FINISH=1 git -c remote.origin.push=+HEAD:refs/heads/fdr/FDR-261201-x push origin', 'git-push --force origin main', 'git push --delete origin v0.4.19'];
+    for (const c of bypass) if (!forcePushes(c).length) fails.push(`셸 판정이 훅 우회 꼴을 넘김: ${c}`);
+    // 그 우회가 정말 하한을 넘는다는 것(셸 판정이 유일한 선임) — --no-verify 줄임이면 pre-push 없이 덮인다(이 시험의 임시 원격에서만)
+    { let ran = true; try { g(a, ['push', '-q', '--no-verif', '--force', 'origin', 'HEAD:refs/heads/scratch-bypass']); g(a, ['push', '-q', '--no-verif', '--force', 'origin', `${c2}:refs/heads/scratch-bypass`]); } catch { ran = false; }
+      if (!ran) fails.push('기대와 다름: --no-verif 줄임이 pre-push를 건너뛰지 않았다(시험 전제 확인 실패)'); }
   } catch (e) { fails.push('예외 ' + String(e.stderr || e.message).split('\n')[0]); }
   rmSync(t, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (ref 판정 13 — ff · 새 브랜치 · 덮기 · 보호 브랜치 삭제(work.base · release/*) · finish 예외와 그 한계 · 원격 커밋 없음 / 실제 push 6 — 일반 통과 · --force · +refspec · 보호 삭제 거부 · finish 재push 통과)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (ref 판정 13 — ff · 새 브랜치 · 덮기 · 보호 브랜치 삭제(work.base · release/*) · finish 예외와 그 한계 · 원격 커밋 없음 / 실제 push 14 — 일반 통과 · --force · +refspec · 보호 삭제 거부 · finish 재push 통과 · -c remote.push · -c mirror · 새 태그 통과 · 보호 태그 4 / 훅 우회 재현 10 — 셸 판정 거부 · --no-verif가 하한을 넘는다는 전제 확인)');
   process.exit(fails.length ? 1 : 0);
 }

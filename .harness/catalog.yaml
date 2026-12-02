@@ -59,7 +59,7 @@ tools:
     command: (PreToolUse 훅) node .claude/hooks/guard-scratch.mjs
     enforcement: gate
     self_test: node .claude/hooks/guard-scratch.mjs --self-test
-    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부 · 이 저장소 안 · 전역 git config 쓰기 거부(ADR-261201-dogfood-gate-fixes 결정 6 · 실증 O45 — 시험 clone · -f · git -c 허용) · 원격 히스토리를 덮거나 지우는 push 거부(AGENTS.md 「force-push · 히스토리 재작성 금지」 · 실증 O58 — --force · -f · --force-with-lease · --force-if-includes · +refspec · --mirror · --prune · 보호 브랜치 --delete · :refspec · push --no-verify · git -c core.hooksPath · 감싸기 · 따옴표 · 변수 · -c alias · 저장된 별칭 · bash -c · && 뒤 · 판정 lib/write-targets.mjs forcePushes · 모든 런타임은 hook-adapter가 같은 판정)
+    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부 · 이 저장소 안 · 전역 git config 쓰기 거부(ADR-261201-dogfood-gate-fixes 결정 6 · 실증 O45 — 시험 clone · -f · git -c 허용) · 원격 히스토리를 덮거나 지우는 push 거부(AGENTS.md 「force-push · 히스토리 재작성 금지」 · 실증 O58 — --force · -f · --force-with-lease · --force-if-includes · +refspec · --mirror · --prune · 보호 브랜치 · 보호 태그(v*) --delete · :refspec · push --no-verify · 긴 옵션은 git처럼 접두어로(--no-verif · --mirr) · git -c core.hooksPath · --config-env · push 꼴의 -c는 허용 키만(remote.<x>.push · mirror 주입 거부) · 명령이 GIT_CONFIG* · GIT_DIR을 정하는 push · 명령이 HARNESS_WORK_FINISH를 정함 · git-push 대시 꼴 · 감싸기 · 따옴표 · 변수 · -c alias · 저장된 별칭 · bash -c · && 뒤 · 판정 lib/write-targets.mjs forcePushes · 모든 런타임은 hook-adapter가 같은 판정 · 훅을 끄는 길을 막는 것은 이 셸 판정뿐이다 — #37 리뷰어4)
     backstop: check-clutter.mjs(pre-commit · CI ⑥) · lint ⑬(docs·rules 고정 폴더) · check-push.mjs(pre-push — force push)
   - name: guard-reference.mjs
     status: active
@@ -186,7 +186,7 @@ tools:
     command: (pre-push) node .harness/scripts/check-push.mjs
     enforcement: gate
     self_test: node .harness/scripts/check-push.mjs --self-test
-    rule: AGENTS.md 「force-push · 히스토리 재작성 금지」의 결과 쪽 하한(실증 O58) — 명령 글자가 아니라 실제 ref 이동으로: fast-forward가 아닌 push · 보호 브랜치(main · master · develop · trunk · release/* · work.base) 삭제 거부. 예외는 work.mjs finish의 자기 기록 브랜치 재push(HARNESS_WORK_FINISH=1 · 보호 브랜치 아님)뿐. 원격 커밋이 로컬에 없으면 거부(fetch 뒤 merge). 한계: core.hooksPath가 꺼진 클론 · --no-verify(셸 판정이 거부) · 서버 쪽 보호는 저장소 설정(work.mjs protect)
+    rule: AGENTS.md 「force-push · 히스토리 재작성 금지」의 결과 쪽 하한(실증 O58) — 명령 글자가 아니라 실제 ref 이동으로: fast-forward가 아닌 push · 보호 브랜치(main · master · develop · trunk · release/* · work.base) · 보호 태그(refs/tags/v*) 삭제 · 이미 있는 태그 옮기기 거부. 예외는 work.mjs finish의 자기 기록 브랜치 재push(HARNESS_WORK_FINISH=1 · 보호 브랜치 아님)뿐 — 에이전트가 표지를 붙이는 명령은 셸 판정이 거부. 원격 커밋이 로컬에 없으면 거부(fetch 뒤 merge). 한계: 훅을 건너뛰거나 끄는 꼴(--no-verify와 그 줄임 · core.hooksPath를 바꾸는 -c · GIT_CONFIG* 환경 · --config-env)은 이 훅이 볼 수 없다 — 셸 판정이 유일한 선 · core.hooksPath가 꺼진 클론 · 훅 본체가 작업 트리 파일(.harness/scripts/check-push.mjs)이라 쓰기 훅이 없는 런타임은 파일을 바꿔 하한을 끌 수 있다(pre-commit과 같은 한계) · 서버 쪽 보호는 저장소 설정(work.mjs protect)
   - name: pre-commit
     status: active
     command: git config core.hooksPath .harness/scripts/git-hooks
