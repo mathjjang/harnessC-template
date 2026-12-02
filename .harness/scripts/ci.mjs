@@ -235,7 +235,9 @@ export function commitHistory(root, ranges, bases) {
   showAt.fromBase = (atSha, headSha, path) => okBases.some((b) => {
     const key = `${atSha} ${b}`; if (!mbCache.has(key)) { const r = gx(['merge-base', atSha, b], root); mbCache.set(key, r.ok ? r.out.trim() : ''); }
     const mb = mbCache.get(key); if (!mb) return false;
-    const bb = showAt.blob(b, path); return showAt.blob(mb, path) !== bb && showAt.blob(headSha, path) === bb;
+    // 판정 커밋도 그 경로를 바꿨으면(판정 blob ≠ merge-base blob) 브랜치와 base가 둘 다 바꾼 경로다 — 결과가 base 쪽이면 리뷰된 변경을 버린 것(충돌을 --theirs로 풂 · #47 리뷰 P2)
+    const mbb = showAt.blob(mb, path); const bb = showAt.blob(b, path);
+    return mbb !== bb && showAt.blob(headSha, path) === bb && showAt.blob(atSha, path) === mbb;
   });
   return { commits, showAt };
 }
@@ -596,6 +598,11 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
         if (!AV4()) fails.push('#47 재확인 3 판정 뒤 새 파일을 지워 base 상태(없음)로 만들었는데 통과');
         G4(['reset', '-q', '--hard', v]); G4(['switch', '-q', 'main']); W4('src/a/c.ts', 'main-change\n'); G4(['commit', '-q', '-am', 'main-c']); G4(['switch', '-q', 'fdr/FDR-260101-ok']); G4(['merge', '-q', '--no-edit', 'main']);
         if (AV4()) fails.push('#47 재확인 3 진짜 main 변경(merge-base 뒤 base가 바꾼 경로)을 받았는데 판정 뒤 변경으로 봄');
+        // #47 리뷰 P2 — main이 리뷰된 파일(a.ts)의 같은 줄을 바꾸고, 판정 뒤 merge 충돌을 --theirs(main 쪽)로 풀어 리뷰된 변경을 버림 → 판정 뒤 변경
+        G4(['reset', '-q', '--hard', v]); G4(['switch', '-q', 'main']); W4('src/a/a.ts', 'main-a\n'); G4(['commit', '-q', '-am', 'main-a']); G4(['switch', '-q', 'fdr/FDR-260101-ok']);
+        try { G4(['merge', '-q', '--no-edit', 'main']); } catch { G4(['checkout', '--theirs', '--', 'src/a/a.ts']); G4(['add', '--', 'src/a/a.ts']); G4(['commit', '-q', '--no-edit']); }
+        if (readFileSync(join(g4, 'src/a/a.ts'), 'utf8').trim() !== 'main-a') fails.push('#47 P2 시험 준비: --theirs로 풀리지 않음');
+        if (!AV4()) fails.push('#47 P2 판정 뒤 merge 충돌을 --theirs로 풀어 리뷰된 변경(a.ts)을 버렸는데 통과');
       } catch (e) { fails.push('#47 재확인 3 시험 예외 ' + String(e.stderr || e.message).split('\n')[0]); } finally { rmSync(g4, { recursive: true, force: true }); } }
     // N1·r3 R3-2 — run의 연결부(prCheck)가 base 쪽 harness.yaml을 읽는다: head만 등재한 pyproject.toml은 scope 밖, base에 등재된 뒤에는 면제
     const g2 = mkdtempSync(join(tmpdir(), 'ci-git2-')); const g2x = (cmd) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: g2, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });   // shell-ok: self-test 임시 저장소 · 고정 값
