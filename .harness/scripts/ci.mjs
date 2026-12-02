@@ -268,7 +268,7 @@ export function run(root = ROOT, { base = '', head = '' } = {}) {
   if (existsSync(join(root, 'init.mjs'))) {   // 템플릿 저장소 — 코어 전 self-test
     const fails = [];
     for (const f of [join(root, 'init.mjs'), ...['.harness/scripts', '.harness/scripts/lib'].flatMap((d) => readdirSync(join(root, d)).filter((n) => n.endsWith('.mjs')).map((n) => join(root, d, n))), ...readdirSync(join(root, '.claude', 'hooks')).filter((n) => /^guard-.*\.mjs$/.test(n)).map((n) => join(root, '.claude', 'hooks', n))]) {
-      if (/ci\.mjs$/.test(f)) continue;
+      // ci.mjs 자신도 — 예전엔 건너뛰어 ⑧ 고정물(O67 · O68 · #47)이 PR CI에서 돌지 않았다(#47 재확인 4). self-test는 run()을 부르지 않으니 재귀 없음
       const r = nd([f, '--self-test']); if (!r.ok) fails.push(`${f.replace(root, '').replace(/\\/g, '/')}: ${r.out.split('\n').pop()}`);
     }
     step('코어 self-test', { ok: !fails.length, out: fails.join('\n') });
