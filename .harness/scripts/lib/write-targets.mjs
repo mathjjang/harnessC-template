@@ -289,6 +289,14 @@ export function gitMentions(cmd) {
 }
 /** 실행만 하는 프로그램 · 스크립트 경로 — 마디 머리(경로로 부른 프로그램)와 인터프리터(node · python · deno · bun · bash · sh · pwsh -File · ruby · perl)의 첫 위치 인자.
  *  쓰기 대상이 아니다(#40 후속 오탐 — `node .git/agentteam/bin/team.mjs inbox 2>&1`이 git 폴더 쓰기로 거부됐다: 팀 도구가 저장소 .git 안에 산다) */
+/** 따옴표 친 구분자 heredoc(<<'EOF' · <<"EOF")의 본문을 뺀다 — 셸이 본문을 펼치지 않으니($( ) · 백틱 · .git 글자는 문서 내용일 뿐) 판정에서 뺀다(#40 후속 오탐 — 마크다운 `코드`가 명령 치환으로 읽혀 문서 쓰기가 거부됐다).
+ *  단 본문을 셸 · 인터프리터가 실행하는 꼴(bash <<'EOF' · node <<'EOF' …)은 남긴다. 따옴표 없는 <<EOF 본문은 셸이 펼치니 그대로 둔다 */
+export function stripQuotedHeredocs(cmd) {
+  return String(cmd || '').replace(/^([^\n]*?)<<-?[ \t]*(['"])([A-Za-z_][\w-]*)\2([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/gm, (m, before, q, tag, after, body) => {
+    if (/(^|[\s;&|(])(bash|sh|zsh|dash|ksh|pwsh|powershell|node|python[0-9.]*|perl|ruby|deno|bun|eval|source|\.|xargs)(\.exe)?(\s|$)/i.test(before)) return m;
+    return `${before}<<${q}${tag}${q}${after}\n${tag}`;
+  });
+}
 export function execScripts(cmd) {
   const out = []; const { segs, subs } = splitShell(String(cmd || ''));
   for (const s of subs) out.push(...execScripts(s));

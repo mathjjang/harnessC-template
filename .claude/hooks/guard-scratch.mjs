@@ -15,7 +15,7 @@ import { git as runGit, gitPaths, runResult } from '../../.harness/scripts/lib/r
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter, gitOutputTargets } from '../../.harness/scripts/lib/write-targets.mjs';
+import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs } from '../../.harness/scripts/lib/write-targets.mjs';
 import { CORE_PATHS } from '../../.harness/scripts/lib/core-files.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
@@ -224,6 +224,7 @@ export function judgeGitInternal(cmd, { root, cwd, gitCommon, home, env = proces
   // 판정은 쓰기 「도구」가 아니라 쓰기 「대상 경로」로(#40 리뷰어9 — 도구 이름 목록 쫓기는 끝이 없다):
   //  ① 리다이렉션 · tee · 쓰기 동사 · 인터프리터 안 경로의 대상을 작업 폴더와 명령 안 cd · pushd · Set-Location 대상(누적) 모두에서 풀어, 이 저장소 git 폴더 · 전역 설정이면 동사와 상관없이 거부
   //  ② 쓰기 요소가 있는 명령에 .git 경로가 나오고 그것이 이 저장소 안으로 풀리거나 못 풀리면(변수 · 치환) 보수 거부 — `cd .git && printf … >> config`
+  cmd = stripQuotedHeredocs(cmd);
   const writes = hasWriter(cmd);
   // ③ 마지막 판 규칙(#40 리뷰): 쓰기 요소가 있는 명령에서 cd 대상이나 쓰기 대상을 정적으로 못 풀면(명령 치환 · 글롭 · 변수 · 이스케이프) 무조건 거부 — 이름 목록을 쫓지 않는다.
   //    풀 수 있는 것: ~ · $HOME · %USERPROFILE% · $PWD · $(pwd) · $(git rev-parse --show-toplevel) · $null · /dev/null
@@ -358,6 +359,17 @@ if (process.argv.includes('--self-test')) {
     ['npm test > .scratch/test-$(date +%F).log', null], ['npm test > logs/$(date +%F/../x).log', 'deny'], ['for f in a b; do echo x > .scratch/$f.log; done', null], ['for f in config x; do echo x > .git/$f; done', 'deny'], ['for f in $(ls); do echo x > $f; done', 'deny'],
   ];
   for (const [c, want] of fcases2) { const got = judgeGitInternal(c, gctxE) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL #40 후속 ${c}: want ${want} got ${got} (${judgeGitInternal(c, gctxE)})`); } }
+  // (cd 대상은 누적해 모두 본다 — env -C는 그 명령만 옮기지만 보수적으로 같은 셈)
+  // #40 후속 2 — 따옴표 heredoc 본문 · 읽기 검사 · 변이 보강(2>&1만 · 다시 정한 환경 변수만 · Push-Location만 잡는 꼴)
+  const fcases3 = [
+    ["cat > docs/x.md <<'EOF'\n본문의 `코드` · $(x) · .git/config 글자\nEOF", null], ['cat > docs/x.md <<"EOF"\n`a` $(b)\nEOF', null], ["cat > docs/x.md <<EOF\n$(echo x > .git/config)\nEOF", 'deny'],
+    ["bash <<'EOF'\necho x > .git/config\nEOF", 'deny'], ["cat > .git/config <<'EOF'\nx\nEOF", 'deny'],
+    ['[ -f .git/index.lock ]', null], ['[ -f .git/index.lock ] && echo locked', null], ['test -f .git/index.lock || echo none', null], ['ls .git 2>&1', null], ['cat .git/HEAD 2>/dev/null', null],
+    ['TEMP=x; echo y > $TEMP/out.txt', 'deny'], ['export TEMP=x; echo y > $TEMP/out.txt', 'deny'],
+  ];
+  for (const [c, want] of fcases3) { const got = judgeGitInternal(c, gctxE) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL #40 후속 2 ${JSON.stringify(c)}: want ${want} got ${got} (${judgeGitInternal(c, gctxE)})`); } }
+  { const bctx2 = { ...gctxE, root: resolve('/srv/wt'), cwd: resolve('/srv/wt'), gitCommon: resolve('/srv/r.git') }; const B = resolve('/srv/r.git').replace(/\\/g, '/');
+    for (const [c, want] of [[`Push-Location ${B}; ac config x`, 'deny'], [`env -C ${B} sh -c "true"; sc config x`, 'deny']]) { const got = judgeGitInternal(c, bctx2) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL #40 후속 2 common dir ${c}: want ${want} got ${got}`); } } }
   for (const [c, want] of tcases) { const got = judgeGitInternal(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 폴더 쓰기 대상 ${c}: want ${want} got ${got}`); } }
   // 「.git」 글자가 없는 git 폴더(common dir이 r.git) — 보수 규칙이 못 보고 쓰기 대상 경로 풀기(cd 추적 · 동사 대상)만 잡는다
   { const bctx = { ...gctx, root: resolve('/srv/wt'), cwd: resolve('/srv/wt'), gitCommon: resolve('/srv/r.git') }; const B = resolve('/srv/r.git').replace(/\\/g, '/');
@@ -406,7 +418,7 @@ if (process.argv.includes('--self-test')) {
       if (!defaultCoreDiffers(tg, 'no-such-rev', tg)) { fail++; console.error('FAIL defaultCoreDiffers 없는 판을 같다고 봄(fail-closed가 아님)'); } } catch (e) { fail++; console.error('FAIL defaultCoreDiffers 예외 ' + e.message); } rmSync(tg, { recursive: true, force: true }); }
   for (const [c, want] of rcases) { const got = judgeGitOutput(c, gctxR) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 되돌리기 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxR)})`); } }
   for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctx)})`); } }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · #40 후속 ${fcases2.length} · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 12)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · #40 후속 ${fcases2.length + fcases3.length + 2} · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 12)`);
   process.exit(fail ? 1 : 0);
 }
 
@@ -421,6 +433,7 @@ const ti = input.tool_input || {};
 let reason = null;
 if (/^(Write|Edit|NotebookEdit)$/.test(tool)) reason = judge(ti.file_path || ti.notebook_path, ctx);
 else if (tool === 'Bash' || tool === 'PowerShell') {   // PowerShell 도구도 같은 판정(O45 — settings matcher에 PowerShell)
+  ti.command = stripQuotedHeredocs(ti.command);   // 따옴표 친 heredoc 본문은 셸이 펼치지 않는다(#40 후속 오탐)
   reason = judgeGitConfig(ti.command, ctx);
   if (!reason && /git|\$/i.test(String(ti.command || ''))) {   // O58 force push — git이나 변수가 든 명령만(저장된 별칭 git pf까지 보려고 별칭을 읽는다)
     let base = 'main'; try { base = parseWork(existsSync(resolve(root, 'harness.yaml')) ? readFileSync(resolve(root, 'harness.yaml'), 'utf8') : '').values?.base || 'main'; } catch { /* 기본 main */ }
