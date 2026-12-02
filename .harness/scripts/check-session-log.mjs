@@ -4,7 +4,7 @@
 // 차단하지 않는다(exit 0 + systemMessage). 강제 등급: report.
 import { existsSync, readFileSync } from 'node:fs';
 import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
-import { git as runGit } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { git as runGit, gitPaths } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RECORD_PATH_RE } from './lib/records.mjs';
@@ -45,7 +45,7 @@ if (DIRECT && process.argv.includes('--self-test')) {
 // Stop 훅 본체 — 직접 실행할 때만(work.mjs finish가 findMissing을 가져다 쓴다)
 if (DIRECT && !process.argv.includes('--self-test')) {
   let changed = [];
-  try { changed = runGit(ROOT, ['-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all'], { raw: true }).split('\n').map((l) => l.slice(3).trim()).filter(Boolean); } catch { /* git 없음 */ }
+  try { { const e = gitPaths(ROOT, ['status', '--porcelain', '--untracked-files=all']); changed = []; for (let i = 0; i < e.length; i++) { changed.push(e[i].slice(3)); if (/^[RC]/.test(e[i])) i++; } }   /* -z(O57) — 이동 · 복사는 옛 경로가 다음 칸 */ } catch { /* git 없음 */ }
   const missing = findMissing(ROOT, changed);
   if (missing.length) console.log(JSON.stringify({ systemMessage: `세션 로그 미기록: ${missing.join(', ')} — session-log.md에 오늘 행(완료·가설·미결·재개점)을 남기라 (.harness/HARNESS.md §8)` }));
   process.exit(0);
