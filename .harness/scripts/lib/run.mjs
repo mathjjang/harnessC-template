@@ -81,7 +81,7 @@ if (process.argv[1] && /(^|[\\/])run\.mjs$/i.test(process.argv[1]) && process.ar
     const names = ['a $(mkdir pwn1).txt', 'b `mkdir pwn2`.txt', 'c;mkdir pwn3;.txt', "d'q' x.txt", 'e&mkdir pwn5&.txt', ...(process.platform === 'win32' ? [] : ['f"$(mkdir pwn4)".txt'])];
     for (const n of names) writeFileSync(join(t, n), n);
     git(t, ['add', '--', ...names]); git(t, ['commit', '-q', '-m', 'msg "$(mkdir pwn6)" `mkdir pwn7`; mkdir pwn8']);
-    const listed = git(t, ['-c', 'core.quotepath=false', 'ls-files']).split('\n');
+    const listed = git(t, ['ls-files', '-z'], { raw: true }).split('\0').filter(Boolean);   // -z: 따옴표 · 탈출 없이(리눅스 git은 " 든 이름을 C 꼴로 감싼다 — quotepath=false여도 · CI 46774522198)
     if (!names.every((n) => listed.includes(n))) fails.push('메타 문자 이름이 그대로 넘어가지 않음: ' + listed.join(' | '));
     if (git(t, ['log', '-1', '--format=%s']) !== 'msg "$(mkdir pwn6)" `mkdir pwn7`; mkdir pwn8') fails.push('커밋 메시지가 그대로 남지 않음');
     if (git(t, ['show', `HEAD:${names[0]}`]) !== names[0]) fails.push('show <sha>:<메타 문자 경로> 실패');
