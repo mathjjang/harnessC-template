@@ -41,7 +41,13 @@ export const hasText = (t) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(t.replace(/[\p{Defa
 function parseReview(raw, std) {
   const text = std ? raw : ((raw.split(/^## 5\. Review[^\n]*$/m)[1] || '').split(/^## /m)[0]);
   // 재리뷰 라운드를 §5에 누적해 적으면 판정 줄 · 리뷰어 줄이 여럿이다 — 마지막(가장 새) 것을 읽는다(O67 — 첫 줄 옛 「재작업」을 읽어 마지막 통과를 인정하지 않았다)
-  const verdictLine = text.split('\n').filter((l) => /^\s*-\s*(판정[:：]\s*)?(통과|재작업|조건부)/.test(l) && !/통과\s*\|/.test(l)).pop() || '';
+  // 판정 줄(#47 리뷰 P1 — 「- 통과한 시험: …」 · 「- 재작업 고침: …」 같은 목록 줄을 판정으로 읽어 마지막 재작업 뒤 통과로 열렸다):
+  //   lite는 「- 판정:」 키 줄만 · standard는 「## 1. 판정」 절 안의 줄(양식이 키 없이 「- 통과 | …」)에서 다른 키(「낱말: 」)가 없는 줄만 —
+  //   값의 첫 낱말이 통과 · 재작업 · 조건부(뒤에 글자가 붙지 않음)이고 마지막 줄
+  const V = '(통과|재작업|조건부)(?![가-힣A-Za-z0-9_])';
+  const keyed = new RegExp(`^\\s*-\\s*판정\\s*[:：]\\s*${V}`); const bare = new RegExp(`^\\s*-\\s*${V}`);
+  const sec1 = std ? ((text.split(/^## 1\.[^\n]*$/m)[1] || '').split(/^## /m)[0]) : '';
+  const verdictLine = (std ? sec1 : text).split('\n').filter((l) => (keyed.test(l) || (std && bare.test(l) && !/^\s*-\s*[^:：()|]{1,30}[:：]/.test(l))) && !/통과\s*\|/.test(l)).pop() || '';
   const reviewerLine = ([...text.matchAll(/리뷰어\(모델\)[:：][^\S\n]*([^\n]*)/g)].map((m) => m[1].trim()).filter(Boolean).pop() || '');   // 줄 끝을 넘지 않는다 — 칸이 비면 다음 줄을 리뷰어로 읽지 않게
   const reviewer = reviewerLine.split('·')[0].trim();
   return { text, verdictLine, reviewer, reviewerLine };
@@ -259,7 +265,29 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     // O67 — §5에 재리뷰 라운드를 누적해 적으면 마지막 판정 줄 · 리뷰어 줄을 읽는다(첫 줄 옛 재작업을 읽던 막힘) · 거꾸로 마지막이 재작업이면 막는다
     { const rounds = (id, a, b) => w(`docs/features/${id}/fdr.md`, `---\nid: ${id}\nstatus: shipped\nrisk: low\nscope: [src/a/**]\n---\n\n# ${id}\n\n- 작성: dev(a) · 2026-01-01\n\n## 5. Review (접점 ②)\n\n### 1차\n- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: ${a}\n\n### 2차(재리뷰)\n- 리뷰어(모델): reviewer(c) · 2026-01-03\n- 판정: ${b}\n- 판정 기준: abc1234\n\n## 세션 로그\n`);
       rounds('FDR-260101-o67a', '재작업 — 오류 처리 없음', '통과'); if (PR('FDR-260101-o67a').length) fails.push('O67 누적 라운드 — 마지막 통과를 인정하지 않음: ' + PR('FDR-260101-o67a').join(' | '));
-      rounds('FDR-260101-o67b', '통과', '재작업 — 회귀'); if (!PR('FDR-260101-o67b').some((x) => /재작업/.test(x))) fails.push('O67 누적 라운드 — 마지막 재작업을 놓침'); }
+      rounds('FDR-260101-o67b', '통과', '재작업 — 회귀');
+      // #47 리뷰 P1 — 「- 판정: 재작업」 뒤 「- 통과한 시험: …」 목록 줄 → 재작업 / git-safe-all 실제 §5(판정 통과 뒤 「- 재작업 고침: …」 · 라운드 이력) → 통과 / 「판정: 통과한 …」 → 판정 없음
+      const s5 = (id, body) => w(`docs/features/${id}/fdr.md`, `---\nid: ${id}\nstatus: shipped\nrisk: low\nscope: [src/a/**]\n---\n\n# ${id}\n\n- 작성: dev(a) · 2026-01-01\n\n## 5. Review (접점 ②)\n\n${body}\n## 6. 다음\n`);
+      s5('FDR-260101-p1a', '- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: 재작업 — 오류 처리 없음\n- 통과한 시험: 단위 12\n');
+      if (!PR('FDR-260101-p1a').some((x) => /재작업/.test(x))) fails.push('#47 P1 판정 재작업 뒤 「- 통과한 시험」 목록 줄을 판정으로 읽음');
+      s5('FDR-260101-p1b', [
+        '- 리뷰어(모델): 리뷰 세션 f15e5d66 (claude-opus-5-5) · 메모: 서브에이전트 아님 · 최종 원문 `evidence/review/review-f15e5d66-3.md`',
+        '- 독립성 한계(서브에이전트면 필수 — 같은 모델·구현자가 띄움 · 지시문 `evidence/review/brief*.md` · 보고 원문 `report*.md`)',
+        '- 판정: 통과', '- 판정 기준: ad99b7d',
+        '- 판정 기준 재확인: 리뷰어가 원문 `review-f15e5d66-3.md` 끝 절에 적음(ad99b7d 뒤 브랜치 쪽 제품 변경 0 · main merge만)',
+        '- 재리뷰 3 결과: P2-1(서명 검증 · %G · pretty 별칭) 닫힘 · P3(COUNT · 셸 목록) 닫힘',
+        '- 라운드 이력(구현자가 형식만 정리 — 내용은 리뷰어 원문 그대로 · 마지막 판정만 위 두 줄):',
+        '  - 1차(기준 커밋 8af3846) 재작업 — 원문 `evidence/review/review-f15e5d66.md` · 차단 결함: P1',
+        '  - 2차(차분 8af3846..882aaf2 · 기준 커밋 882aaf2) 조건부 — 원문 `evidence/review/review-f15e5d66-2.md` · 조건: 읽기 셸',
+        '  - 3차(차분 882aaf2..ad99b7d) 통과 — 위 판정 줄',
+        '- 사람 사인오프(risk high): 이 저장소 꺼짐(high_signoff false)',
+        '- 재작업 고침: 882aaf2(1차 P1 · P2) · ad99b7d(2차 조건 · P3)',
+        '- 종결: shipped(사람 대기: ) | closed(스펙 병합: )', ''].join('\n'));
+      if (PR('FDR-260101-p1b').some((x) => /재작업|판정 없음/.test(x))) fails.push('#47 P1 git-safe-all 실제 §5를 통과로 읽지 않음: ' + PR('FDR-260101-p1b').join(' | '));
+      s5('FDR-260101-p1d', '- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: 재작업 — 회귀\n- 통과 — 단위 시험 12(목록 줄 · 판정 키 없음)\n');
+      if (!PR('FDR-260101-p1d').some((x) => /재작업/.test(x))) fails.push('#47 P1 lite에서 판정 키 없는 「- 통과 — …」 목록 줄을 판정으로 읽음');
+      s5('FDR-260101-p1c','- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: 통과한 것 없음\n');
+      if (!PR('FDR-260101-p1c').some((x) => /판정 없음/.test(x))) fails.push('#47 P1 「판정: 통과한 …」을 통과로 읽음'); if (!PR('FDR-260101-o67b').some((x) => /재작업/.test(x))) fails.push('O67 누적 라운드 — 마지막 재작업을 놓침'); }
     lite('FDR-260101-self', { verdict: '통과', reviewer: 'dev(a)' }); if (!PR('FDR-260101-self').some((x) => /자기 검증자/.test(x))) fails.push('자기 리뷰 미차단');
     // O59 — 같은 모델의 다른 세션 · 서브에이전트는 다른 검증자(줄 전체로) / 같은 세션 ID · 구분 표지 없음은 같다 / 메시지에 예시
     { const M = 'Claude Code (claude-opus-5-5)';
