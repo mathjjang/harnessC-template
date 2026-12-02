@@ -211,14 +211,14 @@ export function runActions(root, d, { remote = false, actions = true } = {}) {
 }
 
 /** 전체 흐름 — 반환 { answers, derived, adr, tierSource } */
-export async function setup(root, raw, { agent, reconfigure = false, remote = false, actions = true } = {}) {
+export async function setup(root, raw, { agent, reconfigure = false, remote = false, actions = true, prior: priorIn } = {}) {   // prior: 템플릿 적용 전에 읽은 직전 답(init이 넘김 — O71)
   const previous = reconfigure ? readSetup(root) : null;
   if (reconfigure && !previous) throw new Error('재설정할 이전 답이 없다(harness.yaml setup 블록) — 처음이면 --reconfigure 없이');
   const { answers, problems } = normalize({ ...(previous || {}), ...raw });
   if (problems.length) throw new Error('답이 올바르지 않다:\n- ' + problems.join('\n- '));
   const d = derive(answers);
   // O71 — 같은 답으로 다시 돌리면(익스텐션 /init 「다시 시도」 · 중간 실패 뒤 재실행) 설정 ADR을 하나 더 만들지 않는다: harness.yaml setup 블록(직전 답)과 같고 ADR이 있으면 그대로
-  const prior = reconfigure ? null : readSetup(root);
+  const prior = reconfigure ? null : priorIn !== undefined ? priorIn : readSetup(root);
   const same = !!prior && QUESTIONS.every((q) => String(prior[q.key] ?? '') === String(answers[q.key] ?? ''));
   const tierSource = await ensureTierTemplates(root, d.tier);
   applyConfig(root, answers, d);

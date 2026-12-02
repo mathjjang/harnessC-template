@@ -164,23 +164,30 @@ async function selfTest() {
   try {
     const { execFileSync } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'selftest-shell.mjs')).href);
     const { createHash } = await import('node:crypto');
-    const fresh = (nm) => { const d = join(ROOT, nm); rmSync(d, { recursive: true, force: true }); mkdirSync(d); for (const name of readdirSync(ROOT)) if (!['.git', 'node_modules', '.scratch', 'mockup-template'].includes(name) && !name.startsWith('.init-selftest')) cpSync(join(ROOT, name), join(d, name), { recursive: true }); writeFileSync(join(d, '.scratch-answers.json'), JSON.stringify({ name: 'qa-proj', concurrent: 3, ui: 'none', duration_months: 4 })); return d; };
-    const initIn = (d, args, env = {}) => { try { execFileSync(process.execPath, ['init.mjs', '--answers', '.scratch-answers.json', '--no-actions', '--agent', 'init-selftest', '--owner', 'st', ...args], { cwd: d, stdio: 'ignore', env: { ...process.env, ...env } }); return true; } catch { return false; } };
+    const S = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'setup.mjs')).href);
+    const fresh = (nm, ans) => { const d = join(ROOT, nm); rmSync(d, { recursive: true, force: true }); mkdirSync(d); for (const name of readdirSync(ROOT)) if (!['.git', 'node_modules', '.scratch', 'mockup-template'].includes(name) && !name.startsWith('.init-selftest')) cpSync(join(ROOT, name), join(d, name), { recursive: true }); writeFileSync(join(d, '.scratch-answers.json'), JSON.stringify(ans)); return d; };
+    const initIn = (d, args) => { try { execFileSync(process.execPath, ['init.mjs', '--answers', '.scratch-answers.json', '--no-actions', '--agent', 'init-selftest', '--owner', 'st', ...args], { cwd: d, stdio: 'ignore' }); return true; } catch { return false; } };
     const snap = (d) => { const m = new Map(); for (const f of walk(d, [], d)) m.set(relative(d, f).replaceAll(sep, '/'), createHash('sha1').update(readFileSync(f)).digest('hex')); return m; };
     const diff = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k));
-    const t3 = fresh('.init-selftest-o71a');
-    if (!initIn(t3, [])) fails.push('O71 첫 init 실패');
-    const s1 = snap(t3);
-    if (!initIn(t3, [])) fails.push('O71 같은 답 두 번째 init 실패');
-    const d1 = diff(s1, snap(t3)); if (d1.length) fails.push(`O71 같은 답 두 번 — 파일 차이 ${d1.length}: ${d1.slice(0, 4).join(', ')}`);
-    if (readdirSync(join(t3, 'docs', 'decisions')).filter((f) => /project-setup/.test(f)).length !== 1) fails.push('O71 같은 답 두 번 — 설정 ADR이 하나가 아님');
-    rmSync(t3, { recursive: true, force: true });
-    const once = fresh('.init-selftest-o71b'); if (!initIn(once, ['--prune'])) fails.push('O71 한 번 성공(prune) 실패');
-    const t4 = fresh('.init-selftest-o71c');
-    if (initIn(t4, ['--prune'], { HARNESS_INIT_SELFTEST_FAIL: 'after-tiers' })) fails.push('O71 시험 준비: 중간 실패 흉내가 실패하지 않음');
-    if (!initIn(t4, ['--prune'])) fails.push('O71 중간 실패 뒤 다시 init 실패');
-    const d2 = diff(snap(once), snap(t4)).filter((k) => k !== '.scratch-answers.json'); if (d2.length) fails.push(`O71 중간 실패 뒤 다시 — 한 번 성공과 다름 ${d2.length}: ${d2.slice(0, 4).join(', ')}`);
-    rmSync(once, { recursive: true, force: true }); rmSync(t4, { recursive: true, force: true });
+    // 티어마다(#52 리뷰 P1 — 티어 S · L은 tiers/<티어>/harness.yaml이 setup 블록을 덮는다 · M은 안 덮어 M만 보면 놓친다)
+    const sets = { S: { name: 'qa-proj', concurrent: 1, ui: 'none', duration_months: 2 }, M: { name: 'qa-proj', concurrent: 3, ui: 'none', duration_months: 4 }, L: { name: 'qa-proj', concurrent: 1, ui: 'none', duration_months: 2, scale: 'large' } };
+    for (const [want, ans] of Object.entries(sets)) {
+      const tier = S.derive(S.normalize(ans).answers).tier; if (tier !== want) { fails.push(`O71 시험 준비: ${want} 답이 티어 ${tier}`); continue; }
+      const t3 = fresh(`.init-selftest-o71a-${want}`, ans);
+      if (!initIn(t3, [])) fails.push(`O71 ${want} 첫 init 실패`);
+      const s1 = snap(t3);
+      if (!initIn(t3, [])) fails.push(`O71 ${want} 같은 답 두 번째 init 실패`);
+      const d1 = diff(s1, snap(t3)); if (d1.length) fails.push(`O71 ${want} 같은 답 두 번 — 파일 차이 ${d1.length}: ${d1.slice(0, 4).join(', ')}`);
+      if (readdirSync(join(t3, 'docs', 'decisions')).filter((f) => /project-setup/.test(f)).length !== 1) fails.push(`O71 ${want} 같은 답 두 번 — 설정 ADR이 하나가 아님`);
+      rmSync(t3, { recursive: true, force: true });
+      // 중간 실패(EPERM 흉내 — tiers를 지운 뒤 멈춤)는 이 프로세스에서 run()에 인자로 주입한다(제품 경로에 시험용 환경 변수를 두지 않는다 — #52 리뷰 P3)
+      const once = fresh(`.init-selftest-o71b-${want}`, ans); if (!initIn(once, ['--prune'])) fails.push(`O71 ${want} 한 번 성공(prune) 실패`);
+      const t4 = fresh(`.init-selftest-o71c-${want}`, ans);
+      try { run({ name: ans.name, tier, prune: true, dryRun: false, failAfterTiers: true }, t4); fails.push(`O71 ${want} 시험 준비: 중간 실패 흉내가 실패하지 않음`); } catch { /* 기대 — tiers를 지운 뒤 멈춤 */ }
+      if (!initIn(t4, ['--prune'])) fails.push(`O71 ${want} 중간 실패 뒤 다시 init 실패`);
+      const d2 = diff(snap(once), snap(t4)).filter((k) => k !== '.scratch-answers.json'); if (d2.length) fails.push(`O71 ${want} 중간 실패 뒤 다시 — 한 번 성공과 다름 ${d2.length}: ${d2.slice(0, 4).join(', ')}`);
+      rmSync(once, { recursive: true, force: true }); rmSync(t4, { recursive: true, force: true });
+    }
   } catch (e) { fails.push('O71 시험 예외: ' + e.message.split('\n')[0]); }
   // O70 — 잠깐 잠긴 파일(공유 없이 연 핸들 수백 ms)은 rmRetry가 다시 해서 지우고 · 오래 잠기면 원문 오류(EBUSY · EPERM)로 실패 — Windows만(다른 OS는 열린 파일도 지운다)
   if (process.platform === 'win32') {
@@ -211,11 +218,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const { answers, problems } = S.normalize(raw);
     if (problems.length) { console.error('답이 올바르지 않다:\n- ' + problems.join('\n- ')); process.exit(2); }
     const d = S.derive(answers);
-    const r = run({ name: answers.name, tier: d.tier, prune: opts.prune, dryRun: false, failAfterTiers: process.env.HARNESS_INIT_SELFTEST_FAIL === 'after-tiers' });   // 시험 전용 환경 변수 — 중간 실패(O71)
+    // O71 — 직전 답(harness.yaml setup 블록)은 템플릿을 적용하기 **전에** 읽는다: 티어 S · L은 tiers/<티어>/harness.yaml이 덮여 setup 블록이 지워지므로,
+    //   적용 뒤에 읽으면 같은 답이어도 「처음」으로 보여 설정 ADR이 -2로 하나 더 생겼다(#52 리뷰 P1 — 티어 M은 덮지 않아 시험이 놓침)
+    const priorSetup = S.readSetup(ROOT);
+    const r = run({ name: answers.name, tier: d.tier, prune: opts.prune, dryRun: false });
     // 담당을 붙여 넘긴다(setup.mjs CLI와 같게) — 없으면 첫 ADR(project-setup)에 담당이 빠져 새 프로젝트 첫 lint ⑤가 실패했다
     const R = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'records.mjs')).href);
     const agent = R.withOwner(opts.agent || process.env.HARNESS_AGENT || '(모델 미확인)', R.ownerOf(ROOT, opts.owner));
-    const s = await S.setup(ROOT, raw, { agent, remote: opts.remote, actions: !opts.noActions });
+    const s = await S.setup(ROOT, raw, { agent, remote: opts.remote, actions: !opts.noActions, prior: priorSetup });
     if (opts.json) {   // 기계 출력(계약 harnessc.init/1 — ADR-261201-script-json): 판정 · 만든 파일 · 첫 ADR · 후속 · 적용 뒤 lint 결과
       let lint = { ok: false, violations: ['lint를 돌리지 못함'] };
       try { const { node: runNode } = await import(pathToFileURL(join(ROOT, '.harness', 'scripts', 'lib', 'run.mjs')).href); let out; try { out = runNode(ROOT, [join(ROOT, '.harness', 'scripts', 'lint.mjs'), '--json'], { quiet: true }); } catch (e) { out = String(e.stdout || ''); } const j = JSON.parse(out.trim()); lint = { ok: j.ok, violations: j.violations }; } catch { /* 위 기본값 */ }
