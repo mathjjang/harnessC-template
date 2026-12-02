@@ -113,7 +113,12 @@ const RULES_ALLOW = ['product.md', 'human-only.yaml', 'runbooks', 'domain', 'REA
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
 /** 머리말 status 값 — 줄 끝 주석(# draft | …) · 따옴표를 허용한다(O66 — 정규식이 주석 붙은 머리말을 못 받아 shipped FDR이 「진행 중」으로 남았다) */
-export const statusOf = (head) => yamlScalar(String(head || ''), 'status').replace(/^["']|["']$/g, '');
+//   #45 후속: 들여쓰기 0의 status 키만(안쪽 목록 · 맵의 「  status: shipped」를 읽지 않는다) · 주석은 공백 뒤 #만(YAML — 「shipped#x」는 값 그대로) · 따옴표 안 #은 값
+export const statusOf = (head) => {
+  const m = String(head || '').match(/^status:[ \t]*([^\r\n]*)$/m); if (!m) return '';
+  const v = m[1].trim(); const q = v.match(/^(["'])(.*?)\1(?:\s+#.*|\s*)$/); if (q) return q[2];
+  return v.replace(/(?:^|\s+)#.*$/, '').trim();
+};
 const CLOSED = (head) => /^(shipped|closed|abandoned)$/.test(statusOf(head));
 const frontmatter = (text) => (text.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
 const mdStatus = (t) => (t.match(/^- 상태:\s*(\S+)/m) || [])[1] || '';
@@ -563,6 +568,11 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
   if (p.some((x) => x.includes('zz-paths.mjs:2'))) miss.push('㉖가 -z로 읽는 줄까지 잡음');
   if (p.some((x) => x.includes('zz-date.mjs:5'))) miss.push('㉕가 자르지 않은 toISOString()까지 잡음');
+  // #45 후속 — statusOf: 들여쓰기 0만 · 공백 뒤 #만 주석 · 따옴표 안 #은 값
+  for (const [h, want] of [['status: shipped', 'shipped'], ['status: shipped   # draft | shipped', 'shipped'], ['status: "shipped" # c', 'shipped'], ["status: 'a#b'", 'a#b'],
+    ['status: shipped#x', 'shipped#x'], ['id: X\nsteps:\n  - status: shipped\nstatus: draft', 'draft'], ['id: X\nmeta:\n  status: shipped\n', ''], ['status:\n', ''], ['status: # 비움', '']]) {
+    if (statusOf(h) !== want) miss.push(`statusOf(${JSON.stringify(h)}) = ${JSON.stringify(statusOf(h))} (기대 ${JSON.stringify(want)})`);
+  }
   const falsePos = p.filter((x) => /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
   process.exit(miss.length || falsePos.length ? 1 : 0);
