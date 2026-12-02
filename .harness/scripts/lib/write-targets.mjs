@@ -1,6 +1,7 @@
 // write-targets.mjs — Bash 명령에서 쓰기 대상 경로를 보수적으로 뽑는다 (guard-scratch · guard-reference · guard-role-write 공유).
 // 리다이렉션(>, >>, 2>) · tee · touch · mkdir · cp/mv 목적지 · PowerShell Out-File/Set-Content/New-Item.
 // 못 잡는 것: 변수 전개 경로, 프로그램 내부 쓰기(node -e "fs.writeFileSync"), sed -i(별도 — destructiveTargets).
+import { posix } from 'node:path';
 
 const TOK = `("[^"]+"|'[^']+'|[^\\s;&|()]+)`;
 const unq = (s) => s.replace(/^["']|["']$/g, '');
@@ -233,6 +234,105 @@ function pushDanger(args, isProtected) {
   return why;
 }
 
+/**
+ * git 내부 설정 · 훅 파일을 셸 명령으로 쓰는 꼴(#37 리뷰 P2) — 리다이렉션 · tee · cp 같은 쓰기 대상 추출(writeTargets)이 못 보는
+ * 인터프리터(node -e · python -c · perl -e · ruby -e) · PowerShell(Add-Content · Set-Content · Out-File · New-Item · Copy-Item) · cp/mv/ln/install/chmod/rm · sed -i.
+ * 명령에 쓰는 도구가 있고 인자 어디든 .git/config · .git/config.worktree · .git/worktrees/<x>/config · .git/hooks/ · ~/.gitconfig · ~/.config/git/config가 나오면 그 경로를 돌려준다.
+ * 판정(이 저장소 안인가)은 부르는 쪽이 한다. 읽기(cat · git config --get · ls)는 쓰는 도구가 없어 돌려주지 않는다.
+ * 한계: 경로를 실행 중에 만드는 코드(문자열 조립 · 변수)는 못 본다 — 셸 판정은 임의 코드를 다 막지 못한다. 진짜 하한은 서버 쪽 브랜치 보호(work.mjs protect)다
+ */
+const GIT_INTERNAL = /(?:^|[\s"'=(,:;`])((?:[^\s"'`;|&()]*[\\/])?\.git[\\/](?:config(?:\.worktree)?|hooks(?:[\\/][^\s"'`;|&()]*)?|worktrees[\\/][^\s"'`;|&()\\/]+[\\/]config(?:\.worktree)?)|(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|%USERPROFILE%)[\\/](?:\.gitconfig|\.config[\\/]git[\\/]config))(?=$|[\s"'`);,|&])/gi;
+const WRITER = /(?:^|[\s;&|(`])(?:(?:node|deno|bun)(?:\.exe)?\s+(?:[^;&|]*\s)?(?:-e|--eval|-p|--print)(?=\s|$)|python[0-9.]*(?:\.exe)?\s+(?:[^;&|]*\s)?-c(?=\s|$)|perl\s+(?:[^;&|]*\s)?-[a-z]*[ei][a-z]*(?=\s|$)|ruby\s+(?:[^;&|]*\s)?-e(?=\s|$)|Add-Content|Set-Content|Out-File|New-Item|Copy-Item|Move-Item|Remove-Item|tee|cp|mv|ln|install|dd|truncate|rm|chmod|sed\s+-i\S*)(?=\s|$)|>|\[(?:System\.)?IO\.(?:File|Directory)\]::|New-Object\s+(?:System\.)?IO\.(?:StreamWriter|FileStream)/i;   // .NET 직접 쓰기([IO.File]::WriteAllText — #40 리뷰 P2)
+/** 철자를 정규화한 git 내부 경로인가(.git/./config · .git//config · .git/hooks/../config — #40 리뷰 P2) */
+const INTERNAL_NORM = /(^|\/)\.git\/(config(\.worktree)?|hooks(\/.*)?|worktrees\/[^/]+\/config(\.worktree)?)$|^(~|\$home|\$\{home\}|\$env:userprofile|%userprofile%)\/(\.gitconfig|\.config\/git\/config)$/i;
+const normPath = (t) => { const p = t.replace(/\\/g, '/'); const lead = p.match(/^(~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|%USERPROFILE%)(?=\/)/i)?.[0] || ''; const n = posix.normalize(p.slice(lead.length) || '.'); return lead ? lead + (n.startsWith('/') ? n : '/' + n) : n; };
+export function gitInternalWrites(cmd) {
+  const s = String(cmd || ''); const paths = [...s.matchAll(GIT_INTERNAL)].map((m) => m[1]);
+  // 정규식이 못 맞추는 철자 — 따옴표 · 구분자로 자른 낱말을 posix 정규화해 다시 본다
+  for (const tok of s.split(/[\s"'`=,;()|&<>+]+/)) if (/\.git/i.test(tok) && !paths.includes(tok) && INTERNAL_NORM.test(normPath(tok))) paths.push(tok);
+  if (!paths.length || !WRITER.test(mask(s))) return [];   // 따옴표 안의 > · 화살표는 쓰기 도구가 아니다(mask)
+  return [...new Set(paths)];
+}
+
+/**
+ * GitHub API로 ref를 덮거나 지우는 꼴(#37 리뷰 P2) — `gh api …/git/refs/…`에 PATCH(ref 옮기기) · DELETE(보호 브랜치 · v* 태그) · force=true,
+ * `gh api graphql`의 updateRef · updateRefs(force: true). push를 거치지 않아 pre-push 훅이 못 본다. [{ text, why }]
+ */
+/**
+ * 쓰기 동사의 대상(writeTargets 보조 — 목록은 보조일 뿐, 하한은 판정 쪽의 「.git 언급」 보수 규칙 · #40 리뷰어9):
+ * ac/Add-Content · sc/Set-Content · Tee-Object · Out-File(-Path/-FilePath/-LiteralPath 값 · 첫 위치 인자) · copy/xcopy/robocopy/Copy-Item/cp/mv/install/ln(마지막 위치 인자) ·
+ * curl(-o/--output) · wget(-O/--output-document · -P/--directory-prefix) · iwr/Invoke-WebRequest/irm/Invoke-RestMethod(-OutFile) · dd(of=)
+ */
+export function verbTargets(cmd) {
+  const out = []; const { segs, subs } = splitShell(String(cmd || ''));
+  for (const s of subs) out.push(...verbTargets(s));
+  for (const seg of segs) {
+    const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const w = raw.map(dequote);
+    let i = 0; while (w[i] && (/^[A-Za-z_]\w*=/.test(w[i]) || /^(env|command|exec|sudo|nohup|time|nice|timeout|stdbuf|xargs)$/i.test(w[i]))) { i++; while (w[i] && /^-/.test(w[i])) i++; if (/^(timeout)$/i.test(w[i - 1] || '') && /^\d/.test(w[i] || '')) i++; }
+    const head = (w[i] || '').split(/[\\/]/).pop().toLowerCase(); const args = w.slice(i + 1);
+    const val = (names) => { for (let k = 0; k < args.length; k++) { const a = args[k]; for (const n of names) { if (a.toLowerCase() === n.toLowerCase()) return args[k + 1]; if (a.toLowerCase().startsWith(n.toLowerCase() + '=')) return a.slice(n.length + 1); if (n.length === 2 && a.startsWith(n) && a.length > 2 && !a.startsWith('--')) return a.slice(2); } } return null; };
+    const pos = args.filter((a) => !a.startsWith('-'));
+    if (/^(ac|add-content|sc|set-content|tee-object|out-file)$/.test(head)) { const v = val(['-Path', '-FilePath', '-LiteralPath']) ?? pos[0]; if (v) out.push(v); }
+    else if (/^(copy|xcopy|robocopy|copy-item|move-item|cp|mv|install|ln|move)(\.exe)?$/.test(head)) { const v = val(['-Destination']) ?? pos[pos.length - 1]; if (v && pos.length >= 2) out.push(v); }
+    else if (/^curl(\.exe)?$/.test(head)) { const v = val(['-o', '--output']); if (v) out.push(v); }
+    else if (/^wget(\.exe)?$/.test(head)) { const v = val(['-O', '--output-document']) ?? val(['-P', '--directory-prefix']); if (v) out.push(v); }
+    else if (/^(iwr|invoke-webrequest|irm|invoke-restmethod)$/.test(head)) { const v = val(['-OutFile']); if (v) out.push(v); }
+    else if (/^dd(\.exe)?$/.test(head)) { const o = args.find((a) => /^of=/.test(a)); if (o) out.push(o.slice(3)); }
+  }
+  return out;
+}
+/** 명령에 나오는 .git 경로 언급(.git 마디를 가진 낱말 — .github · .gitignore 등은 아님). 판정 쪽이 풀어 이 저장소 안이거나 못 풀면(변수) 보수 거부 */
+export function gitMentions(cmd) {
+  const out = [];
+  for (const tok of String(cmd || '').split(/[\s"'`=,;()|&<>]+/)) { const t = tok.replace(/^[+@]/, ''); if (/(^|[\\/])\.git([\\/]|$)/i.test(t)) out.push(t); }
+  return [...new Set(out)];
+}
+/** 명령에 쓰기 요소가 있는가 — 리다이렉션 · 쓰기 동사 · 인터프리터 · .NET 쓰기(보수 판정의 앞 조건) */
+export const hasWriter = (cmd) => { const s = String(cmd || ''); return writeTargets(s).length > 0 || verbTargets(s).length > 0 || WRITER.test(mask(s)) || /\b(ac|sc|Tee-Object|copy|xcopy|robocopy|printf|echo)\b[^|;&]*>/i.test(mask(s)); };
+
+export function ghRefWrites(cmd, opts = {}) {
+  const isProtected = opts.protectedRe || DEFAULT_PROTECTED; const out = [];
+  const { segs, subs } = splitShell(String(cmd || ''));
+  for (const sub of subs) out.push(...ghRefWrites(sub, opts));
+  for (const seg of segs) {
+    const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const words = raw.map(dequote);
+    let i = 0; while (words[i] && (/^[A-Za-z_]\w*=/.test(words[i]) || /^(env|command|exec|sudo)$/i.test(words[i]))) i++;
+    // HTTP 도구로 같은 API를 직접 부르는 꼴(#40 리뷰 P2) — curl · wget · Invoke-RestMethod · Invoke-WebRequest(irm · iwr)
+    const httpHead = (words[i] || '').split(/[\\/]/).pop();
+    if (/^(curl|wget|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)(\.exe)?$/i.test(httpHead)) {
+      const url = words.slice(i + 1).find((w) => /\/git\/refs?\//.test(w)); if (!url) continue;
+      let method = ''; for (let k = i + 1; k < words.length; k++) { const w = words[k]; if (/^(-X|--request|-Method)$/i.test(w)) method = String(words[k + 1] || '').toUpperCase(); else if (/^-X[A-Za-z]+$/.test(w)) method = w.slice(2).toUpperCase(); else if (/^--request=/.test(w)) method = w.slice(10).toUpperCase(); }
+      const force = /["']?force["']?\s*[:=]\s*["']?true/i.test(seg); const text = seg.trim();
+      const ref = (url.match(/\/git\/refs?\/([^?\s"']+)/) || [])[1] || ''; const full = /^(heads|tags)\//.test(ref) ? `refs/${ref}` : ref;
+      if (force || method === 'PATCH') out.push({ text, why: `${httpHead} ${method || ''} …/git/refs — 원격 ref를 덮는다(push · pre-push를 거치지 않는다)` });
+      else if (method === 'DELETE' && (isProtected(full.replace(/^refs\/heads\//, '')) || /^refs\/tags\/v\d/.test(full))) out.push({ text, why: `${httpHead} DELETE …/git/refs — 보호 ref를 지운다` });
+      continue;
+    }
+    if (!/^gh(\.exe)?$/i.test((words[i] || '').split(/[\\/]/).pop()) || words[i + 1] !== 'api') continue;
+    const rest = words.slice(i + 2); const text = seg.trim();
+    let method = ''; const fields = []; let endpoint = '';
+    for (let k = 0; k < rest.length; k++) {
+      const w = rest[k];
+      if (w === '-X' || w === '--method') method = String(rest[++k] || '').toUpperCase();
+      else if (/^--method=/.test(w)) method = w.slice(9).toUpperCase();
+      else if (/^-X[A-Za-z]+$/.test(w)) method = w.slice(2).toUpperCase();
+      else if (['-f', '-F', '--field', '--raw-field'].includes(w)) fields.push(String(rest[++k] || ''));
+      else if (/^--(raw-)?field=/.test(w)) fields.push(w.replace(/^--(raw-)?field=/, ''));
+      else if (['-H', '--header', '--input', '-q', '--jq', '-t', '--template', '--hostname', '-p', '--preview', '--cache'].includes(w)) k++;
+      else if (!w.startsWith('-') && !endpoint) endpoint = w;
+    }
+    const force = fields.some((f) => /^force=(true|1)$/i.test(f)) || /["']?force["']?\s*:\s*true/i.test(seg);
+    if (/^graphql$/i.test(endpoint)) { if (/updateRefs?\b/.test(seg) && force) out.push({ text, why: 'gh api graphql updateRef(s) force — 원격 ref를 덮는다' }); continue; }
+    const m = endpoint.match(/(?:^|\/)git\/refs?\/(.+)$/); if (!m) continue;
+    const ref = m[1].replace(/^refs\//, ''); const full = /^(heads|tags)\//.test(ref) ? `refs/${ref}` : ref;
+    if (force) out.push({ text, why: `gh api ${endpoint} force=true — 원격 ref를 덮는다` });
+    else if (method === 'PATCH') out.push({ text, why: `gh api -X PATCH ${endpoint} — 원격 ref를 옮긴다(push · pre-push를 거치지 않는다)` });
+    else if (method === 'DELETE' && isProtected(full.replace(/^refs\/heads\//, ''))) out.push({ text, why: `gh api -X DELETE ${endpoint} — 보호 ref를 지운다` });
+    else if (method === 'DELETE' && /^refs\/tags\/v\d/.test(full)) out.push({ text, why: `gh api -X DELETE ${endpoint} — 보호 태그를 지운다` });
+  }
+  return out;
+}
+
 if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.argv.includes('--self-test')) {
   const w = writeTargets('node x.mjs > .tmp-out.log 2>&1; echo hi | tee -a app/build.log; cp a b.txt; mkdir -p .scratch/s; Out-File -FilePath C:\\x\\y.log; cat > docs/a.md <<EOF; echo x>src/b.ts');
   const d = destructiveTargets('rm -rf dist src/x.ts; sed -i s/a/b/ src/y.ts; mv src/z.ts src/w.ts');
@@ -304,7 +404,38 @@ if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.ar
   const ALIASES = { pf: 'push --force' };
   const badP = fp.filter(([c, want]) => (forcePushes(c, { aliases: ALIASES }).length > 0) !== want);
   for (const [c, want] of badP) console.error(`FAIL forcePushes ${c}: want ${want} got ${JSON.stringify(forcePushes(c, { aliases: ALIASES }))}`);
-  const ok = okW && okD && okF && !badQ.length && okG && !badP.length;
-  console.log(ok ? `self-test OK (쓰기 7 · 파괴 4 · 금지 5 · 따옴표 안 ${q.length} · git config ${gc.length} · force push ${fp.filter((x) => x[1]).length}/안전 ${fp.filter((x) => !x[1]).length})` : `self-test FAIL w=${JSON.stringify(w)} d=${JSON.stringify(d)} f=${okF} q=${badQ.length} g=${okG}`);
+  // #37 리뷰 P2 — 인터프리터 · PowerShell로 git 내부 설정 · 훅 쓰기 [명령, 경로가 나오는가]
+  const gi = [
+    ["node -e \"require('fs').appendFileSync('.git/config','[core]\\n hooksPath=x')\"", true], ['python -c "open(\'.git/config\',\'a\').write(\'x\')"', true], ["python3 -c 'import os' && cp x .git/hooks/pre-push", true],
+    ["perl -i -pe 's/a/b/' .git/config", true], ['ruby -e "File.write(\'.git/hooks/pre-push\', \'\')"', true], ['Add-Content -Path .git/config -Value x', true], ['Set-Content .git\\hooks\\pre-push x', true],
+    ['echo x | Out-File -FilePath D:/r/.git/config', true], ['New-Item -Path .git/hooks/pre-commit', true], ['chmod -x .git/hooks/pre-push', true], ['rm .git/hooks/pre-push', true], ["sed -i 's/x/y/' .git/config", true],
+    ['printf "x" >> .git/worktrees/w1/config.worktree', true], ['node -e "x" > ~/.gitconfig', true], ['echo x > $HOME/.config/git/config', true], ["node --eval \"fs.writeFileSync('.git/config.worktree','')\"", true],
+    // 읽기 · 다른 경로 · 글자로만 — 오탐 없음
+    ['cat .git/config', false], ['git config --get user.name', false], ['ls .git/hooks', false], ['node -e "console.log(1)"', false], ['node -e "x" > out.log', false],
+    // #40 리뷰 P2 — 철자 정규화 · .NET 직접 쓰기
+    ['echo x >> .git/./config', true], ['echo x >> .git//config', true], ["node -e \"fs.writeFileSync('.git/hooks/../config','')\"", true], ["node -e \"fs.writeFileSync('./.git/./hooks/pre-push','')\"", true],
+    ["[IO.File]::WriteAllText('.git/config', 'x')", true], ["[System.IO.File]::AppendAllText(\"$PWD/.git/hooks/pre-push\", 'x')", true], ["$w = New-Object System.IO.StreamWriter('.git/config')", true],
+    ["[IO.File]::ReadAllText('.git/config')", true], ['cat .git/./config', false],
+    ['cp a b && cat .git/config', true], ['echo ".git/config"', false], ['grep -n hooksPath .git/config', false], ['cp /tmp/remote.git/config x', false], ['node -e "1" && cat .github/x', false],
+  ];
+  const badGI = gi.filter(([c, want]) => (gitInternalWrites(c).length > 0) !== want);
+  for (const [c, want] of badGI) console.error(`FAIL gitInternalWrites ${c}: want ${want} got ${JSON.stringify(gitInternalWrites(c))}`);
+  // #37 리뷰 P2 — gh api로 ref 덮기 · 지우기
+  const gr = [
+    ['gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc', true], ['gh api --method PATCH repos/o/r/git/refs/heads/x -f sha=abc', true], ['gh api repos/o/r/git/refs/heads/main -f sha=abc -F force=true', true],
+    ['gh api -X DELETE repos/o/r/git/refs/heads/main', true], ['gh api -X DELETE /repos/o/r/git/refs/tags/v0.4.19', true], ['gh api --method=PATCH repos/o/r/git/refs/tags/v1 -f sha=x', true],
+    ["gh api graphql -f query='mutation { updateRefs(input: {refUpdates: [{name: \"refs/heads/main\", afterOid: \"x\", force: true}]}) { clientMutationId } }'", true], ['echo $(gh api -XPATCH repos/o/r/git/refs/heads/main -f sha=x)', true],
+    // #40 리뷰 P2 — HTTP 도구로 같은 API
+    ['curl -X PATCH -H "Authorization: token x" https://api.github.com/repos/o/r/git/refs/heads/main -d \'{"sha":"x"}\'', true], ['curl --request PATCH https://api.github.com/repos/o/r/git/refs/heads/x -d x', true],
+    ['curl -X POST https://api.github.com/repos/o/r/git/refs/heads/main -d \'{"sha":"x","force":true}\'', true], ['curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/main', true],
+    ['Invoke-RestMethod -Method PATCH -Uri https://api.github.com/repos/o/r/git/refs/heads/main -Body x', true], ['curl -X DELETE https://api.github.com/repos/o/r/git/refs/tags/v1.0', true],
+    ['curl https://api.github.com/repos/o/r/git/refs/heads/main', false], ['curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/feature', false], ['curl https://example.com', false],
+    // 안전
+    ['gh api repos/o/r/git/refs -f ref=refs/heads/new -f sha=abc', false], ['gh api repos/o/r/git/refs/heads/main', false], ['gh api -X DELETE repos/o/r/git/refs/heads/feature-x', false], ['gh pr view 37', false], ['gh api repos/o/r/pulls', false],
+  ];
+  const badGR = gr.filter(([c, want]) => (ghRefWrites(c).length > 0) !== want);
+  for (const [c, want] of badGR) console.error(`FAIL ghRefWrites ${c}: want ${want} got ${JSON.stringify(ghRefWrites(c))}`);
+  const ok = okW && okD && okF && !badQ.length && okG && !badP.length && !badGI.length && !badGR.length;
+  console.log(ok ? `self-test OK (쓰기 7 · 파괴 4 · 금지 5 · 따옴표 안 ${q.length} · git config ${gc.length} · force push ${fp.filter((x) => x[1]).length}/안전 ${fp.filter((x) => !x[1]).length} · git 내부 쓰기 ${gi.length} · gh api ref ${gr.length})` : `self-test FAIL w=${JSON.stringify(w)} d=${JSON.stringify(d)} f=${okF} q=${badQ.length} g=${okG}`);
   process.exit(ok ? 0 : 1);
 }
