@@ -52,16 +52,31 @@ export function reviewOf(dir) {
   const { text, verdictLine, reviewer, reviewerLine } = parseReview(rd(join(dir, std ? '06-review.md' : 'fdr.md')), std);
   const head = std ? rd(join(dir, 'manifest.yaml')) : frontmatter(rd(join(dir, 'fdr.md')));
   const verdict = (verdictLine.match(/(통과|재작업|조건부)/) || [])[1] || '';
-  const author = ((rd(join(dir, std ? '01-spec.md' : 'fdr.md')).match(/작성[:：]\s*([^·\n]+)/) || [])[1] || '').trim();
+  const authorLine = ((rd(join(dir, std ? '01-spec.md' : 'fdr.md')).match(/작성[:：][^\S\n]*([^\n]*)/) || [])[1] || '').trim();
+  const author = authorLine.split('·')[0].trim();
   const signoff = ((text.match(/사인오프[^:：\n]*[:：]\s*([^\n]*)/) || [])[1] || '').trim();   // "사인오프(risk high): …" 꼴도
   const condition = ((verdictLine.match(/조건[:：]\s*([^)\n]+)/) || [])[1] || '').trim();
-  return { verdict, reviewer, reviewerLine, author, signoff, condition, risk: (yamlScalar(head, 'risk') || 'low').toLowerCase(), status: yamlScalar(head, 'status') };
+  return { verdict, reviewer, reviewerLine, author, authorLine, signoff, condition, risk: (yamlScalar(head, 'risk') || 'low').toLowerCase(), status: yamlScalar(head, 'status') };
+}
+
+/** 세션 식별 — 「세션 29ad1f」 · 「session_01Ej…」 · 「session-abc1」(4자 이상 영숫자) */
+const sessionIds = (s) => [...String(s || '').matchAll(/(?:세션|session)[\s:_#=-]*([0-9a-z]{4,})/gi)].map((m) => m[1].toLowerCase());
+/** 리뷰어가 작성자와 같은가(O59) — 모델(첫 조각)만 같다고 같은 것이 아니다. 리뷰어 줄 전체를 본다:
+ *  리뷰어 줄에 작성 줄에 없는 세션 식별이 있거나 서브에이전트 표지가 있으면 다른 검증자다(같은 모델의 다른 세션 · 새 문맥 서브에이전트 — HARNESS §5).
+ *  모델이 같고 구분 표지가 없거나, 같은 세션 ID를 적었으면 같다 */
+export function sameAsAuthor(r) {
+  if (!r.reviewer || !r.author || r.reviewer !== r.author) return false;
+  const rs = sessionIds(r.reviewerLine); const as = sessionIds(r.authorLine);
+  if (rs.some((x) => as.includes(x))) return true;
+  if (rs.length || SUBAGENT.test(markerPart(r.reviewerLine))) return false;
+  return true;
 }
 
 /** ⑧ 판정 뒤 제품 코드 — commits: 오래된 것부터 [{ sha, files, added }](added: 그 커밋이 새로 만든 경로) · showAt(sha, 경로) → 그 커밋의 파일 원문. 판정(판정 줄·리뷰어)이 마지막으로 바뀐 커밋이 기준. np: 제품 경로가 아닌지(nonProductOf) */
 export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np = NON_PRODUCT) {
   // 기준점 = 판정 줄 · 리뷰어 · 「판정 기준」 줄 중 하나라도 마지막으로 바뀐 커밋. 재리뷰가 판정 기준(커밋)만 고쳐 적어도 그 커밋이 기준이 된다(실증 O25 — 기준이 1차 판정에 머물러 재리뷰 뒤에도 무효였다)
-  const basisOf = (text) => ((text.match(/^\s*-\s*판정\s*기준[:：][^\n]*/m) || [''])[0]).trim();
+  // 「판정 기준:」은 리뷰 칸(§5 · 06-review.md) 어디든 — 줄 머리든 리뷰어 줄 안의 한 조각이든(O59: 「- 리뷰어(모델): … · 판정 기준: abc123」을 못 읽어 판정 뒤 변경으로 거부)
+  const basisOf = (raw) => (((parseReview(raw, std).text || '').match(/판정\s*기준[:：][^·\n]*/) || [''])[0]).replace(/\s+/g, ' ').trim();
   //   판정 기준 줄만 바뀐 커밋은 같은 커밋에 리뷰 원문(<기록>/evidence/review/) 변경이 있을 때만 기준점으로 인정한다 — 구현 쪽이 기준 줄만 고쳐 판정을 옮기지 못하게(리뷰 #29 P2)
   const evDir = reviewPath.replace(/[^/]+$/, '') + 'evidence/review/';
   //   첫 판정 뒤의 이동(판정 줄 · 리뷰어 · 판정 기준 줄이 바뀜)은 같은 커밋에 **판정 줄을 담은 리뷰 원문**(evidence/review/ 아래 — 통과 · 조건부 · 재작업 줄)이 있을 때만 인정한다.
@@ -85,7 +100,7 @@ export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np
   const touched = [...new Set(later.flatMap((c) => product(c.files)))];
   const idAt = showAt.blob ?? ((sha, f) => showAt(sha, f));   // 실제 이력: git blob id(없음도 값) · 픽스처: 원문
   const differ = touched.filter((f) => idAt(commits[at].sha, f) !== idAt(headSha, f));
-  if (differ.length) { const by = later.filter((c) => c.files.some((f) => differ.includes(f))); p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} — ${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」 줄을 고쳐 적는다`); }
+  if (differ.length) { const by = later.filter((c) => c.files.some((f) => differ.includes(f))); p.push(`리뷰: 판정 뒤에 제품 코드가 바뀌었다(${by.slice(0, 3).map((c) => c.sha.slice(0, 7)).join(', ')} — ${differ.slice(0, 3).join(', ')}) — 판정 무효, 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 다시 판정하고 「판정 기준: <커밋>」을 고쳐 적어 리뷰 원문(evidence/review/)과 한 커밋으로 올린다. 예: 「- 판정: 통과」 · 「- 판정 기준: ${headSha.slice(0, 7)}」(리뷰 칸 어디든 — 리뷰어 줄 안 「· 판정 기준: …」도 읽는다) + evidence/review/<라운드>.md`); }
   if (roundDir) {   // 리뷰 서브에이전트 재판정 — 마지막 제품 코드 커밋 뒤에 새 report 경로가 있어야 한다. 판정 줄만 다시 쓴 재판정을 막는다
     const isReport = (f) => f.startsWith(roundDir + '/') && /^report(-[a-z0-9-]+)?\.md$/i.test(f.slice(roundDir.length + 1));
     let last = -1; commits.forEach((c, i) => { if (i <= at && product(c.files).length) last = i; });
@@ -124,7 +139,7 @@ export function reviewProblems(root, { head, commits = null, showAt = null, np =
     else if (r.verdict === '재작업') p.push(`리뷰: ${id} 판정 재작업 — 고친 뒤 다시 리뷰`);
     else if (r.verdict === '조건부' && !r.condition) p.push(`리뷰: ${id} 조건부인데 조건이 없다 — "조건부(조건: …)"`);
     if (r.verdict && !r.reviewer) p.push(`리뷰: ${id} 리뷰어(모델) 칸이 비었다`);
-    if (r.verdict && r.reviewer && r.author && r.reviewer === r.author) p.push(`리뷰: ${id} 리뷰어(${r.reviewer})가 작성자와 같다 — 고친 쪽은 자기 검증자가 될 수 없다`);
+    if (r.verdict && sameAsAuthor(r)) p.push(`리뷰: ${id} 리뷰어(${r.reviewerLine})가 작성자(${r.authorLine})와 같다 — 고친 쪽은 자기 검증자가 될 수 없다. 다른 세션이 리뷰했으면 리뷰어 칸에 그 세션을 적는다. 예: 「- 리뷰어(모델): Claude Code (claude-opus-5-5) · 리뷰 세션 29ad1f · 2026-12-02」(리뷰 서브에이전트면 「· 리뷰 서브에이전트」)`);
     const sub = Boolean(r.verdict) && SUBAGENT.test(markerPart(r.reviewerLine));
     if (sub) {   // 리뷰 서브에이전트(HARNESS §5) — low·medium만, 라운드마다 지시문·보고 원문 짝. 표지는 리뷰어 칸의 자기 신고(표지 없이 쓴 것은 못 잡는다 — catalog)
       if (r.risk === 'high') p.push(`리뷰: ${id} risk high는 리뷰 서브에이전트를 리뷰어로 인정하지 않는다 — 다른 세션 리뷰${highSignoff ? ' + 사람 사인오프' : ''}`);
@@ -218,6 +233,18 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     lite('FDR-260101-ok', { verdict: '통과', reviewer: 'reviewer(b)' }); if (PR('FDR-260101-ok').length) fails.push('통과 오탐: ' + PR('FDR-260101-ok').join(' | '));
     lite('FDR-260101-rework', { verdict: '재작업', reviewer: 'reviewer(b)' }); if (!PR('FDR-260101-rework').some((x) => /재작업/.test(x))) fails.push('재작업 미차단');
     lite('FDR-260101-self', { verdict: '통과', reviewer: 'dev(a)' }); if (!PR('FDR-260101-self').some((x) => /자기 검증자/.test(x))) fails.push('자기 리뷰 미차단');
+    // O59 — 같은 모델의 다른 세션 · 서브에이전트는 다른 검증자(줄 전체로) / 같은 세션 ID · 구분 표지 없음은 같다 / 메시지에 예시
+    { const M = 'Claude Code (claude-opus-5-5)';
+      const same = [
+        ['다른 세션 ID', { author: `${M} · 담당 kim`, reviewer: `${M} · 리뷰 세션 29ad1f · 2026-12-02` }, false],
+        ['session_ 꼴', { author: `${M} · 세션 aa11bb`, reviewer: `${M} · session_01EjUWPs` }, false],
+        ['서브에이전트 표지', { author: `${M} · 담당 kim`, reviewer: `${M} · 리뷰 서브에이전트` }, false],
+        ['구분 표지 없음', { author: `${M} · 담당 kim`, reviewer: `${M} · 2026-12-02` }, true],
+        ['같은 세션 ID', { author: `${M} · 세션 29ad1f`, reviewer: `${M} · 리뷰 세션 29ad1f` }, true],
+        ['서브에이전트 아님(부정)', { author: `${M} · 담당 kim`, reviewer: `${M} · 서브에이전트 아님` }, true],
+      ];
+      same.forEach(([label, o, want], n) => { const id = `FDR-260101-o59s${n}`; lite(id, { verdict: '통과', ...o }); const got = PR(id).some((x) => /자기 검증자/.test(x)); if (got !== want) fails.push(`O59 리뷰어 동일 판정(${label}): ${got} ≠ ${want}`); });
+      if (!PR('FDR-260101-o59s3').some((x) => /예: 「- 리뷰어\(모델\):.*리뷰 세션/.test(x))) fails.push('O59 작성자와 같다 메시지에 예시 없음'); }
     lite('FDR-260101-high', { verdict: '통과', reviewer: 'reviewer(b)', risk: 'high' }); if (!PR('FDR-260101-high').some((x) => /사인오프/.test(x))) fails.push('high 사인오프 미차단');
     lite('FDR-260101-high2', { verdict: '통과', reviewer: 'reviewer(b)', risk: 'high', signoff: '김 · 2026-01-02' }); if (PR('FDR-260101-high2').length) fails.push('high 사인오프 오탐');
     // review.high_signoff: false — base 쪽 설정이면 사인오프 없이 통과 · 서브에이전트는 여전히 거부 · PR이 스스로 끈 값(head만)은 효력 없음(baseYaml 기본 true)
@@ -324,7 +351,13 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 리뷰 원문 없이 판정 기준 줄만 고친 커밋이 기준점을 옮김');
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3n', RP, EV)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 판정 줄 없는 evidence 파일로 기준점이 옮겨짐');
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('j3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 판정 줄 글자 하나(마침표)로 기준점이 옮겨짐');
-      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP, EV), c('b4', 'src/a/x.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('재리뷰 뒤 다시 바꾼 코드 미차단'); }
+      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP, EV), c('b4', 'src/a/x.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('재리뷰 뒤 다시 바꾼 코드 미차단');
+      // O59 — 「판정 기준:」이 리뷰어 줄 안의 한 조각이어도 읽는다(i = 리뷰어 줄 끝에 「· 판정 기준: …」) · 메시지에 예시
+      const show3 = (sha, path) => (path === RP && sha[0] === 'i' ? judged.replace(/(- 리뷰어\(모델\):[^\n]*)/, '$1 · 판정 기준: 1234abc (재리뷰)') : show2(sha, path));
+      const PRi = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show3 });
+      { const r = PRi([c('v1', RP), c('a2', 'src/a/x.ts'), c('i3', RP, EV)]); if (r.length) fails.push('O59 리뷰어 줄 안 「판정 기준:」 + 리뷰 원문이면 기준이 옮겨져야: ' + r.join(' | ')); }
+      if (!PRi([c('v1', RP), c('a2', 'src/a/x.ts'), c('i3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('O59 리뷰 원문 없이 리뷰어 줄 안 기준만 고친 커밋이 기준점을 옮김');
+      if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts')]).some((x) => /예: 「- 판정: 통과」/.test(x))) fails.push('O59 판정 뒤 메시지에 예시 없음'); }
     { const src = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n'); const st0 = src.findIndex((l) => l.startsWith("if (IS_MAIN && process.argv.includes('--self-test')")); const st1 = src.findIndex((l) => l.startsWith("if (IS_MAIN && !process.argv.includes('--self-test')")); const head = [...src.slice(0, st0), ...src.slice(st1)];   // self-test 블록(임시 저장소 도우미)은 뺀다
       const bad = head.filter((l) => /\b(sh|execSync)\(`git [^`]*\$\{/.test(l));
       if (bad.length) fails.push('셸 문자열 git 호출에 ${…}(PR이 정한 값이 셸로 들어간다): ' + bad.map((l) => l.trim().slice(0, 60)).join(' | ')); }
