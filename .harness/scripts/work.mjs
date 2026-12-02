@@ -16,7 +16,7 @@
 // 자리: harness.yaml work: { dir: .worktrees, base: main, merge: ff|pr, link: [.env.local …], setup: "pnpm install" }
 // 브랜치 이름은 ID에서 나온다 — 따로 선언하지 않는다. main에는 제품 코드를 직접 커밋하지 않는다(check-branch-record).
 // --self-test: 임시 git 저장소에서 start→finish(rfc 기록만 반입)→promote(squash)→finish(ff)→gc 를 끝까지 돈다.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, linkSync, symlinkSync, appendFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, linkSync, symlinkSync, appendFileSync } from 'node:fs';
 import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { dirname, join, resolve, relative, basename, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -88,6 +88,49 @@ function ensureIgnored(root, dir) {
   if (t.split('\n').some((l) => l.trim() === `${dir}/` || l.trim() === `/${dir}/` || l.trim() === dir)) return;
   appendFileSync(gi, `${t.endsWith('\n') || !t ? '' : '\n'}${dir}/\n`);
   try { git(root, ['add', '--', '.gitignore']); git(root, ['commit', '-q', '-m', `${dir}/ gitignore 등재 (work.mjs)`, '--', '.gitignore'], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); } catch { /* 커밋 불가 환경이면 작업 트리 변경으로 남긴다 */ }
+}
+/** worktree를 지우기 전에 무시된 파일(.scratch 등 — git worktree remove가 말없이 지운다)을 본 트리 .scratch/<ID>-worktree/로 옮긴다(O61 — 다음 단계 patch가 사라짐).
+ *  다시 만들 수 있거나 본 트리에서 이어 온 것은 옮기지 않는다: node_modules · 빌드 · 캐시 · 런타임 입구 생성물 · 로컬 인덱스 · work.link 항목 · 링크.
+ *  discard면 옮기지 않고 목록만. 반환: { moved: [상대 경로], dest } */
+//   #44 리뷰 P3: .NET bin · obj · Dart · CocoaPods · Terraform · SvelteKit · Angular · Vite · vendor(의존성 설치물)도 재생성물
+const REGEN = /^(node_modules|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|\.venv|venv|__pycache__|target|\.pytest_cache|\.mypy_cache|\.gradle|bin|obj|\.dart_tool|Pods|\.terraform|\.svelte-kit|\.angular|\.vite|vendor)(\/|$)|(^|\/)(node_modules|__pycache__|bin|obj)(\/|$)|^(\.claude\/skills|\.agents\/skills|\.gemini\/commands)(\/|$)/;
+/** 비밀일 수 있는 이름(#44 리뷰 P3 — 옮긴 사본에 들어가면 알린다) */
+const SECRET = /(^|\/)(\.env(\.[^/]*)?|[^/]*\.(pem|key|pfx|p12|jks|keystore)|id_(rsa|ed25519|ecdsa|dsa)[^/]*|credentials[^/]*|secrets?\.[^/]+)$/i;
+/** 옮기는 크기 상한 — 넘으면 옮기지 않고 worktree를 남긴다(#44 리뷰 P3 · 사람이 확인 뒤 --discard-ignored). 항목마다 50MB
+ *  반환: { moved, dropped, failed: [{ path, error }], large, secrets, dest } — failed · large가 있으면 부른 쪽은 worktree를 지우지 않는다 */
+const RESCUE_LIMIT = 50 * 1024 * 1024;
+export function rescueIgnored(root, wt, id, { link = [], discard = false, limit = RESCUE_LIMIT } = {}) {
+  const none = { moved: [], dropped: [], failed: [], large: [], secrets: [], dest: '' };
+  let list = []; try { list = String(git(wt, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], { raw: true })).split('\0').filter(Boolean); } catch (e) { return { ...none, failed: [{ path: '(목록)', error: String(e.message || e).split('\n')[0] }] }; }
+  const skip = (p) => { const q = p.replace(/\/$/, ''); return REGEN.test(q) || LOCAL_INDEXES.includes(q) || link.some((l) => q === l || q.startsWith(l.replace(/\/$/, '') + '/')); };
+  const keep0 = list.map((p) => p.replace(/\/$/, '')).filter((p) => p && !skip(p)).filter((p) => { try { return !lstatSync(join(wt, p)).isSymbolicLink(); } catch { return false; } });
+  const keep = keep0.filter((p) => !keep0.some((q) => q !== p && p.startsWith(q + '/')));   // 조상이 이미 있으면 뺀다(--directory가 폴더와 그 안을 함께 낼 때)
+  // 같은 ID로 두 번(#44 리뷰 P3) — 앞서 옮긴 곳을 덮지 않게 -2 · -3 꼬리
+  let dest = join(root, '.scratch', `${id}-worktree`); for (let n = 2; existsSync(dest); n++) dest = join(root, '.scratch', `${id}-worktree-${n}`);
+  const rel = relative(root, dest).split(sep).join('/');
+  if (discard || !keep.length) return { ...none, dropped: discard ? keep : [], dest: rel };
+  // 크기 · 비밀 이름 — 링크는 따라가지 않는다
+  const walk = (abs, relp, acc) => { let st; try { st = lstatSync(abs); } catch { return; } if (st.isSymbolicLink()) return; if (SECRET.test(relp)) acc.secrets.push(relp);
+    if (st.isDirectory()) { for (const n of readdirSync(abs)) walk(join(abs, n), `${relp}/${n}`, acc); } else acc.size += st.size; };
+  const moved = []; const failed = []; const large = []; const secrets = [];
+  for (const p of keep) {
+    const acc = { size: 0, secrets: [] }; walk(join(wt, p), p, acc);
+    if (acc.size > limit) { large.push(`${p} (${Math.round(acc.size / 1024 / 1024)}MB)`); continue; }
+    // 옮기다 실패해도(Windows 긴 경로 · 잠긴 파일 · 권한) 던지지 않는다 — 실패 목록을 돌려주고 부른 쪽은 worktree를 지우지 않는다(#44 리뷰 P2 · 보존 우선)
+    try { const d = join(dest, p); mkdirSync(dirname(d), { recursive: true }); cpSync(join(wt, p), d, { recursive: true, dereference: false, verbatimSymlinks: true, force: false, errorOnExist: false }); moved.push(p); secrets.push(...acc.secrets); }
+    catch (e) { failed.push({ path: p, error: `${e.code || ''} ${String(e.message || e).split('\n')[0]}`.trim() }); }
+  }
+  return { moved, dropped: [], failed, large, secrets, dest: rel };
+}
+/** rescueIgnored 결과 → 알림 줄(finish · gc 같은 문구) */
+export function rescueNotes(rs) {
+  const n = []; const few = (a) => `${a.slice(0, 3).join(' · ')}${a.length > 3 ? ' …' : ''}`;
+  if (rs.moved.length) n.push(`worktree의 무시 파일 ${rs.moved.length}개(${few(rs.moved)})를 ${rs.dest}/로 옮겼다 — worktree를 지우면 사라지기 때문(O61)`);
+  if (rs.secrets?.length) n.push(`옮긴 사본에 비밀일 수 있는 파일 ${rs.secrets.length}개(${few(rs.secrets)})가 있다 — .scratch는 무시라 새지 않지만, 확인 뒤 지울 것`);
+  if (rs.large?.length) n.push(`크기 상한을 넘어 옮기지 않은 무시 항목 ${rs.large.length}개(${few(rs.large)}) — worktree에 그대로 있다. 필요 없으면 finish --discard-ignored`);
+  if (rs.failed?.length) n.push(`옮기다 실패한 무시 항목 ${rs.failed.length}개(${few(rs.failed.map((f) => `${f.path}: ${f.error}`))}) — worktree에 그대로 있다`);
+  if (rs.dropped?.length) n.push(`--discard-ignored: worktree의 무시 파일 ${rs.dropped.length}개를 옮기지 않고 지웠다`);
+  return n;
 }
 function linkMaterials(root, wt, items) {
   for (const rel of items) {
@@ -270,7 +313,7 @@ function rebaseOnto(root, wt, base) {
 const syncNote = (mode, base) => (mode === 'already' ? `${base}를 이미 품음 — rebase 건너뜀(커밋 해시 그대로)` : mode === 'merge' ? `병합 커밋이 있는 브랜치 — ${base}를 merge로 받음(rebase 안 함)` : '');
 
 const FF_RETRIES = 2;   // O65 — ff 직전 base가 나아가면 merge로 받고 다시 검사하는 횟수 상한
-export function finish(root, id, { gates = true, gh = true, draft = false, beforeFf = null, gateRunner = null } = {}) {   // beforeFf · gateRunner: self-test 전용(O65)
+export function finish(root, id, { gates = true, gh = true, draft = false, discardIgnored = false, rescueLimit = 0, beforeFf = null, gateRunner = null } = {}) {   // beforeFf · gateRunner: self-test 전용(O65)
   const c = config(root);
   const r = record(root, id) || { id, type: id.split('-')[0] };
   // 구현 전 FDR을 finish가 shipped로 올리면 안 된다 — 설계 검토는 상태를 두고 초안 PR로(--draft)
@@ -346,8 +389,12 @@ export function finish(root, id, { gates = true, gh = true, draft = false, befor
     git(root, ['checkout', branch, '--', relRec], { quiet: true });
     try { git(root, ['commit', '-q', '-m', `${id} 기록 반입 (${branch} — 코드는 병합하지 않음)`, '--', relRec], { env, quiet: true }); merged = 'records-only'; } catch { merged = 'records-unchanged'; }
   }
-  git(root, ['worktree', 'remove', wt], { quiet: true });
-  git(root, ['branch', '-D', branch], { quiet: true });
+  const rs = rescueIgnored(root, wt, id, { link: c.link, discard: discardIgnored, ...(rescueLimit ? { limit: rescueLimit } : {}) });
+  notes.push(...rescueNotes(rs));
+  // 옮기지 못한 것(실패 · 크기 상한)이 있으면 worktree · 브랜치를 지우지 않는다(#44 리뷰 P2 — 지울 수 없는 것을 말없이 지우지 않는다). 병합은 끝났다 — 확인 뒤 gc --apply 또는 finish --discard-ignored
+  const keepWt = rs.failed.length || rs.large.length;
+  if (keepWt) notes.push(`worktree ${relative(root, wt).split(sep).join('/')}와 브랜치 ${branch}를 지우지 않고 남겼다 — 옮기지 못한 무시 파일을 확인한 뒤 work.mjs gc --apply(다시 옮김) 또는 손으로 지운다`);
+  else { git(root, ['worktree', 'remove', wt], { quiet: true }); git(root, ['branch', '-D', branch], { quiet: true }); }
   // start가 올린 원격 점유 브랜치 — 여기(ff 병합·기록만 반입)는 PR이 없어 아무도 지우지 않는다. 남으면 다음 start가 「이미 착수」로 읽는다
   try { if (hasOrigin(root) && git(root, ['ls-remote', '--heads', 'origin', branch], { quiet: true })) git(root, ['push', '-q', 'origin', '--delete', branch], { quiet: true }); } catch { /* 원격에 닿지 못함 — 손으로 */ }
   return { id, branch, merged, notes };
@@ -406,10 +453,20 @@ export function protect(root, { reviews, dryRun = false } = {}) {
 export function mergedPrBranches(root) {
   try { const out = String(runGh(root, ['pr', 'list', '--state', 'merged', '--limit', '200', '--json', 'headRefName', '-q', '.[].headRefName'], { quiet: true })); return new Set(out.split('\n').map((s) => s.trim()).filter(Boolean)); } catch { return new Set(); }
 }
-export function gc(root, { apply = false, merged = mergedPrBranches(root) } = {}) {
+export function gc(root, { apply = false, merged = mergedPrBranches(root), rescueLimit = 0 } = {}) {
   const c = config(root);
   const out = [];
-  for (const w of list(root).map((x) => (merged.has(branchOf(x.id)) ? { ...x, closed: true, status: `${x.status} · PR 병합됨` } : x))) if (!w.closed && w.unknown) out.push({ ...w, action: 'skip(기록 없음 — 손으로 확인)' }); else if (w.closed) { if (w.dirty) out.push({ ...w, action: 'skip(dirty)' }); else { if (apply) { git(root, ['worktree', 'remove', join(root, c.dir, w.id)], { quiet: true }); if (branchExists(root, branchOf(w.id))) git(root, ['branch', '-D', branchOf(w.id)], { quiet: true }); } out.push({ ...w, action: apply ? 'removed' : 'would-remove' }); } }
+  // ff로 병합된 shipped(브랜치가 이미 base 안)도 끝난 것 — finish가 옮기지 못한 무시 파일 때문에 남긴 worktree(#44 리뷰 P2)를 gc가 다시 옮기고 지운다
+  const ffDone = (x) => x.status === 'shipped' && branchExists(root, branchOf(x.id)) && isAncestor(root, branchOf(x.id), c.base);
+  for (const w of list(root).map((x) => (merged.has(branchOf(x.id)) ? { ...x, closed: true, status: `${x.status} · PR 병합됨` } : ffDone(x) ? { ...x, closed: true, status: `${x.status} · ${c.base}에 병합됨` } : x))) if (!w.closed && w.unknown) out.push({ ...w, action: 'skip(기록 없음 — 손으로 확인)' }); else if (w.closed) { if (w.dirty) out.push({ ...w, action: 'skip(dirty)' }); else {
+    if (!apply) { out.push({ ...w, action: 'would-remove' }); continue; }
+    // 한 worktree의 옮기기 실패가 나머지를 막지 않는다 · 옮기지 못한 것이 있으면 그 worktree는 지우지 않는다(#44 리뷰 P2)
+    const rs = rescueIgnored(root, join(root, c.dir, w.id), w.id, { link: c.link, ...(rescueLimit ? { limit: rescueLimit } : {}) });
+    const extra = { ...(rs.moved.length ? { rescued: `${rs.dest}/ (${rs.moved.length})` } : {}), ...(rescueNotes(rs).length ? { notes: rescueNotes(rs) } : {}) };
+    if (rs.failed.length || rs.large.length) { out.push({ ...w, action: 'kept(무시 파일을 옮기지 못함 — 확인 뒤 다시 gc --apply 또는 손으로)', ...extra }); continue; }
+    try { git(root, ['worktree', 'remove', join(root, c.dir, w.id)], { quiet: true }); if (branchExists(root, branchOf(w.id))) git(root, ['branch', '-D', branchOf(w.id)], { quiet: true }); out.push({ ...w, action: 'removed', ...extra }); }
+    catch (e) { out.push({ ...w, action: `kept(지우지 못함 — ${String(e.message || e).split('\n')[0]})`, ...extra }); }
+  } }
   for (const b of git(root, ['branch', '--list', 'fdr/*', 'rfc/*', 'ho/*', 'plan/*', 'mtg/*']).split('\n').map((s) => s.replace(/^\*?\s*/, '')).filter(Boolean)) {
     const id = b.split('/')[1]; const r = record(root, id);
     if (existsSync(join(root, c.dir, id))) continue;   // worktree가 있는 브랜치는 위 고리가 판정한다
@@ -505,6 +562,11 @@ if (process.argv.includes('--self-test')) {
       try { finish(tmp, p.fdr, { gates: false }); fails.push('O56 finish: 병합이 쓸 경로의 미추적 파일을 넘김'); } catch (e) { if (!/겹친다/.test(e.message)) fails.push('O56 겹침 거부 사유: ' + e.message); }
       rmSync(join(tmp, 'src', 'spike.ts')); }
     const otherRec = join(tmp, FDR_DIR, 'FDR-260101-othersession'); mkdirSync(otherRec, { recursive: true }); writeFileSync(join(otherRec, 'fdr.md'), '다른 세션이 new-doc으로 막 만든 기록(미커밋)\n');
+    // O61 — worktree의 무시 파일(.scratch 작업물)은 finish가 worktree를 지우기 전에 본 트리 .scratch/<ID>-worktree/로 옮긴다 · node_modules 같은 재생성물은 옮기지 않는다
+    mkdirSync(join(tmp, '.git', 'info'), { recursive: true }); appendFileSync(join(tmp, '.git', 'info', 'exclude'), '\n.scratch/*\nnode_modules/\n');   // 시험 저장소에 템플릿과 같은 무시 규칙(worktree가 같이 쓴다)
+    const w2p = join(tmp, '.worktrees', p.fdr); mkdirSync(join(w2p, '.scratch', '261202-next'), { recursive: true }); writeFileSync(join(w2p, '.scratch', '261202-next', 'step2.patch'), '다음 단계 patch\n');
+    mkdirSync(join(w2p, 'node_modules', 'x'), { recursive: true }); writeFileSync(join(w2p, 'node_modules', 'x', 'i.js'), '');
+    appendFileSync(join(tmp, '.git', 'info', 'exclude'), 'huge/\n'); mkdirSync(join(w2p, 'huge'), { recursive: true }); writeFileSync(join(w2p, 'huge', 'f.bin'), 'x'.repeat(4096));   // #44 P2 — 상한(1KB로 줄여 시험)을 넘는 무시 항목
     // O69 — 다른 세션 리뷰어가 받은 HO의 request.md(추적)를 고쳐 둠 → 이 병합과 겹치지 않으니 막지 않고 그대로 둔다(커밋에 쓸어 담지 않음)
     const hoRel = 'docs/handoffs/HO-260101-o69/request.md'; const hoAbs = join(tmp, ...hoRel.split('/'));
     mkdirSync(dirname(hoAbs), { recursive: true }); writeFileSync(hoAbs, 'status: sent\n');
@@ -512,17 +574,26 @@ if (process.argv.includes('--self-test')) {
     writeFileSync(hoAbs, 'status: taken\n');
     // O65 — ff 직전 다른 세션이 main에 커밋: 늘 나아가면 상한에서 멈추고(worktree · 브랜치 그대로) · 한 번이면 base를 merge로 받고 다시 ff
     let o65n = 0; const advanceMain = () => { o65n++; const rel = `docs/o65-${o65n}.md`; writeFileSync(join(tmp, ...rel.split('/')), `다른 세션 커밋 ${o65n}\n`); git(tmp, ['add', '--', rel]); git(tmp, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', `다른 세션 ${o65n}`, '--', rel], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); };
-    try { finish(tmp, p.fdr, { gates: false, beforeFf: () => advanceMain() }); fails.push('O65 finish: main이 늘 나아가는데 상한 없이 끝남'); } catch (e) { if (!/계속 나아간다/.test(e.message)) fails.push('O65 상한 사유: ' + e.message); }
+    try { finish(tmp, p.fdr, { gates: false, rescueLimit: 1024, beforeFf: () => advanceMain() }); fails.push('O65 finish: main이 늘 나아가는데 상한 없이 끝남'); } catch (e) { if (!/계속 나아간다/.test(e.message)) fails.push('O65 상한 사유: ' + e.message); }
     if (o65n !== FF_RETRIES + 1) fails.push(`O65 finish: 재시도 상한 ${FF_RETRIES}(시도 ${FF_RETRIES + 1})에서 멈춰야 하는데 ${o65n}번 시도`);
     if (!existsSync(join(tmp, '.worktrees', p.fdr)) || isAncestor(tmp, branchOf(p.fdr), 'main')) fails.push('O65 finish: 상한에서 멈췄는데 worktree가 없거나 병합됨');
     // gates: true — 재시도 때 검사(lint · 리뷰 하한)를 다시 돈다: 처음 1 + 재시도 1. 검사기는 시험용(이 임시 저장소의 lint · 리뷰 판정은 다른 시험이 본다)
-    const gateCalls = []; let f2; try { f2 = finish(tmp, p.fdr, { gates: true, gateRunner: (k) => gateCalls.push(k), beforeFf: (a) => { if (a === 0) advanceMain(); } }); } catch (e) { fails.push('O56 · O69 · O65 finish: 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
+    const gateCalls = []; let f2; try { f2 = finish(tmp, p.fdr, { gates: true, rescueLimit: 1024, gateRunner: (k) => gateCalls.push(k), beforeFf: (a) => { if (a === 0) advanceMain(); } }); } catch (e) { fails.push('O56 · O69 · O65 finish: 다른 세션의 미추적 새 기록 · 받은 HO request.md 변경 · main 나아감 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
     if (gateCalls.join(',') !== 'first,retry') fails.push('O65 finish: 재시도 때 검사를 다시 돌리지 않음 ' + gateCalls.join(','));
     if (!f2.notes.some((n) => /ff 직전 main가 나아가 merge로 받고/.test(n)) || !existsSync(join(tmp, 'docs', `o65-${o65n}.md`)) || f2.merged !== 'ff') fails.push('O65 finish: main이 한 번 나아갔을 때 merge로 받고 다시 ff하지 않음 ' + JSON.stringify(f2.notes));
     if (!f2.notes.some((n) => /추적 파일 변경 1개.*겹치지 않아 그대로/.test(n))) fails.push('O69 finish: 겹치지 않는 추적 변경을 알리지 않음 ' + JSON.stringify(f2.notes));
     if (rd(hoAbs) !== 'status: taken\n') fails.push('O69 finish: 다른 세션의 HO request.md 변경이 사라지거나 바뀜');
     if (git(tmp, ['log', '--format=%H', '-1', '--', hoRel]) !== git(tmp, ['log', '--format=%H', '--grep=HO 보냄', '-1'])) fails.push('O69 finish: 다른 세션의 HO request.md 변경을 커밋에 쓸어 담음');
     git(tmp, ['checkout', '--', hoRel]);   // 다른 세션 몫을 되돌려 뒤 시험(병합 뒤 깨끗함)에 섞지 않는다
+    { const kept = join(tmp, '.scratch', `${p.fdr}-worktree`, '.scratch', '261202-next', 'step2.patch');
+      if (!existsSync(kept)) fails.push('O61 finish: worktree의 .scratch 작업물이 사라짐');
+      if (existsSync(join(tmp, '.scratch', `${p.fdr}-worktree`, 'node_modules'))) fails.push('O61 finish: node_modules까지 옮김');
+      if (!f2.notes.some((n) => /무시 파일 \d+개.*옮겼다/.test(n))) fails.push('O61 finish: 옮긴 것을 알리지 않음 ' + JSON.stringify(f2.notes));
+      rmSync(join(tmp, '.scratch', `${p.fdr}-worktree`), { recursive: true, force: true }); }
+    // #44 리뷰 P2 — 옮기지 못한(크기 상한) 무시 항목이 있으면 finish는 병합을 끝내되 worktree · 브랜치를 지우지 않고 알린다 → 확인 뒤 gc --apply로 정리
+    if (!existsSync(w2p) || !f2.notes.some((n) => /크기 상한을 넘어 옮기지 않은/.test(n)) || !f2.notes.some((n) => /지우지 않고 남겼다/.test(n))) fails.push('#44 P2 finish: 옮기지 못한 무시 항목이 있는데 worktree를 지우거나 알리지 않음 ' + JSON.stringify(f2.notes));
+    rmSync(join(w2p, 'huge'), { recursive: true, force: true }); { const gr = gc(tmp, { apply: true, merged: new Set() }); if (existsSync(w2p)) fails.push('#44 P2 gc 정리 결과 ' + JSON.stringify(gr.filter((x) => x.id === p.fdr))); }
+    for (const n of ['', '-2']) rmSync(join(tmp, '.scratch', `${p.fdr}-worktree${n}`), { recursive: true, force: true });
     if (!f2.notes.some((n) => /겹치지 않아 그대로/.test(n))) fails.push('O56 finish: 겹치지 않는 미추적을 알리지 않음');
     if (!existsSync(join(otherRec, 'fdr.md'))) fails.push('O56 finish: 다른 세션의 미추적 기록이 사라짐');
     rmSync(otherRec, { recursive: true, force: true });
@@ -534,7 +605,27 @@ if (process.argv.includes('--self-test')) {
     const w2 = start(tmp, p.fdr); writeFileSync(join(w2.path, 'src', 'b.ts'), 'b'); g('add -A', w2.path); g('commit -q -m b', w2.path);
     writeFileSync(join(tmp, FDR_DIR, p.fdr, 'fdr.md'), rd(join(tmp, FDR_DIR, p.fdr, 'fdr.md')).replace(/^status:.*$/m, 'status: closed')); g('add -A'); g('commit -q -m close');
     const gcr = gc(tmp); if (!gcr.some((x) => x.id === p.fdr && x.action === 'would-remove')) fails.push('gc: 닫힌 기록의 worktree 미검출');
-    gc(tmp, { apply: true, merged: new Set() }); if (existsSync(join(tmp, '.worktrees', p.fdr)) || g('branch --list fdr/*')) fails.push('gc --apply 미정리');
+    // #44 리뷰 P2 · P3 — gc --apply: 크기 상한을 넘는 무시 항목이 있으면 그 worktree를 남기고(작은 것 · 비밀 알림은 옮김) · 다음 gc가 같은 ID 사본을 -2로 · 그 뒤 정리
+    { appendFileSync(join(tmp, '.git', 'info', 'exclude'), 'big/\n'); mkdirSync(join(w2.path, 'big'), { recursive: true }); writeFileSync(join(w2.path, 'big', 'f.bin'), 'x'.repeat(4096)); mkdirSync(join(w2.path, '.scratch'), { recursive: true }); writeFileSync(join(w2.path, '.scratch', 'note.md'), 'n'); writeFileSync(join(w2.path, '.scratch', '.env'), 'K=1');
+      const d1 = join(tmp, '.scratch', `${p.fdr}-worktree`); const d2 = join(tmp, '.scratch', `${p.fdr}-worktree-2`);
+      const gk = gc(tmp, { apply: true, merged: new Set(), rescueLimit: 1024 }); const gw = gk.find((x) => x.id === p.fdr) || {};
+      if (!existsSync(w2.path) || !/^kept/.test(gw.action || '') || !(gw.notes || []).some((n) => /크기 상한/.test(n))) fails.push('#44 P2 gc: 크기 상한 넘는 무시 항목이 있는데 worktree를 지우거나 알리지 않음 ' + JSON.stringify(gw));
+      if (!existsSync(join(d1, '.scratch', 'note.md')) || existsSync(join(d1, 'big'))) fails.push('#44 P3 gc: 상한 밑은 옮기고 넘는 것은 남겨야');
+      if (!(gw.notes || []).some((n) => /비밀일 수 있는 파일.*\.env/.test(n))) fails.push('#44 P3 gc: 옮긴 .env를 알리지 않음 ' + JSON.stringify(gw.notes));
+      gc(tmp, { apply: true, merged: new Set() });
+      if (!existsSync(join(d2, 'big', 'f.bin')) || readFileSync(join(d1, '.scratch', 'note.md'), 'utf8') !== 'n') fails.push('#44 P3 같은 ID 두 번째 옮기기가 앞 사본을 덮거나 -2로 가지 않음');
+      rmSync(d1, { recursive: true, force: true }); rmSync(d2, { recursive: true, force: true }); }
+    if (existsSync(join(tmp, '.worktrees', p.fdr)) || g('branch --list fdr/*')) fails.push('gc --apply 미정리');
+    // #44 리뷰 P2 · P3 — rescueIgnored 직접: 옮기다 실패하면 던지지 않고 failed로 · --discard-ignored는 옮기지 않고 dropped · work.link · 재생성물(bin · vendor)은 빼고 · 조상만
+    { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const rr = mkdtempSync(join(tmpdir(), 'rescue-')); const rw = join(rr, 'w'); const rroot = join(rr, 'root'); mkdirSync(rw); mkdirSync(rroot);
+      g('init -q', rw); writeFileSync(join(rw, '.gitignore'), 'work/\nbin/\nvendor/\nshared/\n'); for (const f of ['work/a/x.txt', 'work/b.txt', 'bin/x.dll', 'vendor/y.php', 'shared/z.txt']) { mkdirSync(dirname(join(rw, f)), { recursive: true }); writeFileSync(join(rw, f), f); }
+      const ok = rescueIgnored(rroot, rw, 'FDR-1', { link: ['shared'] });
+      if (JSON.stringify(ok.moved) !== '["work"]' || ok.failed.length) fails.push('#44 P3 rescueIgnored 고를 것(조상 · bin · vendor · link 빼기): ' + JSON.stringify(ok));
+      const dd = rescueIgnored(rroot, rw, 'FDR-1', { discard: true, link: ['shared'] }); if (dd.moved.length || JSON.stringify(dd.dropped) !== '["work"]') fails.push('#44 P3 --discard-ignored: ' + JSON.stringify(dd));
+      rmSync(join(rroot, '.scratch'), { recursive: true, force: true }); writeFileSync(join(rroot, '.scratch'), '폴더 자리에 파일 — 옮기기 실패를 일으킨다');
+      let bad; try { bad = rescueIgnored(rroot, rw, 'FDR-1'); } catch (e) { fails.push('#44 P2 옮기다 실패하면 던짐: ' + e.message); }
+      if (bad && (!bad.failed.length || bad.moved.length || !rescueNotes(bad).some((n) => /옮기다 실패/.test(n)))) fails.push('#44 P2 옮기기 실패를 failed로 돌려주지 않음 ' + JSON.stringify(bad));
+      rmSync(rr, { recursive: true, force: true }); }
     // automation BL-261104-harness-gc-branch-only-record — 기록이 브랜치에만 있는 활성 worktree(PR 병합 전)·main에도 브랜치에도 기록이 없는 것·worktree 없는 브랜치를 gc --apply가 지우지 않는다
     { const { create: mk } = await import(pathToFileURL(join(tmp, '.harness', 'scripts', 'new-doc.mjs')).href);
       const b1 = mk(tmp, 'fdr', 'branch-only', '브랜치에만', { agent: 't', profile: 'lite' }); g('add -A'); g('commit -q -m b1');
@@ -667,7 +758,7 @@ if (process.argv.includes('--self-test')) {
   } catch (e) { fails.push('예외: ' + e.message); }
   try { for (const w of (g('worktree list --porcelain').match(/^worktree (.+)$/gm) || []).slice(1)) g(`worktree remove --force "${w.slice(9)}"`); } catch { /* */ }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (--json list·start·finish · start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·본 트리 O56(추적 변경 거부 · 병합 경로 겹침 거부 · 남의 미추적 새 기록 통과 · PR은 본 트리 안 봄)·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (--json list·start·finish · start·링크·도구 ignore·promote squash·finish rfc 기록만·세션 로그 보고·config 해석(CRLF·빈 줄·블록 목록)·ff 리뷰 하한 6(⑧ 포함·스스로 등재한 루트 파일 2)·finish fdr ff·worktree 무시 파일 보존(O61)·본 트리 O56(추적 변경 거부 · 병합 경로 겹침 거부 · 남의 미추적 새 기록 통과 · PR은 본 트리 안 봄)·gc · PR 모드: push·본문·병합 PR 정리·protect · 원격 점유: start push·이미 착수 거부·takeover·갈라짐 거부·--no-claim·기록만 반입 뒤 원격 삭제·원격 끊김 거부)');
   process.exit(fails.length ? 1 : 0);
 }
 
@@ -677,8 +768,8 @@ const JSON_OUT = process.argv.includes('--json'); // 기계 출력(jsonOut) — 
 try {
   if (cmd === 'start' && JSON_OUT) { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); console.log(JSON.stringify(jsonOut('start', r, DEFAULT_ROOT))); }
   else if (cmd === 'start') { const r = start(DEFAULT_ROOT, a, { base: opt('--base'), claim: !process.argv.includes('--no-claim'), takeover: process.argv.includes('--takeover') }); for (const x of r.notes || []) console.log(x); console.log(`${r.id} → ${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}  (cd 해서 작업 · 끝나면 work.mjs finish ${r.id})${r.claimed === 'pushed' ? ' · origin에 브랜치를 올려 점유했다 — 커밋할 때마다 push' : r.claimed === 'remote' ? ' · origin 브랜치를 이어 연다' : ''}`); }
-  else if (cmd === 'finish' && JSON_OUT) { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(JSON.stringify(jsonOut('finish', r, DEFAULT_ROOT))); }
-  else if (cmd === 'finish') { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft') }); console.log(`${r.id}: ${r.merged}${r.note ? ' — ' + r.note : ''} · worktree·브랜치 ${r.merged === 'pr' ? '유지' : '제거'}`); for (const x of r.notes || []) console.log(x); }
+  else if (cmd === 'finish' && JSON_OUT) { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft'), discardIgnored: process.argv.includes('--discard-ignored') }); console.log(JSON.stringify(jsonOut('finish', r, DEFAULT_ROOT))); }
+  else if (cmd === 'finish') { const r = finish(DEFAULT_ROOT, a, { draft: process.argv.includes('--draft'), discardIgnored: process.argv.includes('--discard-ignored') }); console.log(`${r.id}: ${r.merged}${r.note ? ' — ' + r.note : ''} · worktree·브랜치 ${r.merged === 'pr' ? '유지' : '제거'}`); for (const x of r.notes || []) console.log(x); }
   else if (cmd === 'promote') { const r = await promote(DEFAULT_ROOT, a, b, c, { agent: withOwner(opt('--agent') || process.env.HARNESS_AGENT || '(모델 미확인)', ownerOf(DEFAULT_ROOT, opt('--owner'))) }); console.log(`${r.from} → ${r.fdr} (${r.branch} @ ${relative(DEFAULT_ROOT, r.path)}) — spike 커밋 1개로 재기반. 스펙 델타·테스트를 붙여 finish`); }
   else if (cmd === 'list' && JSON_OUT) console.log(JSON.stringify(jsonOut('list', list(DEFAULT_ROOT), DEFAULT_ROOT)));
   else if (cmd === 'list') { const l = list(DEFAULT_ROOT); console.log(l.length ? l.map((w) => `${w.id}  ${w.status}${w.dirty ? '  (미커밋)' : ''}${w.closed ? '  ← 닫힘: gc 대상' : ''}`).join('\n') : '열린 worktree 없음'); }
