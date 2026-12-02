@@ -40,8 +40,9 @@ export const hasText = (t) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(t.replace(/[\p{Defa
 /** 리뷰 칸 해석 — 파일 원문(standard 06-review.md · lite fdr.md)에서 판정 줄·리뷰어 */
 function parseReview(raw, std) {
   const text = std ? raw : ((raw.split(/^## 5\. Review[^\n]*$/m)[1] || '').split(/^## /m)[0]);
-  const verdictLine = text.split('\n').find((l) => /^\s*-\s*(판정[:：]\s*)?(통과|재작업|조건부)/.test(l) && !/통과\s*\|/.test(l)) || '';
-  const reviewerLine = ((text.match(/리뷰어\(모델\)[:：][^\S\n]*([^\n]*)/) || [])[1] || '').trim();   // 줄 끝을 넘지 않는다 — 칸이 비면 다음 줄을 리뷰어로 읽지 않게
+  // 재리뷰 라운드를 §5에 누적해 적으면 판정 줄 · 리뷰어 줄이 여럿이다 — 마지막(가장 새) 것을 읽는다(O67 — 첫 줄 옛 「재작업」을 읽어 마지막 통과를 인정하지 않았다)
+  const verdictLine = text.split('\n').filter((l) => /^\s*-\s*(판정[:：]\s*)?(통과|재작업|조건부)/.test(l) && !/통과\s*\|/.test(l)).pop() || '';
+  const reviewerLine = ([...text.matchAll(/리뷰어\(모델\)[:：][^\S\n]*([^\n]*)/g)].map((m) => m[1].trim()).filter(Boolean).pop() || '');   // 줄 끝을 넘지 않는다 — 칸이 비면 다음 줄을 리뷰어로 읽지 않게
   const reviewer = reviewerLine.split('·')[0].trim();
   return { text, verdictLine, reviewer, reviewerLine };
 }
@@ -95,7 +96,7 @@ export function sameAsAuthor(r) {
 export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np = NON_PRODUCT) {
   // 기준점 = 판정 줄 · 리뷰어 · 「판정 기준」 줄 중 하나라도 마지막으로 바뀐 커밋. 재리뷰가 판정 기준(커밋)만 고쳐 적어도 그 커밋이 기준이 된다(실증 O25 — 기준이 1차 판정에 머물러 재리뷰 뒤에도 무효였다)
   // 「판정 기준:」은 리뷰 칸(§5 · 06-review.md) 어디든 — 줄 머리든 리뷰어 줄 안의 한 조각이든(O59: 「- 리뷰어(모델): … · 판정 기준: abc123」을 못 읽어 판정 뒤 변경으로 거부)
-  const basisOf = (raw) => (((parseReview(raw, std).text || '').match(/판정\s*기준[:：][^·\n]*/) || [''])[0]).replace(/\s+/g, ' ').trim();
+  const basisOf = (raw) => (([...(parseReview(raw, std).text || '').matchAll(/판정\s*기준[:：][^·\n]*/g)].pop() || [''])[0]).replace(/\s+/g, ' ').trim();   // 마지막 「판정 기준:」(O67)
   //   판정 기준 줄만 바뀐 커밋은 같은 커밋에 리뷰 원문(<기록>/evidence/review/) 변경이 있을 때만 기준점으로 인정한다 — 구현 쪽이 기준 줄만 고쳐 판정을 옮기지 못하게(리뷰 #29 P2)
   const evDir = reviewPath.replace(/[^/]+$/, '') + 'evidence/review/';
   //   첫 판정 뒤의 이동(판정 줄 · 리뷰어 · 판정 기준 줄이 바뀜)은 같은 커밋에 **판정 줄을 담은 리뷰 원문**(evidence/review/ 아래 — 통과 · 조건부 · 재작업 줄)이 있을 때만 인정한다.
@@ -253,6 +254,10 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     lite('FDR-260101-blank'); if (!PR('FDR-260101-blank').some((x) => /판정 없음/.test(x))) fails.push('양식 그대로 = 판정 없음');
     lite('FDR-260101-ok', { verdict: '통과', reviewer: 'reviewer(b)' }); if (PR('FDR-260101-ok').length) fails.push('통과 오탐: ' + PR('FDR-260101-ok').join(' | '));
     lite('FDR-260101-rework', { verdict: '재작업', reviewer: 'reviewer(b)' }); if (!PR('FDR-260101-rework').some((x) => /재작업/.test(x))) fails.push('재작업 미차단');
+    // O67 — §5에 재리뷰 라운드를 누적해 적으면 마지막 판정 줄 · 리뷰어 줄을 읽는다(첫 줄 옛 재작업을 읽던 막힘) · 거꾸로 마지막이 재작업이면 막는다
+    { const rounds = (id, a, b) => w(`docs/features/${id}/fdr.md`, `---\nid: ${id}\nstatus: shipped\nrisk: low\nscope: [src/a/**]\n---\n\n# ${id}\n\n- 작성: dev(a) · 2026-01-01\n\n## 5. Review (접점 ②)\n\n### 1차\n- 리뷰어(모델): reviewer(b) · 2026-01-02\n- 판정: ${a}\n\n### 2차(재리뷰)\n- 리뷰어(모델): reviewer(c) · 2026-01-03\n- 판정: ${b}\n- 판정 기준: abc1234\n\n## 세션 로그\n`);
+      rounds('FDR-260101-o67a', '재작업 — 오류 처리 없음', '통과'); if (PR('FDR-260101-o67a').length) fails.push('O67 누적 라운드 — 마지막 통과를 인정하지 않음: ' + PR('FDR-260101-o67a').join(' | '));
+      rounds('FDR-260101-o67b', '통과', '재작업 — 회귀'); if (!PR('FDR-260101-o67b').some((x) => /재작업/.test(x))) fails.push('O67 누적 라운드 — 마지막 재작업을 놓침'); }
     lite('FDR-260101-self', { verdict: '통과', reviewer: 'dev(a)' }); if (!PR('FDR-260101-self').some((x) => /자기 검증자/.test(x))) fails.push('자기 리뷰 미차단');
     // O59 — 같은 모델의 다른 세션 · 서브에이전트는 다른 검증자(줄 전체로) / 같은 세션 ID · 구분 표지 없음은 같다 / 메시지에 예시
     { const M = 'Claude Code (claude-opus-5-5)';
@@ -382,6 +387,15 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3n', RP, EV)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 판정 줄 없는 evidence 파일로 기준점이 옮겨짐');
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('j3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('#29 P2 판정 줄 글자 하나(마침표)로 기준점이 옮겨짐');
       if (!PRd([c('v1', RP), c('a2', 'src/a/x.ts'), c('k3', RP, EV), c('b4', 'src/a/x.ts')]).some((x) => /판정 뒤/.test(x))) fails.push('재리뷰 뒤 다시 바꾼 코드 미차단');
+      // O67 — 판정 줄을 라운드마다 덧붙인 재리뷰(첫 줄은 그대로 · 마지막 줄 · 판정 기준이 새것) + 리뷰 원문이면 기준이 옮겨진다
+      { const show4 = (sha, path) => (path === RP && sha[0] === 'm' ? judged.replace('- 판정: 통과', '- 판정: 통과\n\n### 2차\n- 리뷰어(모델): reviewer(c)\n- 판정: 통과 — 반영 확인\n- 판정 기준: 1234abc') : show2(sha, path));
+        const PRm = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show4 });
+        { const rr = PRm([c('v1', RP), c('a2', 'src/a/x.ts'), c('m3', RP, EV)]); if (rr.length) fails.push('O67 누적 재리뷰 + 원문이면 기준이 옮겨져야: ' + rr.join(' | ')); }
+        if (!PRm([c('v1', RP), c('a2', 'src/a/x.ts'), c('m3', RP)]).some((x) => /판정 뒤/.test(x))) fails.push('O67 원문 없이 누적 라운드만 더한 커밋이 기준점을 옮김'); }
+      // O67 — 판정 줄 · 리뷰어는 그대로 두고 「판정 기준:」만 새로 덧붙인 재리뷰(+ 원문) — 마지막 기준을 읽어야 기준점이 옮겨진다
+      { const show5 = (sha, path) => (path === RP && sha[0] === 'q' ? judged.replace('- 판정: 통과', '- 판정: 통과\n- 판정 기준: 1111aaa') : path === RP && sha[0] === 'n' ? judged.replace('- 판정: 통과', '- 판정: 통과\n- 판정 기준: 1111aaa\n- 판정: 통과\n- 판정 기준: 2222bbb') : path === 'src/a/x.ts' ? (sha === 'q1' ? 'A' : 'B') : show2(sha, path));   /* 제품 파일은 판정 뒤 바뀜(q1 A → B) */
+        const PRn = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show5 });
+        { const rr = PRn([c('q1', RP), c('a2', 'src/a/x.ts'), c('n3', RP, EV)]); if (rr.length) fails.push('O67 마지막 판정 기준을 읽지 않음: ' + rr.join(' | ')); } }
       // O59 — 「판정 기준:」이 리뷰어 줄 안의 한 조각이어도 읽는다(i = 리뷰어 줄 끝에 「· 판정 기준: …」) · 메시지에 예시
       const show3 = (sha, path) => (path === RP && sha[0] === 'i' ? judged.replace(/(- 리뷰어\(모델\):[^\n]*)/, '$1 · 판정 기준: 1234abc (재리뷰)') : show2(sha, path));
       const PRi = (commits) => prProblems(t, { base: 'main', head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', RP], commits, showAt: show3 });
