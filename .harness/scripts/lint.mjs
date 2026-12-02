@@ -112,6 +112,9 @@ const DOCS_ALLOW = [...DOCS_DIRS];
 const RULES_ALLOW = ['product.md', 'human-only.yaml', 'runbooks', 'domain', 'README.md'];
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
+/** 머리말 status 값 — 줄 끝 주석(# draft | …) · 따옴표를 허용한다(O66 — 정규식이 주석 붙은 머리말을 못 받아 shipped FDR이 「진행 중」으로 남았다) */
+export const statusOf = (head) => yamlScalar(String(head || ''), 'status').replace(/^["']|["']$/g, '');
+const CLOSED = (head) => /^(shipped|closed|abandoned)$/.test(statusOf(head));
 const frontmatter = (text) => (text.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
 const mdStatus = (t) => (t.match(/^- 상태:\s*(\S+)/m) || [])[1] || '';
 
@@ -155,7 +158,7 @@ export function fdrBranchScopes(root) {
     const show = (p) => gitRun('show', `${ref}:docs/features/${id}/${p}`);
     const head = show('manifest.yaml') ?? (show('fdr.md') || '').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
     if (head == null) continue;
-    out.set(id, { id, scope: scopeOf(head), from: `브랜치 ${local ? '' : 'origin/'}fdr/${id}`, closed: /^status:\s*(shipped|closed|abandoned)\s*$/m.test(head) });
+    out.set(id, { id, scope: scopeOf(head), from: `브랜치 ${local ? '' : 'origin/'}fdr/${id}`, closed: CLOSED(head) });
   }
   return [...out.values()];
 }
@@ -172,7 +175,7 @@ export function baseClosedFdrs(root, ids, base = 'main') {
     for (const ref of refs) {
       const show = (p) => gitRun('show', `${ref}:docs/features/${id}/${p}`);
       const head = show('manifest.yaml') ?? (show('fdr.md') || '').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
-      if (head && /^status:\s*(shipped|closed|abandoned)\s*$/m.test(head)) { out.add(id); break; }
+      if (head && CLOSED(head)) { out.add(id); break; }
     }
   }
   return out;
@@ -305,7 +308,7 @@ export function lint(root) {
     const dir = r.path; const n = r.name;
     const isStd = existsSync(join(dir, 'manifest.yaml'));
     const head = isStd ? rd(join(dir, 'manifest.yaml')) : frontmatter(rd(join(dir, 'fdr.md')));
-    if (yamlScalar(head, 'status') !== 'closed') continue;
+    if (statusOf(head) !== 'closed') continue;
     const id = yamlScalar(head, 'id') || n;
     const cap = yamlScalar(head, 'capability').replace(/^(null|~)$/, '');
     const spec = cap ? rd(join(root, 'docs', 'specs', cap, 'spec.md')) : '';
@@ -346,7 +349,7 @@ export function lint(root) {
     const n = r.name; const head = rd(join(r.path, 'manifest.yaml')) || frontmatter(rd(join(r.path, 'fdr.md')));
     const risk = yamlScalar(head, 'risk').replace(/^["']|["']$/g, '');   // ⑱ risk 값 — 오타·대문자는 high 검사(ci 사인오프·서브에이전트 거부)를 비켜 갈 수 있다. 비어 있으면 ci가 low로 읽는다(양식은 늘 low로 채운다)
     if (risk && !['low', 'medium', 'high'].includes(risk)) problems.push(`risk 값: ${n}의 risk(${risk})는 low|medium|high(소문자) 중 하나 — HARNESS §4`);
-    if (/^(shipped|closed|abandoned)$/.test(yamlScalar(head, 'status'))) continue;   // shipped = 이미 main에 병합 — 동시 편집 위험이 없다. 겹침은 병합 전(draft·in-progress)끼리만
+    if (CLOSED(head)) continue;   // shipped = 이미 main에 병합 — 동시 편집 위험이 없다. 겹침은 병합 전(draft·in-progress)끼리만
     liveFdrs.push({ id: n, scope: scopeOf(head), from: '' });
   }
   // O43 — 브랜치 쪽 scope도 본다: 진행 중 FDR의 scope는 그 브랜치(fdr/<ID>)의 기록에서 먼저 바뀐다. main만 보면 다른 PLAN · FDR이 같은 파일을 넣은 것을 놓친다.
@@ -506,7 +509,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       fdr('FDR-000000-main', 'in-progress', 'src/x/**'); fdr('FDR-000000-mv', 'draft', 'src/q/**'); G('add -A'); G('commit -q -m base');
       G('switch -q -c fdr/FDR-000000-only'); fdr('FDR-000000-only', 'in-progress', 'src/x/y.ts'); G('add -A'); G('commit -q -m only');   // main에 없는 기록
       G('switch -q main'); G('switch -q -c fdr/FDR-000000-mv'); fdr('FDR-000000-mv', 'in-progress', 'src/x/z/**'); G('add -A'); G('commit -q -m mv');   // 브랜치에서 scope를 옮김
-      G('switch -q main'); G('switch -q -c fdr/FDR-000000-done'); fdr('FDR-000000-done', 'shipped', 'src/x/**'); G('add -A'); G('commit -q -m done');  // 브랜치에서 shipped
+      G('switch -q main'); G('switch -q -c fdr/FDR-000000-done'); fdr('FDR-000000-done', 'shipped             # draft | in-progress | shipped', 'src/x/**');   /* O66 — 머리말 줄 끝 주석 */ G('add -A'); G('commit -q -m done');  // 브랜치에서 shipped
       G('switch -q main');
       const ov = lint(t3).filter((x) => x.startsWith('scope 겹침'));
       const has = (a, b) => ov.some((x) => x.includes(a) && x.includes(b));
@@ -528,7 +531,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       G('reset -q --hard'); G('switch -q main'); G('branch -q -D fdr/FDR-000000-only fdr/FDR-000000-mv fdr/FDR-000000-done');
       G('switch -q -c fdr/FDR-000000-new'); fdr('FDR-000000-new', 'in-progress', 'src/x/n.ts'); G('add -A'); G('commit -q -m new');
       const ovBefore = lint(t3).filter((x) => x.startsWith('scope 겹침') && x.includes('FDR-000000-new') && x.includes('FDR-000000-main'));
-      G('switch -q main'); fdr('FDR-000000-main', 'shipped', 'src/x/**'); G('add -A'); G('commit -q -m main-shipped'); const shippedSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: t3, encoding: 'utf8' }).trim();
+      G('switch -q main'); fdr('FDR-000000-main', '"shipped"   # draft | in-progress | shipped', 'src/x/**'); G('add -A'); G('commit -q -m main-shipped');   /* O66 — 따옴표 · 줄 끝 주석 */ const shippedSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: t3, encoding: 'utf8' }).trim();
       G('switch -q fdr/FDR-000000-new');
       const ovLocal = lint(t3).filter((x) => x.startsWith('scope 겹침') && x.includes('FDR-000000-main'));
       G('switch -q main'); G('reset -q --hard HEAD~1'); G(`update-ref refs/remotes/origin/main ${shippedSha}`); G('switch -q fdr/FDR-000000-new');   // 로컬 main은 옛판 · origin/main만 shipped
