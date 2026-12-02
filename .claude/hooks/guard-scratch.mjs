@@ -15,7 +15,7 @@ import { git as runGit, gitPaths, runResult } from '../../.harness/scripts/lib/r
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs } from '../../.harness/scripts/lib/write-targets.mjs';
+import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs, nestedShells, heredocRunners } from '../../.harness/scripts/lib/write-targets.mjs';
 import { CORE_PATHS } from '../../.harness/scripts/lib/core-files.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
@@ -277,6 +277,32 @@ function gitAliases(root) {
   return out;
 }
 
+/**
+ * 셸 명령 하나를 판정한다(Bash · PowerShell 도구 · 중첩 셸의 안쪽 문자열). 중첩 셸(bash -c · sh -c · cmd /c · pwsh -Command · eval)의 안쪽은 같은 판정을 다시 한다(깊이 3 · 넘으면 거부).
+ * -EncodedCommand와 안쪽이 변수 · 명령 치환 하나뿐인 꼴은 풀 수 없어 거부(#46 리뷰 P1). ctx: guard 문맥 + { base(보호 브랜치) · aliases }
+ */
+export function judgeShell(command, ctx, depth = 0) {
+  const cmd = stripQuotedHeredocs(command);   // 따옴표 친 heredoc 본문은 셸이 펼치지 않는다 — 단 셸 · 인터프리터로 넘기는 heredoc은 남긴다
+  let reason = judgeGitConfig(cmd, ctx);
+  if (!reason && /git|\$/i.test(String(cmd || ''))) reason = judgePush(cmd, { base: ctx.base || 'main', aliases: ctx.aliases || {} });   // O58 force push
+  if (!reason) reason = judgeGitOutput(cmd, ctx);   // O64 — git 출력 파일 옵션
+  if (!reason) reason = judgeGitInternal(cmd, ctx);   // #37 · #40 — git 폴더 · 설정 쓰기 · gh api ref
+  if (!reason) for (const t of writeTargets(cmd)) { reason = judge(t, ctx); if (reason) break; }
+  if (reason) return reason;
+  // 셸 · 인터프리터가 실행하는 heredoc 본문(#46 리뷰 P1) — 셸이면 같은 판정을 다시, 다른 인터프리터면 본문의 .git 경로가 이 저장소로 풀리거나 못 풀리면 거부
+  for (const h of heredocRunners(command)) {
+    if (h.runner === 'shell') { if (depth >= 3) return `heredoc 셸 본문이 너무 깊다 (#46 리뷰)`; const r2 = judgeShell(h.body, ctx, depth + 1); if (r2) return `heredoc 셸 본문: ${r2}`; continue; }
+    for (const m of gitMentions(h.body)) { if (/[$%`]|\$\(/.test(m)) return `${h.runner}로 넘기는 heredoc 본문의 .git 경로(${m})를 풀 수 없다 (#46 리뷰)`; if (gitDirPath(resolve(ctx.cwd || ctx.root, expandHome(m, ctx.home)), ctx) || gitConfigFileKind(resolve(ctx.cwd || ctx.root, expandHome(m, ctx.home)), ctx)) return `${h.runner}로 넘기는 heredoc 본문이 git 폴더 · 설정(${m})을 다룬다 — 인터프리터 코드 안의 쓰기는 판정할 수 없어 막는다 (#46 리뷰)`; }
+  }
+  for (const n of nestedShells(cmd)) {
+    if (n.encoded) return `중첩 셸의 인코딩 명령(-EncodedCommand)은 판정할 수 없어 막는다 — 명령을 그대로 적는다 (#46 리뷰)`;
+    if (n.unresolved) return `중첩 셸의 안쪽(${n.inner.slice(0, 60)})을 정적으로 풀 수 없다(변수 · 명령 치환) — 명령을 그대로 적는다 (#46 리뷰)`;
+    if (depth >= 3) return `중첩 셸이 너무 깊다(3단 넘음) — 명령을 펼쳐 적는다 (#46 리뷰)`;
+    const r = judgeShell(n.inner, ctx, depth + 1); if (r) return `중첩 셸 안쪽: ${r}`;
+  }
+  return null;
+}
+
 function deny(reason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `[guard-scratch] ${reason}` } }));
 }
@@ -331,7 +357,7 @@ if (process.argv.includes('--self-test')) {
       [{ tool_name: 'Bash', tool_input: { command: 'git status && git -c alias.p=push p --force-with-lease' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git push --dry-run origin rep/x' } }, false],
       // #37 리뷰 P2 — 인터프리터로 git 설정 · gh api ref 덮기(판정만 — 실행하지 않는다)
       [{ tool_name: 'Bash', tool_input: { command: "node -e \"require('fs').appendFileSync('.git/config','x')\"" } }, true], [{ tool_name: 'PowerShell', tool_input: { command: 'gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x' } }, true],
-      [{ tool_name: 'Bash', tool_input: { command: 'git log --output=.harness/HARNESS.md -1' } }, true], [{ tool_name: 'Bash', tool_input: { command: 'git diff --output=.scratch/261202-o64/d.patch' } }, false]];   // O64
+      [{ tool_name: 'Bash', tool_input: { command: 'git log --output=.harness/HARNESS.md -1' } }, true], [{ tool_name: 'Bash', tool_input: { command: "bash -c 'echo x > .git/config'" } }, true], /* #46 — 중첩 셸 */ [{ tool_name: 'Bash', tool_input: { command: 'git diff --output=.scratch/261202-o64/d.patch' } }, false]];   // O64
     for (const [inp, want] of hk) { let o = ''; try { o = run(inp); } catch (e) { o = String(e.stdout || ''); } if (/"deny"/.test(o) !== want) { fail++; console.error(`FAIL 훅 연결 ${JSON.stringify(inp.tool_input)}: want ${want ? 'deny' : '허용'}`); } } }
   // O58 — 보호 브랜치(harness.yaml work.base 포함) · 저장된 별칭
   const pcases = [
@@ -378,7 +404,7 @@ if (process.argv.includes('--self-test')) {
   // #40 후속 2 — 따옴표 heredoc 본문 · 읽기 검사 · 변이 보강(2>&1만 · 다시 정한 환경 변수만 · Push-Location만 잡는 꼴)
   const fcases3 = [
     ["cat > docs/x.md <<'EOF'\n본문의 `코드` · $(x) · .git/config 글자\nEOF", null], ['cat > docs/x.md <<"EOF"\n`a` $(b)\nEOF', null], ["cat > docs/x.md <<EOF\n$(echo x > .git/config)\nEOF", 'deny'],
-    ["bash <<'EOF'\necho x > .git/config\nEOF", 'deny'], ["cat > .git/config <<'EOF'\nx\nEOF", 'deny'],
+    ["cat > .git/config <<'EOF'\nx\nEOF", 'deny'],   /* 셸이 실행하는 heredoc 본문은 judgeShell 시험(#46)에서 */
     ['[ -f .git/index.lock ]', null], ['[ -f .git/index.lock ] && echo locked', null], ['test -f .git/index.lock || echo none', null], ['ls .git 2>&1', null], ['cat .git/HEAD 2>/dev/null', null],
     ['TEMP=x; echo y > $TEMP/out.txt', 'deny'], ['export TEMP=x; echo y > $TEMP/out.txt', 'deny'],
   ];
@@ -415,6 +441,17 @@ if (process.argv.includes('--self-test')) {
     ['git --work-tree=. status', null], ['git --git-dir=.git log -1', null], [`GIT_DIR=${T}/g git init`, null], ['git checkout -- src/a.ts', null], ['git checkout -- .', null], ['git restore src/x.ts', null],
     ['git checkout main', null], ['git checkout -b feature/x', null], ['git reset --hard HEAD', null], [`git config --file ${T}/c a.b c`, null], ['nice -n 5 git status', null], ['git config --file .scratch/c.cfg --get a.b', null],
   );
+  // #46 리뷰 — 중첩 셸 안쪽 재귀 판정 · heredoc을 셸 · 인터프리터로 넘기는 꼴(judgeShell)
+  { const sctx = { ...gctx, coreDiffers: () => false, indexDirty: () => false, base: 'main', aliases: {} };
+    const scases = [
+      ["bash -c 'echo x > .git/config'", 'deny'], ['sh -c "cd .git && printf x >> config"', 'deny'], ['cmd /c "echo x > .git\\config"', 'deny'], ['pwsh -Command "Set-Content .git/config x"', 'deny'],
+      ['powershell -EncodedCommand ZQBjAGgAbwA=', 'deny'], ['pwsh -enc ZQBjAGgAbwA=', 'deny'], ['bash -c "$CMD"', 'deny'], ["bash -c 'bash -c \"echo x > .git/config\"'", 'deny'], ["sh -c 'git push --force'", 'deny'],
+      ['eval "echo x > .git/hooks/pre-push"', 'deny'], ["cat <<'EOF' | bash\necho x > .git/config\nEOF", 'deny'], ["cat <<'EOF' | python\nopen('.git/config','w').write('x')\nEOF", 'deny'],
+      ["node <<'EOF'\nrequire('fs').writeFileSync('.git/hooks/pre-push','')\nEOF", 'deny'], ["cat <<'EOF' | sh\ngit reset --hard ORIG_HEAD\nEOF", 'deny'],
+      ["bash -c 'npm test'", null], ['sh -c "echo hi"', null], ['cmd /c dir', null], ['pwsh -Command "Get-ChildItem"', null], ["cat <<'EOF' > docs/x.md\n`.git/config` 설명 · $(x)\nEOF", null],
+      ["cat <<'EOF' | python\nprint('hello')\nEOF", null], ["bash <<'EOF'\nnpm test\nEOF", null], ["bash <<'EOF'\necho x > .git/config\nEOF", 'deny'],
+    ];
+    for (const [c, want] of scases) { const got = judgeShell(c, sctx) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL #46 judgeShell ${JSON.stringify(c)}: want ${want} got ${got} (${judgeShell(c, sctx)})`); } } }
   // #43 리뷰 재확인 — checkout-index --prefix · --temp / reset --hard · read-tree -u는 대상 판의 코어가 다를 때만(coreDiffers 주입 — v0.4.19만 다름) / restore --staged는 색인만
   const gctxR = { ...gctx, coreDiffers: (r, rev) => rev === 'v0.4.19', indexDirty: () => false };
   const rcases = [
@@ -444,7 +481,7 @@ if (process.argv.includes('--self-test')) {
   for (const [c, want] of rcases) { const got = judgeGitOutput(c, gctxR) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 되돌리기 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxR)})`); } }
   const gctxClean = { ...gctx, coreDiffers: () => false, indexDirty: () => false };   // 출력 경로 규칙만 본다(git 상태는 위에서)
   for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctxClean) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxClean)})`); } }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · #40 후속 ${fcases2.length + fcases3.length + 2} · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 12)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · #40 후속 ${fcases2.length + fcases3.length + 2} · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 13)`);
   process.exit(fail ? 1 : 0);
 }
 
@@ -459,15 +496,8 @@ const ti = input.tool_input || {};
 let reason = null;
 if (/^(Write|Edit|NotebookEdit)$/.test(tool)) reason = judge(ti.file_path || ti.notebook_path, ctx);
 else if (tool === 'Bash' || tool === 'PowerShell') {   // PowerShell 도구도 같은 판정(O45 — settings matcher에 PowerShell)
-  ti.command = stripQuotedHeredocs(ti.command);   // 따옴표 친 heredoc 본문은 셸이 펼치지 않는다(#40 후속 오탐)
-  reason = judgeGitConfig(ti.command, ctx);
-  if (!reason && /git|\$/i.test(String(ti.command || ''))) {   // O58 force push — git이나 변수가 든 명령만(저장된 별칭 git pf까지 보려고 별칭을 읽는다)
-    let base = 'main'; try { base = parseWork(existsSync(resolve(root, 'harness.yaml')) ? readFileSync(resolve(root, 'harness.yaml'), 'utf8') : '').values?.base || 'main'; } catch { /* 기본 main */ }
-    reason = judgePush(ti.command, { base, aliases: gitAliases(root) });
-  }
-  if (!reason) reason = judgeGitOutput(ti.command, ctx);   // O64 — git 출력 파일 옵션(--output · -o · bundle · worktree add · clone · init)
-  if (!reason) reason = judgeGitInternal(ti.command, ctx);   // #37 리뷰 P2 — 인터프리터 · PowerShell로 git 설정 · 훅 쓰기 · gh api ref 덮기
-  if (!reason) for (const t of writeTargets(ti.command)) { reason = judge(t, ctx); if (reason) break; }
+  let base = 'main'; try { base = parseWork(existsSync(resolve(root, 'harness.yaml')) ? readFileSync(resolve(root, 'harness.yaml'), 'utf8') : '').values?.base || 'main'; } catch { /* 기본 main */ }
+  reason = judgeShell(ti.command, { ...ctx, base, aliases: /git/i.test(String(ti.command || '')) ? gitAliases(root) : {} });
 }
 if (process.env.GUARD_SCRATCH_DEBUG) console.error(JSON.stringify({ tool, root, cwd, scratchpad: ctx.scratchpad, trackedCount: ctx.tracked.size, reason }));
 if (reason) deny(reason);

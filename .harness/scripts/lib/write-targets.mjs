@@ -290,12 +290,45 @@ export function gitMentions(cmd) {
 /** 실행만 하는 프로그램 · 스크립트 경로 — 마디 머리(경로로 부른 프로그램)와 인터프리터(node · python · deno · bun · bash · sh · pwsh -File · ruby · perl)의 첫 위치 인자.
  *  쓰기 대상이 아니다(#40 후속 오탐 — `node .git/agentteam/bin/team.mjs inbox 2>&1`이 git 폴더 쓰기로 거부됐다: 팀 도구가 저장소 .git 안에 산다) */
 /** 따옴표 친 구분자 heredoc(<<'EOF' · <<"EOF")의 본문을 뺀다 — 셸이 본문을 펼치지 않으니($( ) · 백틱 · .git 글자는 문서 내용일 뿐) 판정에서 뺀다(#40 후속 오탐 — 마크다운 `코드`가 명령 치환으로 읽혀 문서 쓰기가 거부됐다).
- *  단 본문을 셸 · 인터프리터가 실행하는 꼴(bash <<'EOF' · node <<'EOF' …)은 남긴다. 따옴표 없는 <<EOF 본문은 셸이 펼치니 그대로 둔다 */
+ *  본문을 셸 · 인터프리터가 실행하는 꼴(bash <<'EOF' · cat <<'EOF' | python …)은 heredocRunners가 따로 꺼내 판정한다(#46 리뷰 P1 — 한 층에서). 따옴표 없는 <<EOF 본문은 셸이 펼치니 그대로 둔다 */
 export function stripQuotedHeredocs(cmd) {
-  return String(cmd || '').replace(/^([^\n]*?)<<-?[ \t]*(['"])([A-Za-z_][\w-]*)\2([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/gm, (m, before, q, tag, after, body) => {
-    if (/(^|[\s;&|(])(bash|sh|zsh|dash|ksh|pwsh|powershell|node|python[0-9.]*|perl|ruby|deno|bun|eval|source|\.|xargs)(\.exe)?(\s|$)/i.test(before)) return m;
-    return `${before}<<${q}${tag}${q}${after}\n${tag}`;
-  });
+  return String(cmd || '').replace(/^([^\n]*?)<<-?[ \t]*(['"])([A-Za-z_][\w-]*)\2([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/gm, (m, before, q, tag, after) => `${before}<<${q}${tag}${q}${after}\n${tag}`);
+}
+/** 셸 · 인터프리터가 실행하는 heredoc 본문 — [{ runner(셸이면 'shell'), body }] (#46 리뷰 P1 — cat <<'EOF' | bash 본문이 .git/config를 썼다) */
+export function heredocRunners(cmd) {
+  const out = [];
+  for (const m of String(cmd || '').matchAll(/^([^\n]*?)<<-?[ \t]*(['"]?)([A-Za-z_][\w-]*)\2([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/gm)) {
+    const [, before, , , after, body] = m; const pipeTo = after.includes('|') ? after.slice(after.indexOf('|') + 1) : '';
+    const name = ((before.match(/(?:^|[\s;&|(])(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|node|python[0-9.]*|perl|ruby|deno|bun|php|lua|awk|eval|source)(?:\.exe)?(?:\s|$)/i) || pipeTo.match(/^\s*(?:\S+\s+)*?(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|node|python[0-9.]*|perl|ruby|deno|bun|php|lua|awk|xargs)(?:\.exe)?(?:\s|$)/i) || [])[1] || '').toLowerCase();
+    if (name) out.push({ runner: /^(bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|source|xargs)$/.test(name) ? 'shell' : name, body });
+  }
+  return out;
+}
+/**
+ * 중첩 셸의 안쪽 문자열(#46 리뷰 P1 — bash -c '… > .git/config'의 안쪽은 따옴표라 가려져 판정을 넘었다):
+ * bash · sh · zsh · dash · ksh -c · cmd /c · /k · pwsh · powershell -Command · -c · eval · xargs sh -c. → [{ inner, encoded, unresolved }]
+ * -EncodedCommand(-enc · -e …)는 encoded(풀지 않고 거부) · 안쪽이 변수 · 명령 치환 하나뿐이면 unresolved(거부)
+ */
+export function nestedShells(cmd) {
+  const out = []; const { segs, subs } = splitShell(String(cmd || ''));
+  for (const s of subs) out.push(...nestedShells(s));
+  for (const seg of segs) {
+    const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const w = raw.map(dequote);
+    let i = skipWrappers(w, 0).i; if (/^xargs$/i.test(w[i] || '')) { i++; while (w[i] && w[i].startsWith('-')) i++; }
+    const head = (w[i] || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, ''); if (!head) continue;
+    if (head === 'eval') { out.push({ inner: raw.slice(i + 1).map(unq).join(' '), encoded: false, unresolved: false }); continue; }
+    if (!/^(bash|sh|zsh|dash|ksh|cmd|pwsh|powershell)$/.test(head)) continue;
+    for (let k = i + 1; k < raw.length; k++) {
+      const a = dequote(raw[k]);
+      if (/^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedcommand)$/i.test(a) && /^(pwsh|powershell)$/.test(head)) { out.push({ inner: raw[k + 1] || '', encoded: true, unresolved: false }); break; }
+      if ((/^(bash|sh|zsh|dash|ksh)$/.test(head) && /^-[a-z]*c[a-z]*$/i.test(a)) || (head === 'cmd' && /^\/[ck]$/i.test(a)) || (/^(pwsh|powershell)$/.test(head) && /^-(c|command|com|comm|comma|comman)$/i.test(a))) {
+        const inner = raw.slice(k + 1).map(unq).join(' ');
+        out.push({ inner, encoded: false, unresolved: /^\s*(\$\{?\w+\}?|\$\(.*\)|`.*`|%\w+%)\s*$/.test(inner) || !inner.trim() });
+        break;
+      }
+    }
+  }
+  return out;
 }
 export function execScripts(cmd) {
   const out = []; const { segs, subs } = splitShell(String(cmd || ''));
