@@ -312,7 +312,8 @@ function rebaseOnto(root, wt, base) {
 }
 const syncNote = (mode, base) => (mode === 'already' ? `${base}를 이미 품음 — rebase 건너뜀(커밋 해시 그대로)` : mode === 'merge' ? `병합 커밋이 있는 브랜치 — ${base}를 merge로 받음(rebase 안 함)` : '');
 
-export function finish(root, id, { gates = true, gh = true, draft = false, discardIgnored = false, rescueLimit = 0 } = {}) {
+const FF_RETRIES = 2;   // O65 — ff 직전 base가 나아가면 merge로 받고 다시 검사하는 횟수 상한
+export function finish(root, id, { gates = true, gh = true, draft = false, discardIgnored = false, rescueLimit = 0, beforeFf = null, gateRunner = null } = {}) {   // beforeFf · gateRunner: self-test 전용(O65)
   const c = config(root);
   const r = record(root, id) || { id, type: id.split('-')[0] };
   // 구현 전 FDR을 finish가 shipped로 올리면 안 된다 — 설계 검토는 상태를 두고 초안 PR로(--draft)
@@ -360,14 +361,27 @@ export function finish(root, id, { gates = true, gh = true, draft = false, disca
     // rebase 먼저 — lint가 main의 최신 기록(다른 FDR의 shipped 등)을 보고 판정해야 한다
     settleLocalIndexes(wt);   // markShipped의 build-index가 브랜치가 아직 추적하는 로컬 인덱스를 다시 썼다 — 버려야 rebase가 시작된다
     { const sn = syncNote(rebaseOnto(root, wt, c.base), c.base); if (sn) notes.push(sn); }
-    if (gates) runNode(wt, ['.harness/scripts/lint.mjs'], { stdio: 'inherit' });
-    if (gates && c.merge !== 'pr') reviewGuard(wt, id, c.base);   // ff(S)에도 PR과 같은 하한 — 혼자여도 검사는 다른 세션(또는 risk low·medium 리뷰 서브에이전트)이 한다
+    const runGates = gateRunner || (() => { runNode(wt, ['.harness/scripts/lint.mjs'], { stdio: 'inherit' }); if (c.merge !== 'pr') reviewGuard(wt, id, c.base); });   // O65 — 처음과 재시도가 같은 검사
+    if (gates) runGates('first');   // ff(S)에도 PR과 같은 하한 — 혼자여도 검사는 다른 세션(또는 risk low·medium 리뷰 서브에이전트)이 한다
     if (c.merge === 'pr') {
       git(root, ['push', '-u', '--force-with-lease', 'origin', branch], { quiet: true, env: { HARNESS_WORK_FINISH: '1' } });   // pre-push(check-push.mjs)가 자기 기록 브랜치 재push로 알아본다(O58)   // 자기 기록 브랜치만 — rebase 뒤 재push
       const pr = openPr(root, id, { branch, base: c.base, gh });
       return { id, branch, merged: 'pr', notes, note: `${pr.note} · CI(harness)가 리뷰 판정까지 묻는다 — 리뷰어가 판정을 쓰면 커밋 후 다시 finish(PR 본문 갱신) · 병합 뒤 node .harness/scripts/work.mjs gc --apply` };
     }
-    git(root, ['merge', '--ff-only', branch], { env, quiet: true });
+    // O65 — shipped 커밋 · rebase · 검사 뒤 ff 직전에 다른 세션이 base에 커밋하면 --ff-only가 멈췄다(여러 세션이 main에 커밋).
+    //   그러면 브랜치에 base를 merge로 받고(rebase 아님 — 판정 기준은 내용 비교라 유지) lint · 리뷰 하한을 다시 돌린 뒤 한 번 더 ff. 상한 FF_RETRIES
+    for (let attempt = 0; ; attempt++) {
+      if (beforeFf) beforeFf(attempt);   // self-test 전용 — ff 직전 base를 옮겨 본다
+      try { git(root, ['merge', '--ff-only', branch], { env, quiet: true }); break; }
+      catch (e) {
+        if (isAncestor(root, c.base, branch)) throw e;   // base가 나아간 것이 아니다 — 다른 까닭(작업 트리 덮어쓰기 등)은 그대로
+        if (attempt >= FF_RETRIES) throw new Error(`ff 병합 직전 ${c.base}가 계속 나아간다(${attempt + 1}회) — 잠시 뒤 다시 finish (O65)`);
+        try { git(wt, ['merge', '--no-edit', c.base], { env, quiet: true }); }
+        catch { try { git(wt, ['merge', '--abort'], { quiet: true }); } catch { /* */ } throw new Error(`ff 병합 직전 ${c.base}가 나아갔고 merge로 받다 충돌 — worktree ${relative(root, wt)}에서 git merge ${c.base}로 풀고 커밋한 뒤 다시 finish (O65)`); }
+        notes.push(`ff 직전 ${c.base}가 나아가 merge로 받고 lint · 리뷰 하한을 다시 돌렸다(${attempt + 1}회 · O65)`);
+        if (gates) runGates('retry');
+      }
+    }
     merged = 'ff';
   } else {
     // rfc·ho·mtg·inc·retro: 기록 폴더만 main에. 코드(spike)는 병합하지 않는다 — 결론의 증거이지 제품이 아니다
@@ -558,7 +572,15 @@ if (process.argv.includes('--self-test')) {
     mkdirSync(dirname(hoAbs), { recursive: true }); writeFileSync(hoAbs, 'status: sent\n');
     git(tmp, ['add', '--', hoRel]); git(tmp, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'HO 보냄(시험)', '--', hoRel], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true });
     writeFileSync(hoAbs, 'status: taken\n');
-    let f2; try { f2 = finish(tmp, p.fdr, { gates: false, rescueLimit: 1024 }); } catch (e) { fails.push('O56 · O69 finish: 다른 세션의 미추적 새 기록 · 받은 HO request.md 변경 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
+    // O65 — ff 직전 다른 세션이 main에 커밋: 늘 나아가면 상한에서 멈추고(worktree · 브랜치 그대로) · 한 번이면 base를 merge로 받고 다시 ff
+    let o65n = 0; const advanceMain = () => { o65n++; const rel = `docs/o65-${o65n}.md`; writeFileSync(join(tmp, ...rel.split('/')), `다른 세션 커밋 ${o65n}\n`); git(tmp, ['add', '--', rel]); git(tmp, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', `다른 세션 ${o65n}`, '--', rel], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); };
+    try { finish(tmp, p.fdr, { gates: false, rescueLimit: 1024, beforeFf: () => advanceMain() }); fails.push('O65 finish: main이 늘 나아가는데 상한 없이 끝남'); } catch (e) { if (!/계속 나아간다/.test(e.message)) fails.push('O65 상한 사유: ' + e.message); }
+    if (o65n !== FF_RETRIES + 1) fails.push(`O65 finish: 재시도 상한 ${FF_RETRIES}(시도 ${FF_RETRIES + 1})에서 멈춰야 하는데 ${o65n}번 시도`);
+    if (!existsSync(join(tmp, '.worktrees', p.fdr)) || isAncestor(tmp, branchOf(p.fdr), 'main')) fails.push('O65 finish: 상한에서 멈췄는데 worktree가 없거나 병합됨');
+    // gates: true — 재시도 때 검사(lint · 리뷰 하한)를 다시 돈다: 처음 1 + 재시도 1. 검사기는 시험용(이 임시 저장소의 lint · 리뷰 판정은 다른 시험이 본다)
+    const gateCalls = []; let f2; try { f2 = finish(tmp, p.fdr, { gates: true, rescueLimit: 1024, gateRunner: (k) => gateCalls.push(k), beforeFf: (a) => { if (a === 0) advanceMain(); } }); } catch (e) { fails.push('O56 · O69 · O65 finish: 다른 세션의 미추적 새 기록 · 받은 HO request.md 변경 · main 나아감 때문에 막힘 — ' + e.message); f2 = { merged: 'error', notes: [] }; }
+    if (gateCalls.join(',') !== 'first,retry') fails.push('O65 finish: 재시도 때 검사를 다시 돌리지 않음 ' + gateCalls.join(','));
+    if (!f2.notes.some((n) => /ff 직전 main가 나아가 merge로 받고/.test(n)) || !existsSync(join(tmp, 'docs', `o65-${o65n}.md`)) || f2.merged !== 'ff') fails.push('O65 finish: main이 한 번 나아갔을 때 merge로 받고 다시 ff하지 않음 ' + JSON.stringify(f2.notes));
     if (!f2.notes.some((n) => /추적 파일 변경 1개.*겹치지 않아 그대로/.test(n))) fails.push('O69 finish: 겹치지 않는 추적 변경을 알리지 않음 ' + JSON.stringify(f2.notes));
     if (rd(hoAbs) !== 'status: taken\n') fails.push('O69 finish: 다른 세션의 HO request.md 변경이 사라지거나 바뀜');
     if (git(tmp, ['log', '--format=%H', '-1', '--', hoRel]) !== git(tmp, ['log', '--format=%H', '--grep=HO 보냄', '-1'])) fails.push('O69 finish: 다른 세션의 HO request.md 변경을 커밋에 쓸어 담음');
