@@ -60,8 +60,15 @@ export function reviewOf(dir) {
 }
 
 /** 세션 식별 — 「세션 29ad1f」 · 「session_01Ej…」(4자 이상 영숫자). 날짜 꼴(2026-12-02 · 20261202 · 2026)은 ID가 아니다(#38 리뷰 P2) */
+/** git log -z --format=%x01%H --name-status의 커밋 한 덩어리(\x01 뒤) → { sha, files, added } — 경로는 NUL로만 자르고 다듬지 않는다 */
+export function parseLogZ(chunk) {
+  const tok = String(chunk).split('\0'); const sha = (tok.shift() || '').trim(); const st = [];
+  for (let i = 0; i < tok.length; i++) { const s = tok[i].replace(/^\n+/, ''); if (/^[A-Z]+\d*$/.test(s) && i + 1 < tok.length) { st.push([s[0], tok[i + 1]]); i++; } }
+  return { sha, files: st.map((x) => x[1]), added: st.filter((x) => x[0] === 'A').map((x) => x[1]) };
+}
 export const sessionIds = (s) => [...String(s || '').matchAll(/(?:세션|session)[\s:_#=-]*([0-9a-z][0-9a-z_-]{3,})/gi)]
-  .map((m) => m[1].toLowerCase()).filter((id) => !/^\d{4}-\d{1,2}(-\d{1,2})?/.test(id) && !/^(19|20)\d{6}$/.test(id) && !/^\d{4}$/.test(id) && /\d/.test(id))   // 숫자가 하나는 있어야(「세션 pass」 · 「세션 zzzz」는 낱말이지 ID가 아니다 — #40 리뷰 P2).map((id) => id.replace(/[-_]+$/, ''));
+  // 숫자가 하나는 있어야(「세션 pass」 · 「세션 zzzz」는 낱말이지 ID가 아니다 — #40 리뷰 P2) · 끝의 - _는 뗀다
+  .map((m) => m[1].toLowerCase()).filter((id) => !/^\d{4}-\d{1,2}(-\d{1,2})?/.test(id) && !/^(19|20)\d{6}$/.test(id) && !/^\d{4}$/.test(id) && /\d/.test(id)).map((id) => id.replace(/[-_]+$/, ''));
 /** 리뷰 원문 글(evidence/review/ 아래 파일 전부) — 세션 ID 대조용 */
 function reviewEvidenceText(dir) {
   const ev = join(dir, 'evidence', 'review'); if (!existsSync(ev)) return '';
@@ -181,8 +188,10 @@ function planReview(root, id, { commits, changed, np }) {
 
 /** 판정 뒤 제품 코드(⑧)는 커밋 순서로 본다 — ranges 중 처음 되는 범위의 { commits(오래된 것부터 [{sha, files, added}] — added는 그 커밋이 새로 만든 경로), showAt }. CI(PR)와 work.mjs finish(ff)가 같이 쓴다 */
 export function commitHistory(root, ranges) {
-  const lg = ranges.map((r) => gx(['-c', 'core.quotepath=false', 'log', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r], root)).find((x) => x.ok);
-  const commits = lg ? lg.out.split('\x01').filter((s) => s.trim()).map((s) => { const [sha, ...ls] = s.trim().split('\n'); const st = ls.map((l) => l.trim().match(/^([A-Z]+)[0-9]*\t(.+)$/)).filter(Boolean); /* 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다 */ return { sha: sha.trim(), files: st.map((x) => x[2]), added: st.filter((x) => x[1] === 'A').map((x) => x[2]) }; }) : null;
+  const lg = ranges.map((r) => gx(['log', '-z', '--reverse', '--no-renames', '--cc', '--format=%x01%H', '--name-status', r], root)).find((x) => x.ok);
+  // -z로 읽는다 — 경로를 다듬지(trim) 않는다: 끝 공백 이름(「x.ts 」)을 잘라 ⑧이 그 파일을 못 보던 판정 우회(#39 리뷰 P2). 꼴: \x01<sha>\0 \n <상태>\0<경로>\0 …
+  // 병합 커밋(--cc)은 부모마다 한 글자(MM) — 충돌 해소 · evil merge 파일만 나오고 깨끗한 병합은 비어 있다
+  const commits = lg ? lg.out.split('\x01').filter((s) => s.length).map((s) => parseLogZ(s)) : null;
   const showAt = (sha, path) => { const r = gx(['show', `${sha}:${path}`], root); return r.ok ? r.out : ''; };
   // ⑧ 내용 비교는 blob id로 — 글(utf8 · 잘림 · 공백 정리)이 아니라 git 객체 이름. 없는 경로는 「(없음)」
   showAt.blob = (sha, path) => { const r = gx(['rev-parse', '-q', '--verify', `${sha}:${path}`], root); return r.ok && r.out.trim() ? r.out.trim() : '(없음)'; };
@@ -191,9 +200,9 @@ export function commitHistory(root, ranges) {
 
 /** PR 변경 경로 — 삭제와 이동 전 경로까지(--no-renames: 이동은 삭제+추가). 제품 경로 판정(⑤ 브랜치·scope · ⑧ · rep/ 면제)은 전부, 임시 파일(⑥)은 삭제를 뺀 것만. CI와 work.mjs finish(ff)가 같이 쓴다 */
 export function changedFiles(root, range) {
-  const all = gx(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', range], root); if (!all.ok) return all;
-  const del = gx(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', '--diff-filter=D', range], root);
-  return { ok: true, changed: all.out.split('\n').filter(Boolean), deleted: del.ok ? del.out.split('\n').filter(Boolean) : [] };
+  const all = gx(['diff', '-z', '--name-only', '--no-renames', range], root); if (!all.ok) return all;   // -z(O57)
+  const del = gx(['diff', '-z', '--name-only', '--no-renames', '--diff-filter=D', range], root);
+  return { ok: true, changed: all.out.split('\0').filter(Boolean), deleted: del.ok ? del.out.split('\0').filter(Boolean) : [] };
 }
 
 /** PR 판정 묶음(run이 쓴다) — 변경 파일(origin/<base> 먼저)·base 쪽 harness.yaml(work.root_files — 없으면 코어 기본만)·커밋 이력을 git에서 읽어 prProblems. 반환 { problems, n } | { failed } */
@@ -260,6 +269,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
         ['세션 ID가 원문에 없음(다른 원문)', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 zzzz` }, '# 리뷰 원문 — 세션 언급 없음\n', true],
         ['날짜를 세션 ID로', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 2026-12-02` }, '세션 2026-12-02 리뷰\n', true],
         ['날짜 8자리를 세션 ID로', { author: `${M} · 담당 kim`, reviewer: `${M} · session 20261202` }, 'session 20261202\n', true],
+        ['끝에 _ 붙은 같은 세션 ID', { author: `${M} · 세션 29ad1f`, reviewer: `${M} · 리뷰 세션 29ad1f_` }, '리뷰 세션 29ad1f_\n', true],
         ['낱말을 세션 ID로(숫자 없음)', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 pass` }, '- 통과(pass)\n', true],
         ['원문에 부분 문자열로만', { author: `${M} · 담당 kim`, reviewer: `${M} · 세션 ab12` }, 'xab12y 해시 안\n', true],
       ];
@@ -436,6 +446,12 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       const gp = prProblems(g, { base: 'main', head: 'rep/x', changed: cf.changed || [], deleted: cf.deleted || [] });
       if (!gp.some((x) => /기록 ID 형식/.test(x))) fails.push('rep/ 브랜치의 제품 파일 삭제·이동 미차단');
       if (gp.some((x) => /임시 파일/.test(x))) fails.push('임시 파일 삭제를 임시 파일로 셈');
+      // #39 리뷰 P2 — commitHistory는 -z로 읽고 경로를 다듬지 않는다(끝 공백 · 따옴표 · 한글이 ⑧에서 빠지지 않게)
+      { const pz = parseLogZ('abc123\0\nM\0src/x.ts \0A\0src/q"q.ts\0MM\0src/m.ts\0D\0 lead.ts\0');
+        if (pz.sha !== 'abc123' || JSON.stringify(pz.files) !== JSON.stringify(['src/x.ts ', 'src/q"q.ts', 'src/m.ts', ' lead.ts']) || JSON.stringify(pz.added) !== JSON.stringify(['src/q"q.ts'])) fails.push('#39 P2 parseLogZ ' + JSON.stringify(pz));
+        writeFileSync(join(g, 'src', '한글 이름.ts'), 'k\n'); gx('add -A'); gx('commit -q -m kor');
+        const ch = commitHistory(g, ['main..HEAD']); const last = ch.commits?.[ch.commits.length - 1];
+        if (!last || !last.files.includes('src/한글 이름.ts') || !last.added.includes('src/한글 이름.ts')) fails.push('#39 P2 commitHistory 실제 git(한글 · quotepath 기본) ' + JSON.stringify(last)); }
       const hist = commitHistory(g, ['main..HEAD']);
       if (!(hist.commits || []).some((x) => x.files.includes('src/b.ts'))) fails.push('커밋 이력에 이동 전 경로 누락');
       if (!(hist.commits || []).some((x) => x.added.includes('docs/b.md') && !x.added.includes('src/a.ts') && x.files.includes('src/a.ts') && !x.added.includes('docs/x.md') && x.files.includes('docs/x.md'))) fails.push('커밋 이력의 추가(A) 경로 판별 틀림(삭제·수정은 추가가 아니다): ' + JSON.stringify(hist.commits));

@@ -9,6 +9,7 @@
 //       ⑬ docs/·rules/ 아래 폴더가 고정 목록 밖으로 늘지 않았는가
 //       ⑭ 활성 FDR끼리 scope(제품 경로)가 겹치지 않는가(fdr/* 브랜치 쪽 기록의 scope 포함 — O43) ⑮ 닫힌 기록에 브랜치·worktree가 남지 않았는가 ⑱ FDR risk가 low|medium|high(소문자)인가 ⑲ harness.yaml work.root_files가 루트 파일 이름만이고 work.product가 저장소 안 소스 경로만인가
 //       ⑳ 로컬 생성 인덱스(lib/generated-index.mjs LOCAL)가 .gitignore에 있고 추적되지 않는가 — 추적하면 병합마다 같은 줄이 충돌한다
+//       ㉖ 코어 스크립트가 git 경로 목록(--name-only · ls-files · --porcelain …)을 줄 단위로 읽지 않는가 — -z(gitPaths) · unquotePath(실증 O57)
 //       ㉕ 코어 스크립트의 날짜는 lib/dates.mjs(로컬) 한 곳 — toISOString()을 잘라 쓰지 않는가(실증 O53)
 //       ㉔ 코어 스크립트가 child_process를 lib/run.mjs만 쓰는가(구조 게이트 — 예외는 카탈로그 child_process_allow · 보조로 줄 단위 셸 문자열)
 //       ㉓ 훅·런타임 입구로 집행되는 카탈로그 항목은 backstop:(런타임 무관 게이트 또는 none(사유))을 적는다
@@ -27,9 +28,9 @@ import { hashCore } from './lib/core-files.mjs';
 import { localIndexProblems } from './lib/generated-index.mjs';
 import { DOCS_DIRS, listRecords, OWNER_FROM, OWNER_RE } from './lib/records.mjs';
 import { checkMockup } from './mockup-diff.mjs';
-import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry } from './check-branch-record.mjs';
+import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry, parseWork } from './check-branch-record.mjs';
 import { checkShape } from './lib/json-contract.mjs';
-import { git as runGit, node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { git as runGit, node as runNode, SAFE_REF } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 // 직접 실행일 때만 본체(lint · self-test · 종료)가 돈다 — scopeOverlap 등을 import한 도구의 프로세스가 끝나지 않게(리뷰 #22 P2)
 //   경로 문자열을 비교하지 않는다 — 정션 · 대소문자 · 8.3 짧은 이름으로 연 저장소에서 다르게 보여 본체가 돌지 않았다(lint 게이트 fail-open · 리뷰 #22 P1). ci.mjs처럼 파일 이름으로
 const IS_MAIN = Boolean(process.argv[1]) && /(^|[\\/])lint\.mjs$/i.test(process.argv[1]);
@@ -158,6 +159,24 @@ export function fdrBranchScopes(root) {
   }
   return [...out.values()];
 }
+/** ⑭ O63 — 남의 기록 상태는 base 쪽 것이 앞선다: 옛 main 위 브랜치에서는 이미 main에서 shipped가 된 FDR이 in-progress 사본으로 남아 그 브랜치 커밋을 「scope 겹침」으로 막았다.
+ *  ids 중 base(work.base · 로컬과 origin/ 둘 다)에서 shipped · closed · abandoned인 것의 Set. 지금 체크아웃한 브랜치의 FDR은 묻지 않는다(자기 기록은 작업 트리 그대로) */
+export function baseClosedFdrs(root, ids, base = 'main') {
+  const gitRun = (...args) => { try { return runGit(root, args, { quiet: true, raw: true }); } catch { return null; } };
+  const top = gitRun('rev-parse', '--show-toplevel'); if (!top || resolve(top.trim()).toLowerCase() !== resolve(root).toLowerCase()) return new Set();
+  if (!SAFE_REF.test(base)) return new Set();
+  const cur = (gitRun('branch', '--show-current') || '').trim(); const out = new Set();
+  const refs = [`refs/heads/${base}`, `refs/remotes/origin/${base}`].filter((r) => gitRun('rev-parse', '-q', '--verify', r));
+  for (const id of ids) {
+    if (!/^FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || `fdr/${id}` === cur) continue;
+    for (const ref of refs) {
+      const show = (p) => gitRun('show', `${ref}:docs/features/${id}/${p}`);
+      const head = show('manifest.yaml') ?? (show('fdr.md') || '').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
+      if (head && /^status:\s*(shipped|closed|abandoned)\s*$/m.test(head)) { out.add(id); break; }
+    }
+  }
+  return out;
+}
 
 /** ⑭ 두 scope 패턴을 함께 만족하는 경로가 있는가. check-branch-record globRe와 같은 뜻:
  *  `*` · `?`는 한 마디 안(`/`를 넘지 않음) · `**`는 여러 마디 · 폴더 꼴 패턴은 자기 아래 경로도 덮는다(끝에 `/**`가 붙은 것처럼).
@@ -268,7 +287,9 @@ export function lint(root) {
     const allow = childProcessAllow(catalog);
     for (const p of core) problems.push(...childProcessProblems(readFileSync(p, 'utf8'), relative(root, p).split(sep).join('/'), allow));
     // ㉕ 날짜는 lib/dates.mjs 한 곳(로컬) — 코어 스크립트가 toISOString()을 잘라(slice · substring · substr · split('T') · match · replace …) 날짜를 만들면 UTC가 섞인다(실증 O53 · 리뷰 P2)
-    for (const p of core) { const rel = relative(root, p).split(sep).join('/'); if (/lib\/dates\.mjs$/.test(rel)) continue; readFileSync(p, 'utf8').split(/\r?\n/).forEach((l, i) => { if (/toISOString\(\)\s*\.\s*(slice|substring|substr|split|match|replace|padStart|at)\s*\(/.test(l) && !/^\s*(\/\/|\*)/.test(l)) problems.push(`날짜를 UTC로 자름: ${rel}:${i + 1} — lib/dates.mjs의 localDate() · localYymmdd()로(㉕)`); }); } }
+    for (const p of core) { const rel = relative(root, p).split(sep).join('/'); if (/lib\/dates\.mjs$/.test(rel)) continue; readFileSync(p, 'utf8').split(/\r?\n/).forEach((l, i) => { if (/toISOString\(\)\s*\.\s*(slice|substring|substr|split|match|replace|padStart|at)\s*\(/.test(l) && !/^\s*(\/\/|\*)/.test(l)) problems.push(`날짜를 UTC로 자름: ${rel}:${i + 1} — lib/dates.mjs의 localDate() · localYymmdd()로(㉕)`); }); }
+    // ㉖ git 경로 목록을 줄 단위로 읽지 않는다 — " \ 제어 문자 든 이름은 core.quotepath=false여도 C 꼴로 감싸져 다른 이름이 된다(실증 O57 · 리눅스 CI). gitPaths(-z) 또는 unquotePath로
+    for (const p of core) { const rel = relative(root, p).split(sep).join('/'); if (/lib\/run\.mjs$/.test(rel)) continue; readFileSync(p, 'utf8').split(/\r?\n/).forEach((l, i) => { if (/['"](--name-only|--name-status|ls-files|--porcelain|diff-tree)['"]/.test(l) && /split\(\s*['"]\\n['"]\s*\)/.test(l) && !/['"]-z['"]|unquotePath|gitPaths/.test(l) && !/^\s*(\/\/|\*)/.test(l)) problems.push(`git 경로를 줄 단위로 읽음: ${rel}:${i + 1} — lib/run.mjs gitPaths(-z) 또는 unquotePath로(㉖)`); }); } }
   // ⑳ 로컬 생성 인덱스 — 추적·미등재면 위반(옮기는 명령을 같이 보인다). 검사 본체는 build-index --self-test가 임시 git 저장소로 시험한다(이 self-test 표본은 git 밖)
   for (const x of localIndexProblems(root)) problems.push(x);
   // ⑨ human-run 큐(HR-)의 axis
@@ -331,6 +352,9 @@ export function lint(root) {
   // O43 — 브랜치 쪽 scope도 본다: 진행 중 FDR의 scope는 그 브랜치(fdr/<ID>)의 기록에서 먼저 바뀐다. main만 보면 다른 PLAN · FDR이 같은 파일을 넣은 것을 놓친다.
   // 로컬 fdr/* 브랜치(없으면 origin/fdr/*)의 기록이 있으면 그 FDR의 scope로 쓴다(지금 체크아웃한 브랜치의 FDR은 작업 트리 그대로). 이 저장소가 git 최상위일 때만
   for (const b of fdrBranchScopes(root)) { const i = liveFdrs.findIndex((x) => x.id === b.id); if (b.closed) { if (i >= 0) liveFdrs.splice(i, 1); continue; } if (i >= 0) liveFdrs[i] = b; else liveFdrs.push(b); }
+  // O63 — base(main · origin/main)에서 이미 shipped · closed인 FDR은 이 브랜치의 옛 사본이 in-progress여도 겹침에서 뺀다(개발자가 매번 main을 merge해야 풀리던 막힘)
+  { let base = 'main'; try { base = parseWork(rd(join(root, 'harness.yaml'))).values?.base || 'main'; } catch { /* 기본 main */ }
+    const done = baseClosedFdrs(root, liveFdrs.map((x) => x.id), base); for (let i = liveFdrs.length - 1; i >= 0; i--) if (done.has(liveFdrs[i].id)) liveFdrs.splice(i, 1); }
   for (let i = 0; i < liveFdrs.length; i++) for (let j = i + 1; j < liveFdrs.length; j++) for (const a of liveFdrs[i].scope) for (const b of liveFdrs[j].scope) {
     if (scopeOverlap(a, b)) problems.push(`scope 겹침: ${liveFdrs[i].id}(${a}${liveFdrs[i].from ? ` · ${liveFdrs[i].from}` : ''}) ↔ ${liveFdrs[j].id}(${b}${liveFdrs[j].from ? ` · ${liveFdrs[j].from}` : ''}) — 같은 경로를 두 FDR이 동시에 고치지 않는다. 공유 변경은 별도 lite FDR로 먼저 병합(한 파일 한 주인)`);
   }
@@ -372,7 +396,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   // ⑰ 부정: embedded 목업 게이트가 실패(exit 1) — ⑧은 embedded를 건너뛴다(gitignore 요구 없음)
   mkdirSync(join(tmp, 'mockups', 'scripts'), { recursive: true }); writeFileSync(join(tmp, 'mockups', 'scripts', 'validate.mjs'), 'console.log("목업 검사 위반 1건: m/x: 확정본과 다르다"); process.exit(1);\n');
   // ㉔ 부정: 코어 스크립트에 셸 문자열 명령(값을 끼워 넣음) / 양성: 표식 붙은 줄은 면제
-  mkdirSync(join(tmp, '.harness', 'scripts'), { recursive: true }); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-date.mjs'), ['export const d = new Date().toISO' + 'String().slice(0, 10);', 'export const e = new Date().toISO' + 'String().substring(0, 10);', "export const g = new Date().toISO" + "String().split('T')[0];", 'export const h = new Date().toISO' + 'String().match(/^[^T]+/)[0];', 'export const ok = new Date().toISO' + 'String();'].join('\n') + '\n'); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-shell.mjs'), ["import { execSync } from 'node:child" + "_process';", 'export const a = (x) => execSync(`git show ${x}`);', 'export const b = (x) => execSync(`git log ${x}`);   // shell-ok: 시험 표식', ''].join('\n'));   // shell-ok: 이 줄은 ㉔ 시험 픽스처의 글이다
+  mkdirSync(join(tmp, '.harness', 'scripts'), { recursive: true }); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-date.mjs'), ['export const d = new Date().toISO' + 'String().slice(0, 10);', 'export const e = new Date().toISO' + 'String().substring(0, 10);', "export const g = new Date().toISO" + "String().split('T')[0];", 'export const h = new Date().toISO' + 'String().match(/^[^T]+/)[0];', 'export const ok = new Date().toISO' + 'String();'].join('\n') + '\n'); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-paths.mjs'), ["export const a = (g) => g(['diff', '--name" + "-only', 'x']).split('\\n');", "export const ok = (g) => g(['diff', '-z', '--name" + "-only', 'x']).split('\\0');", ''].join('\n')); writeFileSync(join(tmp, '.harness', 'scripts', 'zz-shell.mjs'), ["import { execSync } from 'node:child" + "_process';", 'export const a = (x) => execSync(`git show ${x}`);', 'export const b = (x) => execSync(`git log ${x}`);   // shell-ok: 시험 표식', ''].join('\n'));   // shell-ok: 이 줄은 ㉔ 시험 픽스처의 글이다
   writeFileSync(join(tmp, '.harness', 'HARNESS.md'), '﻿규칙 본문. node .harness/scripts/ghost.mjs 를 돌린다.\n이 문장은 두 파일에 똑같이 들어가 중복이 된다 예시\n' + 'x'.repeat(1500));
   writeFileSync(join(tmp, 'AGENTS.md'), '이 문장은 두 파일에 똑같이 들어가 중복이 된다 예시\n프로젝트 도구 node scripts/missing-tool.mjs · node scripts/ok-tool.mjs · 목업 node mockups/scripts/validate.mjs\n');
   // ② 프로젝트 도구: 루트 scripts/에 있으면 통과, 없으면 위반 · 다른 폴더 아래 scripts/는 대상 아님
@@ -422,7 +446,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     mkdirSync(join(t2, '받은 자료'), { recursive: true }); writeFileSync(join(t2, '.gitignore'), '/받은 자료/\n'); writeFileSync(join(t2, '받은 자료', 'ignored-bom.md'), '﻿# 받은 자료\n'); writeFileSync(join(t2, 'docs', 'tracked-bom.md'), '﻿# 추적\n');
     try { execSync('git init -q -b main', { cwd: t2, stdio: 'ignore' }); execSync('git add -A', { cwd: t2, stdio: 'ignore' }); p.push(...lint(t2).filter((x) => x.startsWith('로컬 생성 인덱스 docs/INDEX.generated.md') || /^BOM: /.test(x))); } catch { /* 아래 미검출로 드러난다 */ }
     rmSync(t2, { recursive: true, force: true }); }
-  const want = ['날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:1', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:2', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:3', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:4', '외부 명령 모듈 직접 사용(child_process): .harness/scripts/zz-shell.mjs:1', '셸 문자열 명령(셸 문자열에 ${…}): .harness/scripts/zz-shell.mjs:2', '로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '귀속 머리 없음: docs/decisions/ADR-000000-bodyonly.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', 'scope 겹침: FDR-000000-e(ext/src/*.ts) ↔ FDR-000000-g(ext/src/a.ts)', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
+  const want = ['git 경로를 줄 단위로 읽음: .harness/scripts/zz-paths.mjs:1', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:1','날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:2', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:3', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:4', '외부 명령 모듈 직접 사용(child_process): .harness/scripts/zz-shell.mjs:1', '셸 문자열 명령(셸 문자열에 ${…}): .harness/scripts/zz-shell.mjs:2', '로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '귀속 머리 없음: docs/decisions/ADR-000000-bodyonly.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', 'scope 겹침: FDR-000000-e(ext/src/*.ts) ↔ FDR-000000-g(ext/src/a.ts)', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
   // ㉒ 템플릿 판별(init.mjs + .harness/tiers)일 때만 — 위 표본은 템플릿이 아니므로 0건이어야 하고, 템플릿 모형에서는 기록 1건 검출 · README만이면 0
   { const t2 = join(HERE, '..', '.lint-selftest-tpl'); rmSync(t2, { recursive: true, force: true });
     for (const d of ['.harness/tiers', 'docs/decisions', 'docs/research']) mkdirSync(join(t2, d), { recursive: true });
@@ -500,9 +524,21 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       if (!lo.some((x) => x.includes('FDR-000000-rem')) && ro.some((x) => x.includes('FDR-000000-rem(src/x/r/** · 브랜치 origin/fdr/FDR-000000-rem)'))) p.push('⑭ 로컬 우선 · 원격만이면 원격'); else console.error('⑭ 로컬/원격', lo, ro);
       G('switch -q fdr/FDR-000000-mv'); fdr('FDR-000000-mv', 'in-progress', 'src/w/**');   // 체크아웃한 브랜치는 작업 트리(미커밋)가 앞선다
       if (lint(t3).some((x) => x.startsWith('scope 겹침') && x.includes('src/x/z/**'))) console.error('⑭ O43 체크아웃한 브랜치를 커밋 판으로 읽음'); else p.push('⑭ 체크아웃 브랜치는 작업 트리');
+      // O63 — 옛 main 위 브랜치: 남의 FDR이 그 뒤 main(또는 origin/main)에서 shipped면 옛 사본(in-progress)으로 겹침을 내지 않는다 · base에서도 진행 중이면 그대로 겹침
+      G('reset -q --hard'); G('switch -q main'); G('branch -q -D fdr/FDR-000000-only fdr/FDR-000000-mv fdr/FDR-000000-done');
+      G('switch -q -c fdr/FDR-000000-new'); fdr('FDR-000000-new', 'in-progress', 'src/x/n.ts'); G('add -A'); G('commit -q -m new');
+      const ovBefore = lint(t3).filter((x) => x.startsWith('scope 겹침') && x.includes('FDR-000000-new') && x.includes('FDR-000000-main'));
+      G('switch -q main'); fdr('FDR-000000-main', 'shipped', 'src/x/**'); G('add -A'); G('commit -q -m main-shipped'); const shippedSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: t3, encoding: 'utf8' }).trim();
+      G('switch -q fdr/FDR-000000-new');
+      const ovLocal = lint(t3).filter((x) => x.startsWith('scope 겹침') && x.includes('FDR-000000-main'));
+      G('switch -q main'); G('reset -q --hard HEAD~1'); G(`update-ref refs/remotes/origin/main ${shippedSha}`); G('switch -q fdr/FDR-000000-new');   // 로컬 main은 옛판 · origin/main만 shipped
+      const ovOrigin = lint(t3).filter((x) => x.startsWith('scope 겹침') && x.includes('FDR-000000-main'));
+      G('update-ref -d refs/remotes/origin/main'); const ovNone = lint(t3).filter((x) => x.startsWith('scope 겹침') && x.includes('FDR-000000-main'));   // base에서도 진행 중 → 겹침 유지
+      if (ovBefore.length && !ovLocal.length && !ovOrigin.length && ovNone.length) p.push('⑭ O63 남의 기록 상태는 base 쪽(main · origin/main)');
+      else console.error('⑭ O63', { ovBefore, ovLocal, ovOrigin, ovNone });
     } catch (e) { console.error('⑭ O43 예외', e.message.split('\n')[0]); }
     rmSync(t3, { recursive: true, force: true }); }
-  want.push('⑭ 브랜치 쪽 scope(O43) 정상', '⑭ 체크아웃 브랜치는 작업 트리', '⑭ 이상한 브랜치 이름 무시', '⑭ 로컬 우선 · 원격만이면 원격');
+  want.push('⑭ 브랜치 쪽 scope(O43) 정상', '⑭ 체크아웃 브랜치는 작업 트리', '⑭ 이상한 브랜치 이름 무시', '⑭ 로컬 우선 · 원격만이면 원격', '⑭ O63 남의 기록 상태는 base 쪽(main · origin/main)');
   // --json 계약(harnessc.lint/1): 첫 키 schema · ok · violations(글 출력과 같은 문장) · 종료 코드가 글 출력과 같다
   { const r0 = join(HERE, '..', '..'); const v = lint(r0); let j, code = 0;
     try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${r0}" --json`, { encoding: 'utf8' }).trim()); } catch (e) { code = e.status; try { j = JSON.parse(String(e.stdout).trim()); } catch { j = null; } }   // shell-ok: self-test 임시 저장소 · 고정 값
@@ -522,6 +558,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     try { rmSync(link, { force: true }); } catch { /* */ } rmSync(lt, { recursive: true, force: true }); }
   want.push('다른 철자 경로 실행 정상');
   const miss = want.filter((w) => !p.some((x) => x.includes(w)));
+  if (p.some((x) => x.includes('zz-paths.mjs:2'))) miss.push('㉖가 -z로 읽는 줄까지 잡음');
   if (p.some((x) => x.includes('zz-date.mjs:5'))) miss.push('㉕가 자르지 않은 toISOString()까지 잡음');
   const falsePos = p.filter((x) => /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
