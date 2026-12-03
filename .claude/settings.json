@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .harness/scripts/harness-status.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .harness/scripts/harness-status.mjs",
             "timeout": 30,
             "statusMessage": "하네스 세션 카드"
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .harness/scripts/check-session-log.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .harness/scripts/check-session-log.mjs",
             "timeout": 10,
             "statusMessage": "세션 로그 확인"
           }
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/mobile-mode.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/mobile-mode.mjs",
             "timeout": 5,
             "statusMessage": "모바일 모드 판정 (Remote Control 연결 시)"
           }
@@ -43,13 +43,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/guard-scratch.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/guard-scratch.mjs",
             "timeout": 10,
             "statusMessage": "임시 파일 자리 검사"
           },
           {
             "type": "command",
-            "command": "node .claude/hooks/guard-reference.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/guard-reference.mjs",
             "timeout": 10,
             "statusMessage": "참조 저장소 쓰기 검사"
           }
@@ -60,19 +60,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/guard-search.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/guard-search.mjs",
             "timeout": 5,
             "statusMessage": "셸 검색에서 .worktrees/·.scratch/ 제외"
           },
           {
             "type": "command",
-            "command": "node .claude/hooks/guard-scratch.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/guard-scratch.mjs",
             "timeout": 10,
             "statusMessage": "임시 파일 자리 검사"
           },
           {
             "type": "command",
-            "command": "node .claude/hooks/guard-reference.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/guard-reference.mjs",
             "timeout": 10,
             "statusMessage": "참조 저장소 쓰기 검사 (셸 리다이렉션)"
           }
@@ -83,7 +83,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/guard-scratch.mjs",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs\" .claude/hooks/guard-scratch.mjs",
             "timeout": 10,
             "statusMessage": "git 설정 쓰기 · 임시 파일 자리 검사"
           }
