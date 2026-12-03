@@ -76,7 +76,7 @@ git pull && node .harness/scripts/work.mjs gc --apply  # 병합된 PR의 worktre
 ```
 
 - **CI가 정본 게이트다.** pre-commit은 편의다 — 우회돼도 PR에서 같은 검사가 다시 돈다(`.github/workflows/harness.yml` → `ci.mjs`). 이 파일은 코어라 프로젝트에서 고치지 않는다. 다른 검사(빌드·테스트)는 프로젝트가 별도 워크플로로 더한다.
-- 리뷰 판정 `재작업`·미기입·리뷰어=작성자는 병합이 막힌다. `조건부`는 조건을 적어야 하고, 조건은 후속 FDR이나 BL로 남긴다.
+- 리뷰 판정 `재작업`·미기입·리뷰어=작성자는 병합이 막힌다. `조건부`는 조건에 권고를 넘긴 BL(또는 후속 FDR) ID를 적고 그 기록이 있어야 한다. 해소 표시 없는 「차단」 행이 남거나 리뷰 라운드 상한(low·medium 2 · high 5 + 「차단 재리뷰」 1회)을 넘어도 막힌다(runbooks/review.md §4).
 - 브랜치 이름은 기록 ID(`fdr/FDR-…`). 기록 없는 브랜치(봇·hotfix)는 CI가 거부한다 — hotfix도 lite FDR 한 장.
 - `protect`가 403이면 GitHub Free의 비공개 저장소다. CI 실패 표시는 남지만 병합을 막지는 못한다 — 사람이 빨간 검사를 보고 멈추는 규율만 남는다(공개 또는 Team/Pro로 해소).
 
