@@ -401,6 +401,63 @@ export function ghRefWrites(cmd, opts = {}) {
   return out;
 }
 
+/**
+ * base 참조를 로컬에서 옮기는 꼴(#49 리뷰 P2) — 정본 판단(「지금 판」 = base 참조의 조상)을 속일 수 있다:
+ * `git update-ref <base 참조>` · `update-ref --stdin`(대상을 모름) · `branch -f|--force <base>` · `branch -m|-M|-c|-C … <base>`(덮어 이름 바꾸기 · 복사) ·
+ * `checkout -B <base>` · `switch -C|--force-create <base>` · `fetch <출처> <src>:<base 참조>`(src가 base가 아니면 — 예 `fetch . HEAD~40:refs/remotes/origin/main`).
+ * #58 리뷰 P2 — 같은 결과의 다른 길: `push <로컬 출처(. · 경로)> X:<base>` · `symbolic-ref <base 참조> …` · `update-ref HEAD`(지금 브랜치가 보호 이름이거나 모름 — opts.headBranch) ·
+ *   `remote set-url|rename|remove origin` · `config remote.<r>.url|fetch …`(origin을 가짜로 바꾼 뒤 진짜 fetch) · fetch는 로컬 출처 · 다른 원격(`fetch x main:refs/remotes/origin/main`)이면 거부.
+ * base 참조 = refs/heads/<보호 이름> · refs/remotes/<원격>/<보호 이름>. [{ text, why }]
+ */
+export function baseRefMoves(cmd, opts = {}) {
+  const isProtected = opts.protectedRe || DEFAULT_PROTECTED; const out = [];
+  const { segs, subs } = splitShell(String(cmd || ''));
+  for (const sub of subs) out.push(...baseRefMoves(sub, opts));
+  const localSrc = (r) => r === '.' || /^(\.{1,2}([\\/]|$)|\/|~|[A-Za-z]:[\\/]|file:)/i.test(r || '');   // 이 저장소 · 로컬 경로를 출처로
+  const baseRef = (r) => { const m = String(r || '').replace(/^\+/, '').match(/^refs\/(?:heads|remotes\/[^/]+)\/(.+)$/); return m && isProtected(m[1]) ? m[1] : ''; };
+  for (const seg of segs) {
+    const raw = seg.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])+/g) || []; const words = raw.map(dequote);
+    let i = skipWrappers(words, 0).i; if (!/^git(\.exe)?$/i.test((words[i] || '').split(/[\\/]/).pop())) continue;
+    for (i++; i < words.length && words[i].startsWith('-'); i++) if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'].includes(words[i])) i++;
+    const sub = words[i]; const args = words.slice(i + 1); const text = seg.trim(); const pos = args.filter((a) => !a.startsWith('-'));
+    if (sub === 'update-ref') {
+      if (args.includes('--stdin')) out.push({ text, why: 'git update-ref --stdin — 어떤 참조를 옮기는지 알 수 없다' });
+      else if (pos[0] === 'HEAD' && !args.includes('--no-deref')) { const hb = opts.headBranch; if (hb == null || isProtected(hb)) out.push({ text, why: `git update-ref HEAD — 지금 브랜치(${hb == null ? '모름' : hb})를 옮긴다` }); }
+      else { const r = pos[0]; if (baseRef(r)) out.push({ text, why: `git update-ref ${r} — base 참조를 로컬에서 옮긴다(정본 판단을 속일 수 있다)` }); }
+    } else if (sub === 'branch') {
+      const force = args.some((a) => a === '-f' || a === '--force'); const mv = args.some((a) => /^-[mMcC]$/.test(a) || /^--(move|copy)$/.test(a));
+      const target = mv ? pos[pos.length - 1] : pos[0];
+      if ((force || (mv && args.some((a) => /^-[MC]$/.test(a) || a === '--force'))) && target && isProtected(target)) out.push({ text, why: `git branch ${force ? '-f' : '-M/-C'} ${target} — base 브랜치를 다른 커밋으로 옮긴다` });
+    } else if (sub === 'checkout' || sub === 'switch') {
+      const k = args.findIndex((a) => (sub === 'checkout' && a === '-B') || (sub === 'switch' && (a === '-C' || a === '--force-create')));
+      if (k >= 0 && args[k + 1] && isProtected(args[k + 1])) out.push({ text, why: `git ${sub} ${args[k]} ${args[k + 1]} — base 브랜치를 다시 세운다` });
+    } else if (sub === 'fetch') {
+      const remote = pos[0] || '';
+      for (const spec of pos.slice(1)) {
+        const [src, dst] = spec.replace(/^\+/, '').split(':'); if (dst === undefined) continue;
+        const b = baseRef(dst); if (!b) continue;
+        const srcName = String(src || '').replace(/^refs\/heads\//, ''); const rm = dst.replace(/^\+/, '').match(/^refs\/remotes\/([^/]+)\//);
+        if (localSrc(remote) || srcName !== b || (rm && rm[1] !== remote)) out.push({ text, why: `git fetch ${remote} ${spec} — base 참조(${dst})에 다른 것(${localSrc(remote) ? '로컬 출처' : rm && rm[1] !== remote ? '다른 원격' : src || '빈 출처'})을 넣는다` });
+      }
+    } else if (sub === 'push') {
+      const remote = pos[0] || '';
+      if (localSrc(remote)) for (const spec of pos.slice(1)) {
+        const dst = spec.replace(/^\+/, '').split(':').pop(); const b = baseRef(dst) || (!dst.startsWith('refs/') && isProtected(dst) ? dst : '');
+        if (b) out.push({ text, why: `git push ${remote} ${spec} — 자기 저장소에 push해 base 참조를 옮긴다` });
+      }
+    } else if (sub === 'symbolic-ref') {
+      if (pos.length >= 2 && baseRef(pos[0])) out.push({ text, why: `git symbolic-ref ${pos[0]} ${pos[1]} — base 참조를 다른 ref로 돌린다` });
+    } else if (sub === 'remote') {
+      const act = pos[0];
+      if ((act === 'set-url' && !args.includes('--push')) || ((act === 'rename' || act === 'remove' || act === 'rm') && pos[1] === 'origin')) out.push({ text, why: `git remote ${act} ${pos[1] || ''} — 원격을 바꾸면 fetch가 가짜 base 참조를 받는다` });
+    } else if (sub === 'config') {
+      const k = pos.find((a) => /^remote\.[^.]+\.(url|fetch)$/i.test(a)); const n = k ? pos.indexOf(k) : -1;
+      if (k && (pos.length > n + 1 || args.some((a) => /^--(unset|unset-all|add|replace-all|remove-section|rename-section)$/.test(a)))) out.push({ text, why: `git config ${k} — 원격 주소 · refspec을 바꾸면 fetch가 가짜 base 참조를 받는다` });
+    }
+  }
+  return out;
+}
+
 /** 감싸는 명령을 건너뛴다(#43 리뷰 — timeout · nice -n · stdbuf가 git을 가렸다) — env/VAR=값(모아 둠) · command · exec · sudo(-u 사용자) · nohup · time ·
  *  nice(-n N · -N) · timeout(옵션 · 시간) · stdbuf(-oL · -o L) · ionice(-c N · -n N) · xargs(-I · -n · -P 값) · builtin. → { i, env } */
 export function skipWrappers(words, i = 0) {
@@ -621,7 +678,24 @@ if (process.argv[1] && /write-targets\.mjs$/.test(process.argv[1]) && process.ar
   ];
   const badGR = gr.filter(([c, want]) => (ghRefWrites(c).length > 0) !== want);
   for (const [c, want] of badGR) console.error(`FAIL ghRefWrites ${c}: want ${want} got ${JSON.stringify(ghRefWrites(c))}`);
-  const ok = okW && okD && okF && !badQ.length && okG && !badP.length && !badGI.length && !badGR.length;
-  console.log(ok ? `self-test OK (쓰기 7 · 파괴 4 · 금지 5 · 따옴표 안 ${q.length} · git config ${gc.length} · force push ${fp.filter((x) => x[1]).length}/안전 ${fp.filter((x) => !x[1]).length} · git 내부 쓰기 ${gi.length} · gh api ref ${gr.length})` : `self-test FAIL w=${JSON.stringify(w)} d=${JSON.stringify(d)} f=${okF} q=${badQ.length} g=${okG}`);
+  // #49 리뷰 P2 — base 참조를 로컬에서 옮기는 꼴(정본 판단 속이기) / 평범한 브랜치 · 정상 fetch는 통과
+  const br = [
+    ['git update-ref refs/remotes/origin/main HEAD~40', true], ['git update-ref refs/heads/main abc123', true], ['git -C x update-ref refs/remotes/upstream/master HEAD', true],
+    ['echo x | git update-ref --stdin', true], ['git branch -f main HEAD~3', true], ['git branch --force develop x', true], ['git branch -M feat main', true], ['git branch -C feat main', true],
+    ['git checkout -B main HEAD~5', true], ['git switch -C main origin/x', true], ['git switch --force-create main x', true],
+    ['git fetch . HEAD~40:refs/remotes/origin/main', true], ['git fetch origin +feature:refs/remotes/origin/main', true], ['timeout 5 git update-ref refs/heads/main x', true],
+    ['git update-ref refs/heads/fdr/FDR-1 HEAD', false], ['git branch -f fdr/x HEAD', false], ['git branch -m old new', false], ['git checkout -B fdr/x', false],
+    ['git fetch origin', false], ['git fetch origin main:refs/remotes/origin/main', false], ['git fetch origin refs/heads/main:refs/remotes/origin/main', false], ['git update-ref -d refs/heads/feature', false],
+    ['git push . HEAD~40:refs/remotes/origin/main', true], ['git push . HEAD~40:main', true], ['git push ../x HEAD:main', true], ['git symbolic-ref refs/remotes/origin/main refs/heads/old', true],
+    ['git update-ref HEAD HEAD~40', true], ['git remote set-url origin ../fake.git', true], ['git remote rename origin old', true], ['git remote remove origin', true], ['git config remote.origin.url ../fake.git', true],
+    ['git config --unset remote.origin.fetch', true], ['git remote add x ../fake.git && git fetch x main:refs/remotes/origin/main', true], ['git fetch ../fake main:refs/remotes/origin/main', true],
+    ['git push origin HEAD:main', false], ['git push . HEAD:fdr/x', false], ['git symbolic-ref HEAD refs/heads/fdr/x', false], ['git symbolic-ref refs/remotes/origin/HEAD', false], ['git remote set-url --push origin x', false],
+    ['git remote add upstream https://x/y.git', false], ['git config --get remote.origin.url', false], ['git config remote.origin.url', false], ['git fetch origin main:main', false], ['git update-ref --no-deref HEAD x', false],
+  ];
+  const badBR = br.filter(([c, want]) => (baseRefMoves(c).length > 0) !== want);
+  if (baseRefMoves('git update-ref HEAD x', { headBranch: 'fdr/x' }).length || !baseRefMoves('git update-ref HEAD x', { headBranch: 'main' }).length) badBR.push(['update-ref HEAD headBranch', true]);
+  for (const [c, want] of badBR) console.error(`FAIL baseRefMoves ${c}: want ${want} got ${JSON.stringify(baseRefMoves(c))}`);
+  const ok = okW && okD && okF && !badQ.length && okG && !badP.length && !badGI.length && !badGR.length && !badBR.length;
+  console.log(ok ? `self-test OK (쓰기 7 · 파괴 4 · 금지 5 · 따옴표 안 ${q.length} · git config ${gc.length} · force push ${fp.filter((x) => x[1]).length}/안전 ${fp.filter((x) => !x[1]).length} · git 내부 쓰기 ${gi.length} · gh api ref ${gr.length} · base 참조 ${br.length})` : `self-test FAIL w=${JSON.stringify(w)} d=${JSON.stringify(d)} f=${okF} q=${badQ.length} g=${okG}`);
   process.exit(ok ? 0 : 1);
 }

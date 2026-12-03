@@ -15,7 +15,7 @@ import { git as runGit, gitPaths, runResult } from '../../.harness/scripts/lib/r
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs, nestedShells, heredocRunners } from '../../.harness/scripts/lib/write-targets.mjs';
+import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, baseRefMoves, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs, nestedShells, heredocRunners } from '../../.harness/scripts/lib/write-targets.mjs';
 import { CORE_PATHS } from '../../.harness/scripts/lib/core-files.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
@@ -207,6 +207,11 @@ export function judgeGitOutput(cmd, ctx) {
     }
     if (/^git init /.test(t.why) && resolve(abs) === resolve(root)) continue;   // 이 저장소에서 git init(다시 초기화) — 쓰는 파일이 없다
     const shown = abs.replace(/\\/g, '/');
+    // worktree add · move — 다른 worktree 안에서 형제 worktree를 여는 정상 흐름(O64 오탐): 본 작업 트리(<git-common-dir>의 부모)의 .worktrees/ 아래는 이 저장소의 자리다
+    if (/^git worktree (add|move)$/.test(t.why) && gitCommon && /(^|[\\/])\.git$/i.test(resolve(gitCommon))) {
+      const wtDir = join(dirname(resolve(gitCommon)), ctx.worktreeDir || '.worktrees');
+      if (inside(abs, wtDir) && !same(abs, wtDir)) continue;
+    }
     if (!inside(abs, root) && !(gitCommon && inside(abs, gitCommon))) {
       if (inside(abs, tmpdir()) || (scratchpad && inside(abs, scratchpad))) continue;
       return `${t.why}가 저장소 밖(${shown})에 쓴다 — git 출력은 저장소 안(.scratch/) · OS 임시 폴더 · 세션 scratchpad에만 (O64)`;
@@ -276,6 +281,8 @@ export function judgeGitInternal(cmd, { root, cwd, gitCommon, home, env = proces
     if (/[$%`]|\$\(/.test(m)) return why(m) + ' — 경로를 풀 수 없어 보수 거부';
     for (const b of bases) if (ours(resolve(b, expandHome(m, home)))) return why(m);
   }
+  const headBranch = /update-ref/.test(cmd) ? (() => { try { const b = String(runGit(cwd || root, ['rev-parse', '--abbrev-ref', 'HEAD'], { quiet: true })).trim(); return b && b !== 'HEAD' ? b : null; } catch { return null; } })() : null;   // update-ref HEAD — 지금 브랜치(#58 리뷰 P2 · 모르면 거부)
+  const bm = baseRefMoves(cmd, { headBranch }); if (bm.length) return `base 참조를 로컬에서 옮기지 않는다 — ${bm[0].why}. 정본 판단(「지금 판」)이 base 참조를 믿는다(#49 리뷰 P2) · base는 git fetch · pull로만 받는다`;
   const g = ghRefWrites(cmd); if (g.length) return `GitHub API로 원격 ref를 덮거나 지우지 않는다 — ${g[0].why}. AGENTS.md 「force-push · 히스토리 재작성 금지」 · 진짜 하한은 서버 쪽 브랜치 보호(work.mjs protect)`;
   return null;
 }
@@ -535,7 +542,12 @@ if (process.argv.includes('--self-test')) {
   for (const [c, want] of rcases) { const got = judgeGitOutput(c, gctxR) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 되돌리기 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxR)})`); } }
   const gctxClean = { ...gctx, coreDiffers: () => false, indexDirty: () => false };   // 출력 경로 규칙만 본다(git 상태는 위에서)
   for (const [c, want] of ocases) { const got = judgeGitOutput(c, gctxClean) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL git 출력 ${c}: want ${want} got ${got} (${judgeGitOutput(c, gctxClean)})`); } }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · #40 후속 ${fcases2.length + fcases3.length + 2} · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 훅 연결 13)`);
+  // O64 오탐 — 다른 worktree(root = <본>/.worktrees/a)에서 형제 worktree를 본 작업 트리의 .worktrees/ 아래에 연다 → 허용 · 그 밖 · .worktrees 자체 · 본 트리 .git 아래 → 거부
+  { const main = resolve(process.cwd(), '..', 'gs-wt-main-not-written'); /* 판정만(쓰지 않음) — OS 임시 폴더 밖이어야 「밖」 거부를 본다 */ const wa = join(main, '.worktrees', 'a'); const ctxW = { ...gctxClean, root: wa, cwd: wa, gitCommon: join(main, '.git') };
+    const wcases = [[`git worktree add -b x ${join(main, '.worktrees', 'b').replace(/\\/g, '/')} origin/main`, null], ['git worktree add -b x ../b origin/main', null], ['git -C ../.. worktree add .worktrees/c', null],
+      ['git worktree move ../b ../c', null], [`git worktree add ${join(main, 'other').replace(/\\/g, '/')}`, 'deny'], ['git worktree add ../../..', 'deny'], [`git worktree add ${join(main, '.worktrees').replace(/\\/g, '/')}`, 'deny']];
+    for (const [c, want] of wcases) { const got = judgeGitOutput(c, ctxW) ? 'deny' : null; if (got !== want) { fail++; console.error(`FAIL O64 형제 worktree ${c}: want ${want} got ${got} (${judgeGitOutput(c, ctxW)})`); } } }
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (경로 ${cases.length} · Bash 대상 추출 · git config ${gcases.length} · 설정 파일 ${fcases.length} · force push ${pcases.length}(보호 브랜치 · 저장된 별칭) · git 내부 쓰기 · gh api ${icases.length} · 훅 파일 4 · git 폴더 쓰기 대상 46(#40 리뷰 · 못 풀면 거부) · #40 후속 ${fcases2.length + fcases3.length + 2} · git 출력 ${ocases.length}(O64 · #43) · 되돌리기 ${rcases.length} · 형제 worktree 7(O64) · 훅 연결 13)`);
   process.exit(fail ? 1 : 0);
 }
 

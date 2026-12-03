@@ -40,7 +40,7 @@ tools:
     enforcement: gate
     self_test: node .harness/scripts/lint.mjs --self-test
     json: harnessc.lint/1 (--json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
-    rule: ⑩ shipped FDR(O72) — §1에 이름 있는 델타(### ADDED · MODIFIED · REMOVED Requirement: <이름>)가 있으면 docs/specs/<capability>/spec.md에 병합 흔적(ID) 또는 「- 스펙 영향 없음: <사유>」 · harness.yaml specs.enforce_from(YYMMDD)보다 앞선 ID는 warnings(막지 않음 · --json warnings)로만 · .harness/HARNESS.md §1(도구 참조·예산·고정 폴더) §8(귀속 — 작성 줄 · 시작일 뒤 기록은 담당까지 · 중복·생성물) §5(HR axis) §4·§6(closed FDR·scope 겹침·risk 값 low|medium|high 소문자 — 비어 있으면 ci가 low로 읽는다) §11(HO 상태·잔존 브랜치·⑲ work.root_files는 루트 파일 이름만 — / \ 든 항목·폴더·와일드카드·. ..·구분자 닮은 글자·앞뒤 공백은 실패, work 절 해석 실패(목록 아님·닫히지 않음 등)도 실패) §3(⑳ 로컬 생성 인덱스 docs/INDEX.generated.md·docs/queue/INDEX.generated.md는 .gitignore에 있고 추적되지 않는다 — 목록·검사는 lib/generated-index.mjs) §9(코어 무결성) · ㉑ 읽기 전용 참조 저장소의 작업 트리가 깨끗한가(어느 런타임이 고쳤든 커밋 전에 — ADR-261130-runtime-neutral-gates) — 형식·존재·연결·상태만. 내용 타당성은 리뷰어
+    rule: ⑩ shipped FDR(O72 · 이름 일치는 리뷰 몫 · 기계는 ID 흔적까지 gate · 이름 불일치는 경고) — §1에 이름 있는 델타(### ADDED · MODIFIED · REMOVED Requirement: <이름>)가 있으면 docs/specs/<capability>/spec.md에 병합 흔적(ID) 또는 「- 스펙 영향 없음: <사유>」 · harness.yaml specs.enforce_from(YYMMDD)보다 앞선 ID는 warnings(막지 않음 · --json warnings)로만 · .harness/HARNESS.md §1(도구 참조·예산·고정 폴더) §8(귀속 — 작성 줄 · 시작일 뒤 기록은 담당까지 · 중복·생성물) §5(HR axis) §4·§6(closed FDR·scope 겹침·risk 값 low|medium|high 소문자 — 비어 있으면 ci가 low로 읽는다) §11(HO 상태·잔존 브랜치·⑲ work.root_files는 루트 파일 이름만 — / \ 든 항목·폴더·와일드카드·. ..·구분자 닮은 글자·앞뒤 공백은 실패, work 절 해석 실패(목록 아님·닫히지 않음 등)도 실패) §3(⑳ 로컬 생성 인덱스 docs/INDEX.generated.md·docs/queue/INDEX.generated.md는 .gitignore에 있고 추적되지 않는다 — 목록·검사는 lib/generated-index.mjs) §9(코어 무결성) · ㉑ 읽기 전용 참조 저장소의 작업 트리가 깨끗한가(어느 런타임이 고쳤든 커밋 전에 — ADR-261130-runtime-neutral-gates) — 형식·존재·연결·상태만. 내용 타당성은 리뷰어 · ㉗ 추적 텍스트 파일의 보이지 않는 날 문자(bidi 제어 · 너비 0 · 줄 중간 BOM · C1 — O73) — 문자가 필요하면 이스케이프 글자로 적는다
   - name: build-index.mjs
     status: active
     command: node .harness/scripts/build-index.mjs [--check]
@@ -68,6 +68,13 @@ tools:
     self_test: node .claude/hooks/guard-reference.mjs --self-test
     rule: AGENTS.md 참조 저장소 · .harness/runbooks/collab.md — writable 밖·개발 ID·ask_words 판정. 런타임 입구: Claude Code(.claude/settings.json) · VS Code(hook-adapter.mjs — 기록만)
     backstop: lint ㉑(읽기 전용 참조 저장소 오염 — pre-commit · CI) · none(사유: trust external 협업 저장소의 writable·내용 판정은 그 저장소의 git이라 개발 저장소 게이트 밖 — 협업 저장소 게이트는 다음 REP)
+  - name: run-hook.mjs
+    status: active
+    command: (훅 발사대 — .claude/settings.json · 에이전트 frontmatter의 모든 훅) node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run-hook.mjs" <저장소 기준 경로> [인자…]
+    enforcement: generate
+    self_test: node .claude/hooks/run-hook.mjs --self-test
+    rule: 훅이 작업 폴더와 무관하게 돈다 — 상대 경로 훅 명령은 하위 폴더(.worktrees/<ID>/extension 등)에서 Cannot find module로 실패해 guard-scratch · guard-reference · guard-search가 꺼졌다. 프로젝트 사본의 발사대가 같은 저장소의 worktree 안이면 그 worktree 사본을, 그 밖(하위 폴더 · 다른 저장소 · 중첩 체크아웃 · git 밖)은 프로젝트 사본을 돌리고 stdin · 종료 코드(2 = 거부)를 그대로 넘긴다. 셸은 Claude Code가 훅에 쓰는 bash(Windows는 Git Bash — 실측)이고 CLAUDE_PROJECT_DIR이 없으면 . (예전 동작)
+    backstop: 실어 나르는 훅들의 backstop과 같다(guard-scratch · guard-reference · guard-role-write)
   - name: guard-search.mjs
     status: active
     command: (PreToolUse 훅 Bash) node .claude/hooks/guard-search.mjs
