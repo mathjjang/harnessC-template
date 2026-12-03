@@ -30,7 +30,8 @@ import { DOCS_DIRS, listRecords, OWNER_FROM, OWNER_RE } from './lib/records.mjs'
 import { checkMockup } from './mockup-diff.mjs';
 import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEntry, parseWork } from './check-branch-record.mjs';
 import { checkShape } from './lib/json-contract.mjs';
-import { specMergeProblem, enforceFromOf, beforeEnforce } from './lib/spec-merge.mjs';   // ⑩ shipped 스펙 병합(O72 — work.mjs finish와 같은 판정)
+import { specMergeProblem, specMergeWarning, enforceFromOf, beforeEnforce, futureEnforce } from './lib/spec-merge.mjs';
+import { localYymmdd } from './lib/dates.mjs';   // ⑩ shipped 스펙 병합(O72 — work.mjs finish와 같은 판정)
 import { git as runGit, node as runNode, SAFE_REF } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 // 직접 실행일 때만 본체(lint · self-test · 종료)가 돈다 — scopeOverlap 등을 import한 도구의 프로세스가 끝나지 않게(리뷰 #22 P2)
 //   경로 문자열을 비교하지 않는다 — 정션 · 대소문자 · 8.3 짧은 이름으로 연 저장소에서 다르게 보여 본체가 돌지 않았다(lint 게이트 fail-open · 리뷰 #22 P1). ci.mjs처럼 파일 이름으로
@@ -313,13 +314,17 @@ export function lint(root) {
   //   이행: harness.yaml specs.enforce_from(YYMMDD)보다 ID 날짜가 앞선 shipped는 경고(report)로만 센다 — 없으면 전부 gate(새 프로젝트 기본)
   const enforceFrom = enforceFromOf(rd(join(root, 'harness.yaml')));
   if (enforceFrom && !/^\d{6}$/.test(enforceFrom)) problems.push(`harness.yaml specs.enforce_from(${enforceFrom})은 YYMMDD 여섯 자리 — 스펙 병합 검사(⑩) 시작일`);
+  else if (futureEnforce(enforceFrom)) problems.push(`harness.yaml specs.enforce_from(${enforceFrom})이 오늘(${localYymmdd()})보다 뒤 — 미래 날짜로 스펙 병합 gate를 끌 수 없다(오늘로 본다 · #53 리뷰 P2)`);
   for (const r of records.filter((r) => /^FDR-/.test(r.name) && statSync(r.path).isDirectory())) {
     const dir = r.path; const n = r.name;
     const isStd = existsSync(join(dir, 'manifest.yaml'));
     const head = isStd ? rd(join(dir, 'manifest.yaml')) : frontmatter(rd(join(dir, 'fdr.md')));
     if (statusOf(head) === 'shipped') {
-      const id = yamlScalar(head, 'id') || n; const m = specMergeProblem(root, dir, id);
-      if (m) (beforeEnforce(id, enforceFrom) ? warnings : problems).push(`shipped FDR ${m}`);
+      // 기록 ID의 정본은 폴더 이름 — 날짜 · 판정은 폴더에서. 머리말 id가 다르면 그 자체가 위반(id만 옛 날짜로 고쳐 면제받던 길 · #53 리뷰 P2)
+      const hid = yamlScalar(head, 'id').replace(/^["']|["']$/g, ''); if (hid && hid !== n) problems.push(`FDR ${n}: 머리말 id(${hid})가 폴더 이름과 다르다 — 기록 ID는 폴더 이름이 정본`);
+      const m = specMergeProblem(root, dir, n);
+      if (m) (beforeEnforce(n, enforceFrom) ? warnings : problems).push(`shipped FDR ${m}`);
+      else { const w = specMergeWarning(root, dir, n); if (w) warnings.push(`shipped FDR 이름 ${w}`); }   // 이름 일치는 리뷰 몫 — 기계는 경고(#56 · PM 결정 C)
       continue;
     }
     if (statusOf(head) !== 'closed') continue;
@@ -460,12 +465,23 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   writeFileSync(join(tmp, 'harness.yaml'), readFileSync(join(tmp, 'harness.yaml'), 'utf8') + '\nspecs:\n  enforce_from: "000002"\n');
   const DELTA = '## 1. Spec (델타)\n\n### ADDED Requirement: 새 동작\n#### Scenario: x\n\n## 2. Plan\n';
   for (const [id, cap, body] of [['FDR-000003-specnew', 'capnew', DELTA], ['FDR-000003-specnone', 'capnew', DELTA + '- 스펙 영향 없음: 내부 정리 — 동작 바뀜 없음\n'], ['FDR-000003-specok', 'capok', DELTA],
-    ['FDR-000003-specempty', 'capnew', '## 1. Spec (델타)\n\n### ADDED Requirement: \n#### Scenario: \n\n## 2. Plan\n'], ['FDR-000001-specold', 'capnew', DELTA], ['FDR-000003-specnocap', '', DELTA]]) {
-    mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: shipped\ncapability: ${cap}\n---\n\n# ${id}\n\n- 작성: t\n\n${body}`); }
+    ['FDR-000003-specempty', 'capnew', '## 1. Spec (델타)\n\n### ADDED Requirement: \n#### Scenario: \n\n## 2. Plan\n'], ['FDR-000001-specold', 'capnew', DELTA], ['FDR-000003-specnocap', '', DELTA],
+    ['FDR-000003-spectrace', 'captrace', DELTA], ['FDR-000003-specrm', 'caprm', '## 1. Spec (델타)\n\n### REMOVED Requirement: 옛 동작\n\n## 2. Plan\n'],
+    ['FDR-000003-specmerged', 'capmerged', '## 1. Spec (델타)\n\n### ADDED Requirement: 새  동작 (REQ-1)\n### MODIFIED Requirement: 옛 동작 — 바뀐 부분 (REQ-2)\n\n## 2. Plan\n'],
+    ['FDR-000003-specdot', 'capnew', DELTA + '- 스펙 영향 없음: .\n'], ['FDR-000003-specfence', 'capnew', DELTA + '```\n- 스펙 영향 없음: 코드 예시 안의 줄\n```\n']]) {
+    mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id === 'FDR-000003-specnew' ? 'FDR-000001-specnew' : id}\nstatus: shipped\ncapability: ${cap}\n---\n\n# ${id}\n\n- 작성: t\n\n${body}`); }
   mkdirSync(join(tmp, 'docs', 'specs', 'capok'), { recursive: true }); writeFileSync(join(tmp, 'docs', 'specs', 'capok', 'spec.md'), '# capok\n### Requirement: 새 동작\n병합: FDR-000003-specok\n');
+  { const id = 'FDR-000003-specemptycap'; mkdirSync(join(tmp, 'docs', 'features', id), { recursive: true }); writeFileSync(join(tmp, 'docs', 'features', id, 'fdr.md'), `---\nid: ${id}\nstatus: shipped\ncapability:\ncreated: 2026-12-01\n---\n\n# ${id}\n\n- 작성: t\n\n${DELTA}`); }
+  for (const [cap, body] of [['capmerged', '# capmerged\n### Requirement: 새 동작 · 덧붙인 동작 (REQ-1 · REQ-3)\n### Requirement: 옛 동작\n병합: FDR-000003-specmerged\n'], ['captrace', '# captrace\n- 관련: FDR-000003-spectrace\n'], ['caprm', '# caprm\n### Requirement: 옛 동작\n병합: FDR-000003-specrm\n']]) { mkdirSync(join(tmp, 'docs', 'specs', cap), { recursive: true }); writeFileSync(join(tmp, 'docs', 'specs', cap, 'spec.md'), body); }
   const p = lint(tmp); rmSync(tmp, { recursive: true, force: true }); const o72want = [];
-  for (const x of ['shipped FDR FDR-000003-specnew', 'shipped FDR FDR-000003-specnocap']) { if (p.some((y) => y.includes(x))) p.push(`⑩ shipped 검출: ${x}`); o72want.push(`⑩ shipped 검출: ${x}`); }
+  for (const x of ['shipped FDR FDR-000003-specnew', 'shipped FDR FDR-000003-specnocap', 'FDR FDR-000003-specnew: 머리말 id(FDR-000001-specnew)가 폴더 이름과 다르다', 'shipped FDR FDR-000003-specemptycap: §1 델타가 있는데 capability가 비었다', 'shipped FDR FDR-000003-specdot', 'shipped FDR FDR-000003-specfence']) { if (p.some((y) => y.includes(x))) p.push(`⑩ shipped 검출: ${x}`); o72want.push(`⑩ shipped 검출: ${x}`); }
   if (!(p.warnings || []).some((y) => y.includes('FDR-000001-specold')) || p.some((y) => y.includes('FDR-000001-specold'))) p.push('⑩ enforce_from 앞 기록이 경고로 가지 않음(또는 위반으로 셈)'); else { p.push('⑩ enforce_from 경고 정상'); } o72want.push('⑩ enforce_from 경고 정상');
+  if ((p.warnings || []).some((y) => y.includes('FDR-000003-specnew'))) p.push('⑩ shipped 오탐: 머리말 id만 옛 날짜인 기록이 경고로 내려감');
+  for (const x of ['shipped FDR 이름 FDR-000003-spectrace: docs/specs/captrace/spec.md에 ADDED 「새 동작」', 'shipped FDR 이름 FDR-000003-specrm: docs/specs/caprm/spec.md에 REMOVED 「옛 동작」']) { if ((p.warnings || []).some((y) => y.includes(x)) && !p.some((y) => y.includes(x.replace('shipped FDR 이름 ', 'shipped FDR ')))) p.push(`⑩ 이름 경고: ${x}`); o72want.push(`⑩ 이름 경고: ${x}`); }
+  if ([...p, ...(p.warnings || [])].some((y) => /FDR-000003-specmerged/.test(y))) p.push('⑩ shipped 오탐: 합친 요구 이름 · MODIFIED 부제가 걸림 ' + [...p, ...(p.warnings || [])].filter((y) => /specmerged/.test(y)).join(' | '));
+  // 미래 enforce_from(#53 리뷰 P2) — 오늘로 본다 · lint 위반은 형식 검사 자리에서(아래 단위)
+  { const T = '261202'; const ok = futureEnforce('991231', T) && !futureEnforce('261202', T) && !futureEnforce('261203', T) && futureEnforce('261204', T) && beforeEnforce('FDR-261201-a', '991231', T) && !beforeEnforce('FDR-261203-a', '991231', T) && !beforeEnforce('FDR-261203-a', '', T);
+    if (ok) p.push('⑩ 미래 enforce_from 판정 정상'); else p.push('⑩ 미래 enforce_from 판정 틀림'); o72want.push('⑩ 미래 enforce_from 판정 정상'); }
   if (p.some((y) => /FDR-000003-spec(none|ok|empty)\b/.test(y) && /shipped FDR/.test(y))) p.push('⑩ shipped 오탐: ' + p.filter((y) => /FDR-000003-spec(none|ok|empty)\b/.test(y)).join(' | '));
   // ⑳ 연결부: 위 표본은 git 밖이라 ⑳이 돌지 않는다 — 로컬 인덱스를 추적하는 작은 git 저장소에서 lint()가 실제로 알리는지(검사 본체는 build-index --self-test)
   // ① 양성: git이 무시하는 폴더(한글 이름)의 BOM 파일은 알리지 않는다 / 부정: 무시되지 않는 BOM 파일은 git 저장소 안에서도 알린다
@@ -593,7 +609,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     ['status: shipped#x', 'shipped#x'], ['id: X\nsteps:\n  - status: shipped\nstatus: draft', 'draft'], ['id: X\nmeta:\n  status: shipped\n', ''], ['status:\n', ''], ['status: # 비움', '']]) {
     if (statusOf(h) !== want) miss.push(`statusOf(${JSON.stringify(h)}) = ${JSON.stringify(statusOf(h))} (기대 ${JSON.stringify(want)})`);
   }
-  const falsePos = p.filter((x) => /^⑩ (shipped 오탐|enforce_from 앞 기록이)/.test(x) || /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
+  const falsePos = p.filter((x) => /^⑩ (shipped 오탐|enforce_from 앞 기록이|미래 enforce_from 판정 틀림)/.test(x) || /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 양성 대조 6건 · 기록 자리 3곳 · 프로젝트 도구)`);
   process.exit(miss.length || falsePos.length ? 1 : 0);
 }

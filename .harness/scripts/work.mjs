@@ -25,7 +25,7 @@ import { LOCAL_INDEXES, TRACKED_INDEXES } from './lib/generated-index.mjs';
 import { reviewProblems, commitHistory, highSignoffOfYaml } from './ci.mjs';   // ff 병합 전 리뷰 조건 — PR 모드의 CI와 같은 판정(⑦·⑧)
 import { parseWork, nonProductOfYaml } from './check-branch-record.mjs';
 import { findMissing } from './check-session-log.mjs';   // finish의 session-log 보고 — Stop 훅과 같은 판정(훅 없는 런타임도 받는다)
-import { specMergeProblem, enforceFromOf, beforeEnforce } from './lib/spec-merge.mjs';   // O72 — shipped 전 스펙 병합(lint ⑩과 같은 판정)
+import { specMergeProblem, specMergeWarning, enforceFromOf, beforeEnforce } from './lib/spec-merge.mjs';   // O72 — shipped 전 스펙 병합(lint ⑩과 같은 판정)
 
 import { hooksPathNote } from './lib/gates.mjs';   // G0 — 세션 카드와 같은 판정
 import { checkShape } from './lib/json-contract.mjs';
@@ -379,7 +379,8 @@ export function finish(root, id, { gates = true, gh = true, draft = false, disca
     // O72 — shipped로 올리기 전에 스펙 병합: §1 델타가 있으면 이 브랜치의 docs/specs/<capability>/spec.md에 병합 흔적(ID) 또는 「- 스펙 영향 없음: <사유>」(lint ⑩과 같은 판정)
     //   specs.enforce_from보다 앞선 ID는 알림만(옛 기록 이행) — 없으면 전부 막는다
     if (r.type === 'FDR') { const wr = record(wt, id); const sm = wr ? specMergeProblem(wt, wr.path, id) : '';
-      if (sm) { if (beforeEnforce(id, enforceFromOf(rd(join(wt, 'harness.yaml'))))) notes.push(`스펙 병합 미완(specs.enforce_from 앞 기록이라 막지 않음): ${sm}`); else throw new Error(`스펙 병합 전에는 finish하지 않는다 — ${sm} (O72 · 런북 「스펙 병합 → 07-close → finish」)`); } }
+      if (sm) { if (beforeEnforce(id, enforceFromOf(rd(join(wt, 'harness.yaml'))))) notes.push(`스펙 병합 미완(specs.enforce_from 앞 기록이라 막지 않음): ${sm}`); else throw new Error(`스펙 병합 전에는 finish하지 않는다 — ${sm} (O72 · 런북 「스펙 병합 → 07-close → finish」)`); }
+      else if (wr) { const sw = specMergeWarning(wt, wr.path, id); if (sw) notes.push(`스펙 병합 확인(막지 않음 — 이름 일치는 리뷰 몫): ${sw}`); } }
     markShipped(wt, id, root);   // 병합되면 main에서 이 기록은 shipped — 활성 FDR로 남아 scope 겹침(lint ⑭)·카드에 걸리지 않게. ff면 곧바로, pr이면 병합될 때 main에 닿는다
     // rebase 먼저 — lint가 main의 최신 기록(다른 FDR의 shipped 등)을 보고 판정해야 한다
     settleLocalIndexes(wt);   // markShipped의 build-index가 브랜치가 아직 추적하는 로컬 인덱스를 다시 썼다 — 버려야 rebase가 시작된다
