@@ -56,23 +56,36 @@ function parseReview(raw, std) {
   const ok = (l) => !/통과\s*\|/.test(l);
   const keyedLines = std ? [] : lines.filter((l, i) => ok(l) && (keyed.test(l) || (bare.test(l) && afterEmptyKey(i))));
   const hasKey = !std && lines.some((l) => emptyKey.test(l) || keyed.test(l));
-  const verdictLine = (std || !hasKey ? lines.filter((l) => ok(l) && (keyed.test(l) || noOtherKey(l))) : keyedLines).pop() || '';
+  const allVerdicts = std || !hasKey ? lines.filter((l) => ok(l) && (keyed.test(l) || noOtherKey(l))) : keyedLines;
+  const verdictLine = allVerdicts[allVerdicts.length - 1] || '';
   const reviewerLine = ([...text.matchAll(/리뷰어\(모델\)[:：][^\S\n]*([^\n]*)/g)].map((m) => m[1].trim()).filter(Boolean).pop() || '');   // 줄 끝을 넘지 않는다 — 칸이 비면 다음 줄을 리뷰어로 읽지 않게
   const reviewer = reviewerLine.split('·')[0].trim();
-  return { text, verdictLine, reviewer, reviewerLine };
+  return { text, verdictLine, reviewer, reviewerLine, verdictCount: allVerdicts.length };
 }
+
+/** 리뷰 라운드 상한(REP review-round-cap · 담당 2026-12-03) — risk low · medium 2 · high 5. 상한 뒤에는 「차단 재리뷰」(그 차단만 고친 재리뷰) 1회만 더 */
+export const ROUND_CAP = { low: 2, medium: 2, high: 5 };
+export const roundCapOf = (risk) => ROUND_CAP[risk] ?? ROUND_CAP.low;
+/** 차단 표시 — 리뷰 표 행 · 목록 줄의 등급 칸이 「차단」. 해소된 행은 같은 줄에 「해소」(또는 「리뷰어 확인: 고침」)를 적는다 */
+const BLOCK_ROW = /(^|\|)\s*차단\s*(\||$)|^\s*-\s*(\[)?차단(\])?\s*[:：·]/;
+const RESOLVED = /해소|리뷰어\s*확인\s*[:：]?\s*고침/;
+/** 해소 표시 없이 남은 차단 행 */
+export const openBlocks = (text) => String(text || '').split('\n').filter((l) => BLOCK_ROW.test(l) && !RESOLVED.test(l));
+/** 조건부 조건이 가리키는 기록 ID(BL · 후속 FDR) */
+export const conditionIds = (cond) => [...String(cond || '').matchAll(/\b((?:BL|FDR)-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*)/g)].map((m) => m[1]);
+const recordExists = (root, id) => id.startsWith('BL-') ? existsSync(join(root, 'docs', 'queue', id + '.md')) || existsSync(join(root, 'docs', 'queue', id)) : existsSync(join(root, recordDir(id), id));
 
 /** 리뷰 판정 읽기 — standard 06-review.md §1 · lite fdr.md §5. 양식 그대로(「통과 | 재작업 …」)면 미기입 */
 export function reviewOf(dir) {
   const std = existsSync(join(dir, '06-review.md'));
-  const { text, verdictLine, reviewer, reviewerLine } = parseReview(rd(join(dir, std ? '06-review.md' : 'fdr.md')), std);
+  const { text, verdictLine, reviewer, reviewerLine, verdictCount } = parseReview(rd(join(dir, std ? '06-review.md' : 'fdr.md')), std);
   const head = std ? rd(join(dir, 'manifest.yaml')) : frontmatter(rd(join(dir, 'fdr.md')));
   const verdict = (verdictLine.match(/(통과|재작업|조건부)/) || [])[1] || '';
   const authorLine = ((rd(join(dir, std ? '01-spec.md' : 'fdr.md')).match(/작성[:：][^\S\n]*([^\n]*)/) || [])[1] || '').trim();
   const author = authorLine.split('·')[0].trim();
   const signoff = ((text.match(/사인오프[^:：\n]*[:：]\s*([^\n]*)/) || [])[1] || '').trim();   // "사인오프(risk high): …" 꼴도
   const condition = ((verdictLine.match(/조건[:：]\s*([^)\n]+)/) || [])[1] || '').trim();
-  return { verdict, reviewer, reviewerLine, author, authorLine, signoff, condition, risk: (yamlScalar(head, 'risk') || 'low').toLowerCase(), status: yamlScalar(head, 'status'), evidenceText: reviewEvidenceText(dir) };
+  return { verdict, reviewer, reviewerLine, author, authorLine, signoff, condition, text, verdictCount, risk:(yamlScalar(head, 'risk') || 'low').toLowerCase(), status: yamlScalar(head, 'status'), evidenceText: reviewEvidenceText(dir) };
 }
 
 /** 세션 식별 — 「세션 29ad1f」 · 「session_01Ej…」(4자 이상 영숫자). 날짜 꼴(2026-12-02 · 20261202 · 2026)은 ID가 아니다(#38 리뷰 P2) */
@@ -181,6 +194,20 @@ export function reviewProblems(root, { head, commits = null, showAt = null, np =
     if (!r.verdict) p.push(`리뷰: ${id} 판정 없음 — 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 ${existsSync(join(dir, '06-review.md')) ? '06-review.md §1' : 'fdr.md §5'}에 통과·재작업·조건부를 적은 뒤 병합`);
     else if (r.verdict === '재작업') p.push(`리뷰: ${id} 판정 재작업 — 고친 뒤 다시 리뷰`);
     else if (r.verdict === '조건부' && !r.condition) p.push(`리뷰: ${id} 조건부인데 조건이 없다 — "조건부(조건: …)"`);
+    // REP review-round-cap(담당 2026-12-03) — 조건부의 조건은 권고를 넘긴 BL(또는 후속 FDR) ID이고 그 기록이 있어야 한다
+    else if (r.verdict === '조건부') { const ids = conditionIds(r.condition); const miss = ids.filter((x) => !recordExists(root, x));
+      if (!ids.length) p.push(`리뷰: ${id} 조건부의 조건에 남은 권고를 넘긴 BL(또는 후속 FDR) ID가 없다 — node .harness/scripts/new-doc.mjs bl … 로 만들고 "조건부(조건: BL-…)"`);
+      else if (miss.length) p.push(`리뷰: ${id} 조건부의 조건이 가리키는 기록이 없다: ${miss.join(', ')} — BL은 docs/queue/ · FDR은 docs/features/에 있어야 한다`); }
+    // 차단 · 권고(REP review-round-cap) — 판정이 통과 · 조건부인데 해소 표시 없는 「차단」 행이 남으면 병합하지 않는다(권고만 조건부로 넘긴다)
+    if (r.verdict === '통과' || r.verdict === '조건부') { const ob = openBlocks(r.text); if (ob.length) p.push(`리뷰: ${id} 판정이 ${r.verdict}인데 해소되지 않은 차단이 남았다(${ob.length}건 — ${ob[0].trim().slice(0, 80)}) — 고치고 재리뷰하거나, 해소됐으면 그 행에 「해소」`); }
+    // 라운드 상한(REP review-round-cap) — 판정 줄 수와 서브에이전트 보고 라운드 수 중 큰 값. 상한 뒤 「차단 재리뷰」 1회만(그 차단만 고친 재리뷰)
+    if (r.verdict) {
+      const ev0 = join(dir, 'evidence', 'review');
+      const reportRounds = existsSync(ev0) ? new Set(readdirSync(ev0).map((f) => (f.match(/^report(-[a-z0-9-]+)?\.md$/i) || [null, null])).filter((m) => m[0]).map((m) => (m[1] || '').toLowerCase())).size : 0;
+      const rounds = Math.max(r.verdictCount || 0, reportRounds); const cap = roundCapOf(r.risk);
+      if (rounds > cap + 1) p.push(`리뷰: ${id} 리뷰 라운드 ${rounds}회 — 상한 ${cap}회(risk ${r.risk}) + 차단 재리뷰 1회를 넘었다. 남은 권고는 BL로 넘기고 조건부로, 차단이 남았으면 사람에게 보고(범위를 나눠 새 FDR)`);
+      else if (rounds === cap + 1 && !/차단\s*재리뷰/.test(r.text)) p.push(`리뷰: ${id} 리뷰 라운드 ${rounds}회 — 상한 ${cap}회(risk ${r.risk}) 뒤의 재리뷰는 남은 차단만 고친 「차단 재리뷰」 1회만(판정 칸에 「차단 재리뷰」 · 범위 = 그 차단)`);
+    }
     if (r.verdict && !r.reviewer) p.push(`리뷰: ${id} 리뷰어(모델) 칸이 비었다`);
     if (r.verdict && sameAsAuthor(r)) p.push(`리뷰: ${id} 리뷰어(${r.reviewerLine})가 작성자(${r.authorLine})와 같다 — 고친 쪽은 자기 검증자가 될 수 없다. 다른 세션이 리뷰했으면 리뷰어 칸에 그 세션을 적는다. 예: 「- 리뷰어(모델): Claude Code (claude-opus-5-5) · 리뷰 세션 29ad1f · 2026-12-02」(리뷰 서브에이전트면 「· 리뷰 서브에이전트」)`);
     const sub = Boolean(r.verdict) && SUBAGENT.test(markerPart(r.reviewerLine));
@@ -437,8 +464,28 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     w('docs/features/FDR-260101-std/manifest.yaml', 'id: FDR-260101-std\nrisk: medium\nscope: [src/a/**]\n'); w('docs/features/FDR-260101-std/01-spec.md', '- 작성: dev(a) · 2026-01-01\n');
     w('docs/features/FDR-260101-std/06-review.md', '# r\n\n- 리뷰어(모델): reviewer(b) · 일자: 2026-01-02\n\n## 1. 판정\n\n- 통과 | 재작업(재개 Stage: ) | 조건부(조건: )\n');
     if (!PR('FDR-260101-std').some((x) => /06-review\.md §1/.test(x))) fails.push('standard 양식 = 판정 없음');
-    w('docs/features/FDR-260101-std/06-review.md', '# r\n\n- 리뷰어(모델): reviewer(b) · 일자: 2026-01-02\n\n## 1. 판정\n\n- 조건부(조건: 로그 레벨 낮춤 후속 FDR)\n');
+    w('docs/features/FDR-260101-std/06-review.md', '# r\n\n- 리뷰어(모델): reviewer(b) · 일자: 2026-01-02\n\n## 1. 판정\n\n- 조건부(조건: 로그 레벨 낮춤 BL-260101-loglevel)\n');
+    w('docs/queue/BL-260101-loglevel.md', '# BL\n');
     if (PR('FDR-260101-std').length) fails.push('standard 조건부(조건 있음) 오탐: ' + PR('FDR-260101-std').join(' | '));
+    // REP review-round-cap(담당 2026-12-03) — 조건부 = 권고를 BL로 · 차단이 남으면 막힘 · 라운드 상한(low · medium 2 · high 5) + 차단 재리뷰 1회
+    { const cap = (id, body, risk = 'low') => w(`docs/features/${id}/fdr.md`, `---\nid: ${id}\nstatus: shipped\nrisk: ${risk}\nscope: [src/a/**]\n---\n\n# ${id}\n\n- 작성: dev(a) · 2026-01-01\n\n## 5. Review (접점 ②)\n\n${body}\n## 세션 로그\n`);
+      const has = (id, re) => PR(id).some((x) => re.test(x)); const none = (id) => PR(id).filter((x) => /라운드|차단|BL|조건부/.test(x));
+      cap('FDR-260101-cnoid', '- 리뷰어(모델): reviewer(b)\n- 판정: 조건부(조건: 로그 레벨은 나중에)\n'); if (!has('FDR-260101-cnoid', /BL\(또는 후속 FDR\) ID가 없다/)) fails.push('조건부 — BL ID 없는 조건 미차단');
+      cap('FDR-260101-cmiss', '- 리뷰어(모델): reviewer(b)\n- 판정: 조건부(조건: BL-260101-ghost)\n'); if (!has('FDR-260101-cmiss', /가리키는 기록이 없다: BL-260101-ghost/)) fails.push('조건부 — 없는 BL 미차단');
+      cap('FDR-260101-cfdr', '- 리뷰어(모델): reviewer(b)\n- 판정: 조건부(조건: 후속 FDR-260101-std)\n'); if (none('FDR-260101-cfdr').length) fails.push('조건부 — 있는 후속 FDR 오탐: ' + none('FDR-260101-cfdr').join(' | '));
+      cap('FDR-260101-blk', '| # | 등급 | 지적 |\n|---|---|---|\n| B1 | 차단 | 게이트 우회 |\n| B2 | 권고 | 이름 |\n\n- 리뷰어(모델): reviewer(b)\n- 판정: 조건부(조건: BL-260101-loglevel)\n'); if (!has('FDR-260101-blk', /해소되지 않은 차단이 남았다\(1건/)) fails.push('차단 남은 조건부 미차단');
+      cap('FDR-260101-blkok', '| # | 등급 | 지적 |\n|---|---|---|\n| B1 | 차단 | 게이트 우회 — 해소(r2) |\n| B2 | 권고 | 이름 |\n\n- 리뷰어(모델): reviewer(b)\n- 판정: 조건부(조건: BL-260101-loglevel)\n'); if (none('FDR-260101-blkok').length) fails.push('해소된 차단 오탐: ' + none('FDR-260101-blkok').join(' | '));
+      cap('FDR-260101-blkrw', '| B1 | 차단 | 게이트 우회 |\n\n- 리뷰어(모델): reviewer(b)\n- 판정: 재작업\n'); if (has('FDR-260101-blkrw', /해소되지 않은 차단/)) fails.push('재작업 판정에 차단 검사 오탐');
+      const r = (n, last = '통과') => Array.from({ length: n }, (_, i) => `### r${i + 1}\n- 리뷰어(모델): reviewer(b)\n- 판정: ${i === n - 1 ? last : '재작업'}\n`).join('\n');
+      cap('FDR-260101-r2', r(2)); if (none('FDR-260101-r2').length) fails.push('2라운드(low) 오탐: ' + none('FDR-260101-r2').join(' | '));
+      cap('FDR-260101-r3', r(3)); if (!has('FDR-260101-r3', /라운드 3회 — 상한 2회.*차단 재리뷰/)) fails.push('low 3라운드(차단 재리뷰 표시 없음) 미차단');
+      cap('FDR-260101-r3b', r(3, '통과 — 차단 재리뷰(B1만)')); if (none('FDR-260101-r3b').length) fails.push('low 상한 뒤 차단 재리뷰 1회 오탐: ' + none('FDR-260101-r3b').join(' | '));
+      cap('FDR-260101-r4', r(4, '통과 — 차단 재리뷰')); if (!has('FDR-260101-r4', /라운드 4회 — 상한 2회.*넘었다/)) fails.push('low 4라운드 미차단');
+      cap('FDR-260101-rh5', r(5), 'high'); if (PR('FDR-260101-rh5').some((x) => /라운드/.test(x))) fails.push('high 5라운드 오탐');
+      cap('FDR-260101-rh7', r(7, '통과 — 차단 재리뷰'), 'high'); if (!has('FDR-260101-rh7', /라운드 7회 — 상한 5회/)) fails.push('high 7라운드 미차단');
+      cap('FDR-260101-rsub', '- 리뷰어(모델): reviewer 서브에이전트 (m)\n- 판정: 통과\n'); for (const n of ['1', '2', '3']) { w(`docs/features/FDR-260101-rsub/evidence/review/brief-r${n}.md`, 'b'); w(`docs/features/FDR-260101-rsub/evidence/review/report-r${n}.md`, 'r'); }
+      if (!has('FDR-260101-rsub', /라운드 3회/)) fails.push('서브에이전트 보고 3라운드(판정 줄 하나) 미차단');
+    }
     // ⑧ 판정 뒤 제품 코드 — 커밋 순서를 픽스처로. sha 첫 글자 v = 판정이 적힌 원문, a = 양식 그대로
     const RP = 'docs/features/FDR-260101-ok/fdr.md'; const judged = readFileSync(join(t, RP), 'utf8'); const blank = judged.replace('- 판정: 통과', '- 판정: 통과 | 재작업 | 조건부');
     const showAt = (sha) => (sha[0] === 'v' ? judged : blank);
