@@ -69,7 +69,7 @@ const clean = (dir) => git(dir, ['status', '--porcelain', '--untracked-files=all
 /** 작업 트리 상태를 추적 파일 변경(staged · unstaged)과 미추적 경로로 나눈다(-z — 따옴표 · 탈출 없이) */
 export function treeStatus(dir) {
   const parts = String(git(dir, ['status', '--porcelain', '--untracked-files=all', '-z'], { raw: true })).split('\0'); const tracked = [], untracked = [];
-  for (let i = 0; i < parts.length; i++) { const e = parts[i]; if (!e) continue; const xy = e.slice(0, 2), p = e.slice(3); if (xy === '??') untracked.push(p); else { tracked.push(p); if (/[RC]/.test(xy)) i++; } }
+  for (let i = 0; i < parts.length; i++) { const e = parts[i]; if (!e) continue; const xy = e.slice(0, 2), p = e.slice(3); if (xy === '??') untracked.push(p); else { tracked.push(p); if (/[RC]/.test(xy) && parts[i + 1]) tracked.push(parts[++i]); } }   // R · C는 옛 이름도(#48 리뷰 P3 — staged 이름 바꾸기의 옛 경로가 병합 경로와 겹쳤다)
   return { tracked, untracked };
 }
 /** finish가 본 트리에서 막을 것(O56 · O69) — 병합/반입이 건드릴 경로와 겹치는 추적 변경 · 미추적 경로. 겹치지 않는 것(다른 세션이 막 만든 기록 · 받은 쪽이 고쳐 둔 HO request.md 등)은 그대로 둔다.
@@ -93,8 +93,9 @@ function ensureIgnored(root, dir) {
 /** worktree를 지우기 전에 무시된 파일(.scratch 등 — git worktree remove가 말없이 지운다)을 본 트리 .scratch/<ID>-worktree/로 옮긴다(O61 — 다음 단계 patch가 사라짐).
  *  다시 만들 수 있거나 본 트리에서 이어 온 것은 옮기지 않는다: node_modules · 빌드 · 캐시 · 런타임 입구 생성물 · 로컬 인덱스 · work.link 항목 · 링크.
  *  discard면 옮기지 않고 목록만. 반환: { moved: [상대 경로], dest } */
+//   중첩은 node_modules · __pycache__만 — bin · obj는 맨 위만(#44 재확인 P3: 무시된 하위 tools/bin/run.sh 같은 손 파일이 worktree와 함께 사라졌다)
 //   #44 리뷰 P3: .NET bin · obj · Dart · CocoaPods · Terraform · SvelteKit · Angular · Vite · vendor(의존성 설치물)도 재생성물
-const REGEN = /^(node_modules|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|\.venv|venv|__pycache__|target|\.pytest_cache|\.mypy_cache|\.gradle|bin|obj|\.dart_tool|Pods|\.terraform|\.svelte-kit|\.angular|\.vite|vendor)(\/|$)|(^|\/)(node_modules|__pycache__|bin|obj)(\/|$)|^(\.claude\/skills|\.agents\/skills|\.gemini\/commands)(\/|$)/;
+const REGEN = /^(node_modules|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|\.venv|venv|__pycache__|target|\.pytest_cache|\.mypy_cache|\.gradle|bin|obj|\.dart_tool|Pods|\.terraform|\.svelte-kit|\.angular|\.vite|vendor)(\/|$)|(^|\/)(node_modules|__pycache__)(\/|$)|^(\.claude\/skills|\.agents\/skills|\.gemini\/commands)(\/|$)/;
 /** 비밀일 수 있는 이름(#44 리뷰 P3 — 옮긴 사본에 들어가면 알린다) */
 const SECRET = /(^|\/)(\.env(\.[^/]*)?|[^/]*\.(pem|key|pfx|p12|jks|keystore)|id_(rsa|ed25519|ecdsa|dsa)[^/]*|credentials[^/]*|secrets?\.[^/]+)$/i;
 /** 옮기는 크기 상한 — 넘으면 옮기지 않고 worktree를 남긴다(#44 리뷰 P3 · 사람이 확인 뒤 --discard-ignored). 항목마다 50MB
@@ -396,6 +397,9 @@ export function finish(root, id, { gates = true, gh = true, draft = false, disca
     //   그러면 브랜치에 base를 merge로 받고(rebase 아님 — 판정 기준은 내용 비교라 유지) lint · 리뷰 하한을 다시 돌린 뒤 한 번 더 ff. 상한 FF_RETRIES
     for (let attempt = 0; ; attempt++) {
       if (beforeFf) beforeFf(attempt);   // self-test 전용 — ff 직전 base를 옮겨 본다
+      { // #48 리뷰 P3 — 처음 잰 겹침은 rebase · shipped 표시 · 재생성 인덱스 커밋 전이다. ff가 실제로 쓸 경로로 다시 재서 git 오류 대신 사유로 멈춘다
+        const b2 = rootBlockers(root, git(root, ['diff', '--name-only', '-z', `${c.base}...${branch}`], { raw: true }).split('\0').filter(Boolean));
+        if (b2.tracked.length || b2.overlap.length) throw new Error(`본 트리의 변경이 ff 병합이 쓸 경로와 겹친다(rebase · shipped 표시 뒤 다시 잼) — 커밋 · 되돌리기 · 옮긴 뒤 다시 finish: ${[...b2.tracked, ...b2.overlap].slice(0, 5).join(', ')}`); }
       try { git(root, ['merge', '--ff-only', branch], { env, quiet: true }); break; }
       catch (e) {
         if (isAncestor(root, c.base, branch)) throw e;   // base가 나아간 것이 아니다 — 다른 까닭(작업 트리 덮어쓰기 등)은 그대로
@@ -606,6 +610,12 @@ if (process.argv.includes('--self-test')) {
     writeFileSync(hoAbs, 'status: taken\n');
     // O65 — ff 직전 다른 세션이 main에 커밋: 늘 나아가면 상한에서 멈추고(worktree · 브랜치 그대로) · 한 번이면 base를 merge로 받고 다시 ff
     let o65n = 0; const advanceMain = () => { o65n++; const rel = `docs/o65-${o65n}.md`; writeFileSync(join(tmp, ...rel.split('/')), `다른 세션 커밋 ${o65n}\n`); git(tmp, ['add', '--', rel]); git(tmp, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', `다른 세션 ${o65n}`, '--', rel], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); };
+    { // #48 리뷰 P3 — 처음 검사 뒤(rebase · shipped 표시 중) 본 트리에서 병합 경로가 바뀌면 ff 직전 다시 재서 사유로 멈춘다(git 오류 아님) · 되돌리면 다음 시험이 그대로
+      const rel = gitPaths(tmp, ['diff', '--name-only', `main...${branchOf(p.fdr)}`])[0]; const abs = join(tmp, ...rel.split('/')); const had = existsSync(abs); const before = had ? readFileSync(abs) : null;
+      try { finish(tmp, p.fdr, { gates: false, rescueLimit: 1024, beforeFf: () => { mkdirSync(dirname(abs), { recursive: true }); writeFileSync(abs, '다른 세션이 ff 직전에 고침\n'); } }); fails.push('#48 P3 finish: ff 직전 겹친 본 트리 변경을 다시 재지 않고 끝남'); }
+      catch (e) { if (!/다시 잼/.test(e.message)) fails.push('#48 P3 ff 직전 겹침 사유: ' + e.message); }
+      if (had) writeFileSync(abs, before); else rmSync(abs, { force: true });
+      if (!existsSync(join(tmp, '.worktrees', p.fdr)) || isAncestor(tmp, branchOf(p.fdr), 'main')) fails.push('#48 P3 finish: 겹쳐 멈췄는데 worktree가 없거나 병합됨'); }
     try { finish(tmp, p.fdr, { gates: false, rescueLimit: 1024, beforeFf: () => advanceMain() }); fails.push('O65 finish: main이 늘 나아가는데 상한 없이 끝남'); } catch (e) { if (!/계속 나아간다/.test(e.message)) fails.push('O65 상한 사유: ' + e.message); else if (!/마지막 ff 오류: \S/.test(e.message)) fails.push('#51 P3 상한 오류에 마지막 ff 오류 원문이 없음: ' + e.message); }
     if (o65n !== FF_RETRIES + 1) fails.push(`O65 finish: 재시도 상한 ${FF_RETRIES}(시도 ${FF_RETRIES + 1})에서 멈춰야 하는데 ${o65n}번 시도`);
     if (!existsSync(join(tmp, '.worktrees', p.fdr)) || isAncestor(tmp, branchOf(p.fdr), 'main')) fails.push('O65 finish: 상한에서 멈췄는데 worktree가 없거나 병합됨');
@@ -667,10 +677,13 @@ if (process.argv.includes('--self-test')) {
     if (existsSync(join(tmp, '.worktrees', p.fdr)) || g('branch --list fdr/*')) fails.push('gc --apply 미정리');
     // #44 리뷰 P2 · P3 — rescueIgnored 직접: 옮기다 실패하면 던지지 않고 failed로 · --discard-ignored는 옮기지 않고 dropped · work.link · 재생성물(bin · vendor)은 빼고 · 조상만
     { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const rr = mkdtempSync(join(tmpdir(), 'rescue-')); const rw = join(rr, 'w'); const rroot = join(rr, 'root'); mkdirSync(rw); mkdirSync(rroot);
-      g('init -q', rw); writeFileSync(join(rw, '.gitignore'), 'work/\nbin/\nvendor/\nshared/\n'); for (const f of ['work/a/x.txt', 'work/b.txt', 'bin/x.dll', 'vendor/y.php', 'shared/z.txt']) { mkdirSync(dirname(join(rw, f)), { recursive: true }); writeFileSync(join(rw, f), f); }
+      { const ts = mkdtempSync(join(tmpdir(), 'work-ts-')); try { g('init -q', ts); writeFileSync(join(ts, 'old.md'), 'x\n'); g('add -A', ts); g('-c user.name=t -c user.email=t@t commit -q -m a', ts); g('mv old.md new.md', ts);
+        const st = treeStatus(ts); if (!st.tracked.includes('old.md') || !st.tracked.includes('new.md')) fails.push('#48 P3 treeStatus: staged 이름 바꾸기의 옛 이름을 못 냄 ' + JSON.stringify(st));
+        if (!rootBlockers(ts, ['old.md']).tracked.length) fails.push('#48 P3 rootBlockers: 옛 이름으로 겹치는 staged 이름 바꾸기를 못 잡음'); } catch (e) { fails.push('#48 P3 시험 예외 ' + e.message); } finally { rmSync(ts, { recursive: true, force: true }); } }
+      g('init -q', rw); writeFileSync(join(rw, '.gitignore'), 'work/\nbin/\nvendor/\nshared/\ntools/bin/\n'); for (const f of ['work/a/x.txt', 'work/b.txt', 'bin/x.dll', 'tools/bin/run.sh', 'tools/a.txt', 'vendor/y.php', 'shared/z.txt']) { mkdirSync(dirname(join(rw, f)), { recursive: true }); writeFileSync(join(rw, f), f); }
       const ok = rescueIgnored(rroot, rw, 'FDR-1', { link: ['shared'] });
-      if (JSON.stringify(ok.moved) !== '["work"]' || ok.failed.length) fails.push('#44 P3 rescueIgnored 고를 것(조상 · bin · vendor · link 빼기): ' + JSON.stringify(ok));
-      const dd = rescueIgnored(rroot, rw, 'FDR-1', { discard: true, link: ['shared'] }); if (dd.moved.length || JSON.stringify(dd.dropped) !== '["work"]') fails.push('#44 P3 --discard-ignored: ' + JSON.stringify(dd));
+      if (JSON.stringify(ok.moved) !== '["tools/bin","work"]' || ok.failed.length) fails.push('#44 P3 rescueIgnored 고를 것(조상 · 맨 위 bin · vendor · link 빼기 · 중첩 tools/bin은 손 파일이라 옮김): ' + JSON.stringify(ok));
+      const dd = rescueIgnored(rroot, rw, 'FDR-1', { discard: true, link: ['shared'] }); if (dd.moved.length || JSON.stringify(dd.dropped) !== '["tools/bin","work"]') fails.push('#44 P3 --discard-ignored: ' + JSON.stringify(dd));
       rmSync(join(rroot, '.scratch'), { recursive: true, force: true }); writeFileSync(join(rroot, '.scratch'), '폴더 자리에 파일 — 옮기기 실패를 일으킨다');
       let bad; try { bad = rescueIgnored(rroot, rw, 'FDR-1'); } catch (e) { fails.push('#44 P2 옮기다 실패하면 던짐: ' + e.message); }
       if (bad && (!bad.failed.length || bad.moved.length || !rescueNotes(bad).some((n) => /옮기다 실패/.test(n)))) fails.push('#44 P2 옮기기 실패를 failed로 돌려주지 않음 ' + JSON.stringify(bad));
