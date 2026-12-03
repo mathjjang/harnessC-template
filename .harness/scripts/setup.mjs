@@ -106,7 +106,9 @@ export function readSetup(root) {
   const t = rd(join(root, 'harness.yaml')); const b = (t.match(/^setup:[^\n]*\n((?:[ \t]+.*\n?)*)/m) || [])[1] || '';
   const o = {}; for (const m of b.matchAll(/^\s+([a-z_]+):\s*(.*?)\s*$/gm)) o[m[1]] = m[2].replace(/^"(.*)"$/, (x, v) => v);
   const name = ((t.match(/^project:\s*"?([^"\n]*)"?/m) || [])[1] || '').trim();
-  return Object.keys(o).length ? { name, ...o } : null;
+  // 직전에 가리키던 설정 ADR(setup 머리 주석 「근거 기록 ADR-…」) — 같은 답으로 다시 돌릴 때 그것을 유지한다(#52 리뷰 P2)
+  const adr = (t.match(/^setup:[^\n]*근거 기록 (ADR-\d{6}-project-setup(?:-\d+)?)\b/m) || [])[1] || '';
+  return Object.keys(o).length ? { name, ...o, ...(adr ? { adr } : {}) } : null;
 }
 
 /** 티어 L로 오르면 FDR-full 양식이 있어야 한다 — 템플릿의 tiers/에서, 없으면 upstream에서 */
@@ -223,7 +225,11 @@ export async function setup(root, raw, { agent, reconfigure = false, remote = fa
   const tierSource = await ensureTierTemplates(root, d.tier);
   applyConfig(root, answers, d);
   runActions(root, d, { remote, actions });
-  const dec = join(root, 'docs', 'decisions'); const had = same && existsSync(dec) ? readdirSync(dec).find((f) => /^ADR-\d{6}-project-setup\.md$/.test(f)) : '';
+  // 같은 답이면 직전에 가리키던 ADR을 그대로 — 답을 바꿔 -2가 생긴 뒤 다시 돌리면 첫 ADR(옛 답)로 돌아가던 결함(#52 리뷰 P2).
+  //   주석이 없으면(옛 판 설정) 가장 나중 설정 ADR(날짜 · -N 꼬리 순)
+  const dec = join(root, 'docs', 'decisions'); const setupAdrs = existsSync(dec) ? readdirSync(dec).filter((f) => /^ADR-\d{6}-project-setup(-\d+)?\.md$/.test(f)) : [];
+  const order = (f) => { const m = f.match(/^ADR-(\d{6})-project-setup(?:-(\d+))?\.md$/); return `${m[1]}-${String(m[2] || 1).padStart(4, '0')}`; };
+  const had = !same ? '' : prior.adr && setupAdrs.includes(`${prior.adr}.md`) ? `${prior.adr}.md` : setupAdrs.sort((a, b) => order(a).localeCompare(order(b))).pop() || '';
   const adr = had ? { id: had.replace(/\.md$/, ''), path: join(dec, had), revised: false, reused: true } : await writeAdr(root, answers, d, { agent, previous });
   applyConfig(root, answers, d, { adrId: adr.id });
   const bi = join(root, '.harness', 'scripts', 'build-index.mjs'); if (existsSync(bi)) { try { runNode(root, [bi], { quiet: true }); } catch { /* */ } }

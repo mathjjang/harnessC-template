@@ -188,6 +188,18 @@ async function selfTest() {
       const d2 = diff(snap(once), snap(t4)).filter((k) => k !== '.scratch-answers.json'); if (d2.length) fails.push(`O71 ${want} 중간 실패 뒤 다시 — 한 번 성공과 다름 ${d2.length}: ${d2.slice(0, 4).join(', ')}`);
       rmSync(once, { recursive: true, force: true }); rmSync(t4, { recursive: true, force: true });
     }
+    // #52 리뷰 P2 — S 답 → M 답(ADR -2) → 같은 M 답 다시: 근거 주석은 -2 그대로 · ADR 둘 · 파일 차이 0(첫 ADR로 돌아가지 않는다)
+    { const t5 = fresh('.init-selftest-o71d', sets.S); const setAns = (ans) => writeFileSync(join(t5, '.scratch-answers.json'), JSON.stringify(ans));
+      if (!initIn(t5, [])) fails.push('#52 P2 S 첫 init 실패');
+      setAns(sets.M); if (!initIn(t5, [])) fails.push('#52 P2 M으로 바꾼 init 실패');
+      const ptr = () => ((readFileSync(join(t5, 'harness.yaml'), 'utf8').match(/^setup:[^\n]*근거 기록 (ADR-\S+)/m) || [])[1] || '');
+      const p1 = ptr(); const s5 = snap(t5);
+      if (!/-2$/.test(p1)) fails.push(`#52 P2 시험 준비: 답을 바꿨는데 근거 주석이 -2가 아님(${p1})`);
+      if (!initIn(t5, [])) fails.push('#52 P2 같은 M 답 다시 init 실패');
+      if (ptr() !== p1) fails.push(`#52 P2 같은 답 다시 — 근거 주석이 ${p1}에서 ${ptr()}로 바뀜(직전 ADR 유지 아님)`);
+      const d5 = diff(s5, snap(t5)); if (d5.length) fails.push(`#52 P2 같은 답 다시 — 파일 차이 ${d5.length}: ${d5.slice(0, 4).join(', ')}`);
+      if (readdirSync(join(t5, 'docs', 'decisions')).filter((f) => /project-setup/.test(f)).length !== 2) fails.push('#52 P2 설정 ADR이 둘이 아님');
+      rmSync(t5, { recursive: true, force: true }); }
   } catch (e) { fails.push('O71 시험 예외: ' + e.message.split('\n')[0]); }
   // O70 — 잠깐 잠긴 파일(공유 없이 연 핸들 수백 ms)은 rmRetry가 다시 해서 지우고 · 오래 잠기면 원문 오류(EBUSY · EPERM)로 실패 — Windows만(다른 OS는 열린 파일도 지운다)
   if (process.platform === 'win32') {
