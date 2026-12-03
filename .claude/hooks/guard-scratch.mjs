@@ -281,7 +281,8 @@ export function judgeGitInternal(cmd, { root, cwd, gitCommon, home, env = proces
     if (/[$%`]|\$\(/.test(m)) return why(m) + ' — 경로를 풀 수 없어 보수 거부';
     for (const b of bases) if (ours(resolve(b, expandHome(m, home)))) return why(m);
   }
-  const bm = baseRefMoves(cmd); if (bm.length) return `base 참조를 로컬에서 옮기지 않는다 — ${bm[0].why}. 정본 판단(「지금 판」)이 base 참조를 믿는다(#49 리뷰 P2) · base는 git fetch · pull로만 받는다`;
+  const headBranch = /update-ref/.test(cmd) ? (() => { try { const b = String(runGit(cwd || root, ['rev-parse', '--abbrev-ref', 'HEAD'], { quiet: true })).trim(); return b && b !== 'HEAD' ? b : null; } catch { return null; } })() : null;   // update-ref HEAD — 지금 브랜치(#58 리뷰 P2 · 모르면 거부)
+  const bm = baseRefMoves(cmd, { headBranch }); if (bm.length) return `base 참조를 로컬에서 옮기지 않는다 — ${bm[0].why}. 정본 판단(「지금 판」)이 base 참조를 믿는다(#49 리뷰 P2) · base는 git fetch · pull로만 받는다`;
   const g = ghRefWrites(cmd); if (g.length) return `GitHub API로 원격 ref를 덮거나 지우지 않는다 — ${g[0].why}. AGENTS.md 「force-push · 히스토리 재작성 금지」 · 진짜 하한은 서버 쪽 브랜치 보호(work.mjs protect)`;
   return null;
 }
