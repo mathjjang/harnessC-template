@@ -116,7 +116,7 @@ if (process.argv.includes('--self-test')) {
     ['한 겹 더 중첩', JSON.stringify({ tool_name: 'Write', tool_input: { tool_input: { file_path: '.tmp-x.log', content: 'x' } } })],
     ['도구 이름 키 중복', '{"tool_name":"Write","tool_name":"Read","tool_input":{"file_path":".tmp-x.log","content":"x"}}']];
   // BOM 하나 붙은 정상 입력은 내용대로 판정(셸이 BOM을 붙이는 런타임)
-  { const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input: '﻿' + JSON.stringify({ tool_name: 'bash', tool_input: { command: 'git status' } }), encoding: 'utf8', env });
+  { const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input: '\uFEFF' + JSON.stringify({ tool_name: 'bash', tool_input: { command: 'git status' } }), encoding: 'utf8', env });
     if (r.status !== 0) { fail++; console.error('FAIL BOM 앞 정상 입력이 허용되지 않음', r.status, r.stdout); } }
   for (const [label, input] of undecidable) {
     const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--runtime', 'vscode'], { cwd: R, input, encoding: 'utf8', env });
@@ -132,7 +132,7 @@ if (process.argv.includes('--self-test')) {
 }
 
 // 본체
-let raw = ''; try { raw = readFileSync(0, 'utf8').replace(/^﻿/, ''); } catch { /* */ }   // 앞 BOM 하나만 벗긴다(BOM을 붙이는 셸 · 내용 판정은 그대로)
+let raw = ''; try { raw = readFileSync(0, 'utf8').replace(/^\uFEFF/, ''); } catch { /* */ }   // 앞 BOM 하나만 벗긴다(BOM을 붙이는 셸 · 내용 판정은 그대로)
 const runtime = process.argv.includes('--runtime') ? process.argv[process.argv.indexOf('--runtime') + 1] : '?';
 let ev = null; try { ev = JSON.parse(raw); } catch { /* 아래에서 거부 */ }
 // 도구 이름 키가 두 번 이상이면 JSON.parse는 뒤를 고르지만 런타임은 앞을 고를 수 있다 — 판정과 실행이 다른 도구를 볼 수 있어 판정 불가
