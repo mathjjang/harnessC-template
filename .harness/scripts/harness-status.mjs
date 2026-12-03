@@ -191,6 +191,7 @@ if (process.argv.includes('--self-test')) {
       if (gateLines(me, '').length) sfail.push('G0: 게이트 파일 없는 저장소에 경고');
       mkdirSync(join(me, '.harness', 'scripts', 'git-hooks'), { recursive: true }); writeFileSync(join(me, '.harness', 'scripts', 'git-hooks', 'pre-commit'), '#!/bin/sh\n');
       if (!/pre-commit 꺼짐/.test(gateLines(me, '').join(''))) sfail.push('G0: 꺼짐을 못 봄');
+      x('config core.hooksPath C:/Users/SECRETUSER/hooks', me); { const l = gateLines(me, '').join(''); if (!/pre-commit 꺼짐/.test(l) || /SECRETUSER/.test(l)) sfail.push('G0: 다른 자리를 못 보거나 값(경로)을 실음(값 0): ' + l); }
       x('config core.hooksPath .harness/scripts/git-hooks', me); if (gateLines(me, '').length) sfail.push('G0: 켜졌는데 경고');
       rmSync(join(me, '.harness'), { recursive: true, force: true }); x('config --unset core.hooksPath', me);
       commit(you, 'a.md', 'a\n'); x('push -q origin main', you);
@@ -230,7 +231,7 @@ if (process.argv.includes('--self-test')) {
     try {
       process.env.GIT_CONFIG_GLOBAL = join(t, 'global.cfg'); process.env.GIT_CONFIG_NOSYSTEM = '1'; wf(join(t, 'global.cfg'), '[user]\n\tname = kim\n');
       execSync('git init -q && git config --local user.name reviewer', { cwd: t, stdio: 'ignore', shell: true });   // shell-ok: self-test 임시 저장소 · 고정 값
-      if (!gateLines(t, '').some((l) => /user\.name\(reviewer\)/.test(l))) jfail.push('세션 카드 gates에 로컬 이름 경고 없음(G1 연결)');
+      if (!gateLines(t, '').some((l) => /유효 user\.name가 전역과 다르다/.test(l) && !l.includes('reviewer'))) jfail.push('세션 카드 gates에 로컬 이름 경고 없음(G1 연결)');
     } catch (e) { jfail.push('G1 연결 예외: ' + e.message.split(String.fromCharCode(10))[0]); }
     for (const [k, v] of [['GIT_CONFIG_GLOBAL', saved.g], ['GIT_CONFIG_NOSYSTEM', saved.n]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rm(t, { recursive: true, force: true }); }
