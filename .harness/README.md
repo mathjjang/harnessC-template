@@ -10,4 +10,5 @@
 | `templates/` | 기록 템플릿 — 손 복사 금지, `scripts/new-doc.mjs`가 쓴다. `collab-skeleton/`은 협업 저장소 뼈대 |
 | `catalog.yaml` | 도구 상태 정본 — 규칙은 active 도구만 참조한다 |
 | `init-manifest.json` | 템플릿 적용 기록과 코어 해시 (생성물) |
+| `template-integrity.json` | 템플릿 저장소 전용 기준 — 코어·초기화 진입점 해시 (생성물, 프로젝트에는 복사하지 않음) |
 | `tiers/` | 템플릿에만 — S·L 오버레이 |

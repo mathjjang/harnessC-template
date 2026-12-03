@@ -20,6 +20,12 @@ tools:
     enforcement: none
     self_test: (lint ⑫·sync-core self-test가 덮는다)
     rule: "모든 프로젝트에서 동일한" 파일 목록(CORE_PATHS)과 해시 — init·sync-core·lint ⑫ 공유 (사유 — 판정은 lint가 한다)
+  - name: template-integrity.mjs
+    status: active
+    command: node .harness/scripts/template-integrity.mjs [--write | --check]
+    enforcement: gate
+    self_test: node .harness/scripts/template-integrity.mjs --self-test
+    rule: 템플릿 저장소의 커밋된 무결성 기준(.harness/template-integrity.json) — 코어 전체와 init.mjs·harness.yaml 해시, 코어 버전·프로젝트 표지·공식 upstream을 생성하고 CI가 최신성을 검사한다. 익스텐션은 승인된 base 커밋의 기준과 코어를 대조해 템플릿 REP 모드를 연다
   - name: harness-status.mjs
     status: active
     command: node .harness/scripts/harness-status.mjs
