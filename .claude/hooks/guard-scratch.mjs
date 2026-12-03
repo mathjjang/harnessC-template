@@ -15,7 +15,7 @@ import { git as runGit, gitPaths, runResult } from '../../.harness/scripts/lib/r
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs, nestedShells, heredocRunners } from '../../.harness/scripts/lib/write-targets.mjs';
+import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, baseRefMoves, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs, nestedShells, heredocRunners } from '../../.harness/scripts/lib/write-targets.mjs';
 import { CORE_PATHS } from '../../.harness/scripts/lib/core-files.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
 import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
@@ -276,6 +276,7 @@ export function judgeGitInternal(cmd, { root, cwd, gitCommon, home, env = proces
     if (/[$%`]|\$\(/.test(m)) return why(m) + ' — 경로를 풀 수 없어 보수 거부';
     for (const b of bases) if (ours(resolve(b, expandHome(m, home)))) return why(m);
   }
+  const bm = baseRefMoves(cmd); if (bm.length) return `base 참조를 로컬에서 옮기지 않는다 — ${bm[0].why}. 정본 판단(「지금 판」)이 base 참조를 믿는다(#49 리뷰 P2) · base는 git fetch · pull로만 받는다`;
   const g = ghRefWrites(cmd); if (g.length) return `GitHub API로 원격 ref를 덮거나 지우지 않는다 — ${g[0].why}. AGENTS.md 「force-push · 히스토리 재작성 금지」 · 진짜 하한은 서버 쪽 브랜치 보호(work.mjs protect)`;
   return null;
 }
