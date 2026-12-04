@@ -5,14 +5,16 @@ evidence: docs/<자리>/<ID>/evidence/
 pack: 코어
 ---
 
-# 동시 작업 — 기록 하나 = 브랜치 하나 = worktree 하나
+# 동시 작업 — 작업별 브랜치와 worktree
 
 > 여러 사람·여러 에이전트가 한 작업 트리를 같이 쓰면 남의 브랜치에 커밋하거나, 미커밋 변경이 섞이거나, 남의 검증 실패에 묶인다. 그래서 처음부터 작업마다 격리한다. 따로 선언하거나 점유 대장을 두지 않는다 — 브랜치 이름이 곧 기록이고, 점유 범위는 FDR 자신의 `scope:`다.
+
+ADR은 본 트리의 `main`에서 작성·수정·커밋한다. 결정에 따른 제품 구현은 해당 FDR worktree에서 진행한다.
 
 ## 자리
 
 ```
-<repo>/                 본 트리 — 항상 main. 에이전트는 읽기·병합만
+<repo>/                 본 트리 — 항상 main. ADR 직접 작성·커밋, 제품 코드 읽기·병합
 <repo>/.worktrees/<ID>/ 기록별 worktree (gitignore · rg·VS Code·Claude Grep에 안 잡힘 · 셸 grep -r/find는 guard-search 훅이 제외를 붙임 · tsc·eslint·prettier ignore는 start가 등재)
 브랜치 <type>/<ID>       fdr/FDR-… · rfc/RFC-… · plan/PLAN-… · ho/HO-… (이름은 ID에서 — 직접 만들지 않는다)
 ```
