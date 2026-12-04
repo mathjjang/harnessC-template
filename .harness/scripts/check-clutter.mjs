@@ -6,8 +6,9 @@
 //   --gc <days> [--apply]  .scratch/ 에서 <days>일 넘은 항목 삭제 (기본 dry-run)
 //   --self-test
 // baseline: .harness/scripts/clutter-baseline.json (있으면 그 이름들은 차단 대상이 아니라 보고 대상 — 래칫: 늘지 않는다)
-import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
+import { git as runGit, gitPaths } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -58,7 +59,7 @@ if (has('--report')) {
   process.exit(0);
 }
 if (has('--archive')) {
-  const r = scan(ROOT); const dest = join(ROOT, scratchDir(ROOT), `archive-${new Date().toISOString().slice(0, 10)}`);
+  const r = scan(ROOT); const dest = join(ROOT, scratchDir(ROOT), `archive-${localDate()}`);
   const targets = r.items.filter((i) => i.where === 'root');
   if (!targets.length) { console.log('루트 잡동사니 없음'); process.exit(0); }
   console.log(`${has('--apply') ? '이동' : '[dry-run] 이동 예정'} ${targets.length}건 → ${dest}`);
@@ -66,7 +67,7 @@ if (has('--archive')) {
   else for (const t of targets) console.log('  ' + t.path);
   process.exit(0);
 }
-if (has('--rebaseline')) { const r = scan(ROOT); writeFileSync(join(ROOT, '.harness', 'clutter-baseline.json'), JSON.stringify({ _why: '기존 잡동사니 래칫 — 줄기만 한다. 신규 등재는 우회다.', date: new Date().toISOString().slice(0, 10), items: r.items.map((i) => i.path) }, null, 2) + '\n'); console.log(`baseline ${r.items.length}건 기록`); process.exit(0); }
+if (has('--rebaseline')) { const r = scan(ROOT); writeFileSync(join(ROOT, '.harness', 'clutter-baseline.json'), JSON.stringify({ _why: '기존 잡동사니 래칫 — 줄기만 한다. 신규 등재는 우회다.', date: localDate(), items: r.items.map((i) => i.path) }, null, 2) + '\n'); console.log(`baseline ${r.items.length}건 기록`); process.exit(0); }
 if (has('--gc')) {
   const days = Number(val('--gc') || 14); const sc = join(ROOT, scratchDir(ROOT)); if (!existsSync(sc)) process.exit(0);
   const victims = readdirSync(sc).filter((f) => f !== 'README.md' && (Date.now() - statSync(join(sc, f)).mtimeMs) / 86400000 > days);
@@ -77,7 +78,7 @@ if (has('--gc')) {
 
 // 기본: pre-commit 게이트
 let staged = [];
-try { staged = execSync('git -c core.quotepath=false diff --cached --name-only --diff-filter=A', { cwd: ROOT, encoding: 'utf8' }).split('\n').map((s) => s.trim()).filter(Boolean); } catch { /* */ }
+try { staged = gitPaths(ROOT, ['diff', '--cached', '--name-only', '--diff-filter=A']);   /* -z(O57) */ } catch { /* */ }
 const base = baseline(ROOT);
 const bad = staged.filter((p) => !base.has(p) && (isClutter(p) || (!p.includes('/') && TEMP_RE.test(p))));
 if (bad.length) { console.log('[check-clutter] 임시 파일을 커밋하지 않는다 — ' + scratchDir(ROOT) + '/ 또는 evidence/ 로: ' + bad.join(', ')); process.exit(1); }

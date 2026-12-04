@@ -1,6 +1,6 @@
 // refs.mjs — harness.yaml `references:` 파서 (new-doc · harness-status · guard-reference가 공유).
 // 지원 형식: 한 줄 흐름 매핑만.  - { path: ../x, role: collab, trust: external, mode: read-write, writable: [a/, b/], ask_words: [원가] }
-import { execSync } from 'node:child_process';
+import { git as runGit } from './run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, resolve } from 'node:path';
 
 export const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
@@ -27,7 +27,7 @@ export function findReference(hy, role) { return parseReferences(hy).find((r) =>
 /** 주 작업 트리 루트 — worktree(.worktrees/<ID>) 안에서도 형제 체크아웃(../x)은 주 트리 기준이다. git 밖이면 root 그대로 */
 export function mainRoot(root) {
   try {
-    const q = (a) => resolve(execSync(`git rev-parse --path-format=absolute ${a}`, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+    const q = (a) => resolve(runGit(root, ['rev-parse', '--path-format=absolute', a], { quiet: true }));
     if (q('--show-toplevel').toLowerCase() !== resolve(root).toLowerCase()) return root;   // root가 저장소 루트가 아니다(다른 저장소 안의 임시 폴더 등) — 건드리지 않는다
     const gitDir = q('--git-dir'), common = q('--git-common-dir');
     return gitDir === common ? root : dirname(common);                                    // linked worktree일 때만 주 트리로
@@ -41,14 +41,14 @@ export function refPath(root, ref) { return resolve(String(ref.embedded) === 'tr
  *  폴더가 없거나 그 폴더가 git 저장소 루트가 아니면 건너뛴다(CI·새 PC·바깥 저장소의 하위 폴더). 반환 [{ path, count, sample }] */
 export function dirtyReadOnlyRefs(root, hy) {
   const out = [];
-  const q = (cmd, cwd) => execSync(cmd, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const q = (args, cwd) => runGit(cwd, args, { quiet: true });
   for (const r of parseReferences(hy)) {
     if (String(r.embedded) === 'true' || (r.mode || 'read-only') === 'read-write') continue;
     const abs = refPath(root, r);
     let lines = '';
     try {
-      if (resolve(q('git rev-parse --show-toplevel', abs)).toLowerCase() !== abs.toLowerCase()) continue;
-      lines = q('git status --porcelain --untracked-files=all', abs);
+      if (resolve(q(['rev-parse', '--show-toplevel'], abs)).toLowerCase() !== abs.toLowerCase()) continue;
+      lines = q(['status', '--porcelain', '--untracked-files=all'], abs);
     } catch { continue; }
     if (lines) { const l = lines.split('\n'); out.push({ path: r.path, count: l.length, sample: l.slice(0, 3).map((x) => x.trim()) }); }
   }
@@ -56,12 +56,13 @@ export function dirtyReadOnlyRefs(root, hy) {
 }
 
 if (process.argv[1] && /refs\.mjs$/.test(process.argv[1]) && process.argv.includes('--self-test')) {
+  const { execSync } = await import('./selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const sample = 'tier: S\nreferences:                 # 설명\n  - { path: ../collab, role: collab, trust: external, mode: read-write, writable: [meetings/, decisions/], ask_words: [원가, 공수] }\n  - { path: ../ro, mode: read-only, pin: abc }\nhuman_only: x\n';
   const r = parseReferences(sample);
   let ok = r.length === 2 && r[0].role === 'collab' && r[0].writable.length === 2 && r[0].ask_words[1] === '공수' && r[1].pin === 'abc' && parseReferences('references: []\n').length === 0;
   // worktree 안에서 형제 참조는 주 트리 기준 · embedded는 현재 트리 기준
   const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
-  const t = mkdtempSync(join(tmpdir(), 'refs-')); const g = (c, cwd = join(t, 'dev')) => execSync(`git ${c}`, { cwd, stdio: 'ignore' });
+  const t = mkdtempSync(join(tmpdir(), 'refs-')); const g = (c, cwd = join(t, 'dev')) => execSync(`git ${c}`, { cwd, stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
   let wt = '';
   try {
     execSync('git init -q -b main dev', { cwd: t, stdio: 'ignore' }); writeFileSync(join(t, 'dev', 'a'), 'a'); g('add -A'); g('-c user.email=t@t -c user.name=t commit -q -m i'); g(`worktree add -q -b w "${join(t, 'dev', '.worktrees', 'X')}"`); wt = join(t, 'dev', '.worktrees', 'X');

@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseReferences } from './lib/refs.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** 런북 자리: 코어 · 프로젝트 · 개발 저장소 안에 둔 목업 저장소(references role: mockup, embedded: true)의 runbooks/ */
@@ -19,7 +20,7 @@ const fm = (t) => { const b = (t.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] 
 const title = (t) => (t.match(/^#\s+(.+)$/m) || [])[1] || '';
 const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
-/** entry가 있는 런북 목록 [{ name, file, summary, args, title }] */
+/** entry가 있는 런북 목록 [{ name, file, summary, args, title, id, trigger, pack }] */
 export function entries(root) {
   const out = [];
   for (const dir of runbookDirs(root)) {
@@ -29,7 +30,7 @@ export function entries(root) {
       if (!h.entry) continue;
       if (!/^[a-z0-9][a-z0-9-]*$/.test(h.entry)) throw new Error(`${dir}/${f}: entry는 영문 소문자·숫자·하이픈 (${h.entry})`);
       if (out.some((e) => e.name === h.entry)) throw new Error(`entry 중복: ${h.entry} (${dir}/${f})`);
-      out.push({ name: h.entry, file: `${dir}/${f}`, summary: h.summary || h.trigger || '', args: h.args || '', title: title(t) || h.entry });
+      out.push({ name: h.entry, file: `${dir}/${f}`, summary: h.summary || h.trigger || '', args: h.args || '', title: title(t) || h.entry, id: h.id || null, trigger: h.trigger || null, pack: h.pack || null });
     }
   }
   return out;
@@ -73,6 +74,7 @@ export function build(root, { check = false } = {}) {
 }
 
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   const tmp = join(HERE, '..', '.build-selftest'); rmSync(tmp, { recursive: true, force: true });
   mkdirSync(join(tmp, '.harness', 'runbooks'), { recursive: true }); mkdirSync(join(tmp, 'rules', 'runbooks'), { recursive: true });
   writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: A를 한다\nargs: "<x>"\n---\n\n# A 절차\n');
@@ -90,6 +92,17 @@ if (process.argv.includes('--self-test')) {
     if (!existsSync(join(tmp, '.agents', 'skills', 'proj-p', 'SKILL.md'))) fails.push('agents 스킬');
     const tm = rd(join(tmp, '.gemini', 'commands', 'do-a.toml')); if (!/description = "A를 한다"/.test(tm) || !/\{\{args\}\}/.test(tm)) fails.push('gemini toml');
     if (build(tmp, { check: true }).changed.length) fails.push('check: 갱신 직후 변경 있음');
+    // --list --json 계약(harnessc.runbooks/1): 정확한 키 집합 · 값 · 파일을 쓰지 않음
+    { const before = JSON.stringify(readdirSync(join(tmp, '.claude', 'skills')).sort());
+      let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }).trim()); } catch (e) { fails.push('--list --json 실행: ' + e.message.split(/\r?\n/)[0]); }   // shell-ok: self-test 임시 저장소 · 고정 값
+      const a = j && j.runbooks.find((x) => x.entry === 'do-a'); const shape = j ? checkShape(j, 'harnessc.runbooks/1') : ['없음'];
+      if (shape.length || !a || a.id !== 'RB-a' || a.trigger !== 't' || a.path !== '.harness/runbooks/a.md' || a.args !== '<x>' || j.runbooks.length !== 3) fails.push('--list --json 형식: ' + shape.join(' · ') + ' ' + JSON.stringify(a));
+      if (JSON.stringify(readdirSync(join(tmp, '.claude', 'skills')).sort()) !== before) fails.push('--list가 입구 파일을 바꿨다');
+      // 입구를 낡게 만든 뒤 --list — 파일을 쓰지 않으면 입구는 여전히 낡았다(build를 부르면 최신이 되어 이 단언이 실패 · 리뷰 지적)
+      writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: 낡게\nargs: "<x>"\n---\n# A\n');
+      const skillBefore = rd(join(tmp, '.claude', 'skills', 'do-a', 'SKILL.md'));
+      try { execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${tmp}" --list --json`, { encoding: 'utf8' }); } catch { /* 위에서 잡음 */ }   // shell-ok: self-test 임시 저장소 · 고정 값
+      if (rd(join(tmp, '.claude', 'skills', 'do-a', 'SKILL.md')) !== skillBefore || !build(tmp, { check: true }).changed.length) fails.push('--list가 입구를 다시 만들었다(파일을 쓰면 안 됨)'); }
     writeFileSync(join(tmp, '.harness', 'runbooks', 'a.md'), '---\nid: RB-a\ntrigger: t\nentry: do-a\nsummary: 바뀜\n---\n# A\n'); if (!build(tmp, { check: true }).changed.length) fails.push('check: 변경 미검출');
     build(tmp);
     rmSync(join(tmp, 'rules', 'runbooks', 'p.md')); const r3 = build(tmp); if (r3.removed.length !== 3 || existsSync(join(tmp, '.claude', 'skills', 'proj-p'))) fails.push('고아 제거');
@@ -97,11 +110,20 @@ if (process.argv.includes('--self-test')) {
     writeFileSync(join(tmp, 'rules', 'runbooks', 'dup.md'), '---\nentry: do-a\n---\n# dup\n'); try { build(tmp); fails.push('entry 중복 통과'); } catch { /* 기대 */ }
   } catch (e) { fails.push('예외: ' + e.message); }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (입구 3런타임 생성 · check · 갱신 · 고아 제거 · 수기 스킬 보존 · 중복 거부)');
+  console.log(fails.length ? 'self-test FAIL: ' + fails.join(' · ') : 'self-test OK (입구 3런타임 생성 · check · 갱신 · 고아 제거 · 수기 스킬 보존 · 중복 거부 · --list --json 계약 harnessc.runbooks/1)');
   process.exit(fails.length ? 1 : 0);
 }
 
+/** --list --json 기계 출력(계약 harnessc.runbooks/1 — ADR-261201-script-json) · 파일을 쓰지 않는다 · 입구(entry)가 있는 런북만 */
+export const runbooksJson = (root) => ({ schema: 'harnessc.runbooks/1', runbooks: entries(root).map((e) => ({ id: e.id, entry: e.name, summary: e.summary, args: e.args ? e.args.replace(/\\"/g, '"') : null, trigger: e.trigger, path: e.file, pack: e.pack })) });
+
 const root = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(HERE, '..', '..');
+if (process.argv.includes('--list')) {   // 목록만 — 입구 파일은 쓰지 않는다
+  const j = runbooksJson(root);
+  if (process.argv.includes('--json')) console.log(JSON.stringify(j));
+  else for (const r of j.runbooks) console.log(`/${r.entry}${r.args ? ' ' + r.args : ''} — ${r.summary} (${r.path})`);
+  process.exit(0);
+}
 const r = build(root, { check: process.argv.includes('--check') });
 if (process.argv.includes('--check')) { if (r.changed.length || r.removed.length) { console.log(`낡은 입구: ${[...r.changed, ...r.removed].join(', ')} — node .harness/scripts/harness-build.mjs`); process.exit(1); } console.log(`입구 최신 (런북 ${r.entries}개 × 3 런타임)`); }
 else console.log(`입구 생성: 런북 ${r.entries}개 → .claude/skills · .agents/skills · .gemini/commands${r.changed.length ? ` (갱신 ${r.changed.length})` : ''}${r.removed.length ? ` (고아 제거 ${r.removed.length})` : ''}`);

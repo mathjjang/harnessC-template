@@ -7,9 +7,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
 import { listRecords } from './lib/records.mjs';
 import { LOCAL_INDEXES, TRACKED_INDEXES, localIndexProblems } from './lib/generated-index.mjs';
+import { checkShape } from './lib/json-contract.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(HERE, '..', '..');
@@ -23,18 +23,23 @@ function list(dir, rx) { const d = join(ROOT, dir); if (!existsSync(d)) return [
 function mainText(i) { if (!i.dir) return rd(i.path); for (const f of ['manifest.yaml', 'fdr.md', 'rfc.md', 'request.md', 'brief.md', 'retro.md', '01-spec.md']) { const t = rd(join(i.path, f)); if (t) return t; } return ''; }
 function countFiles(d) { let n = 0; for (const e of readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) n += countFiles(join(d, e.name)); else if (e.name !== '.gitkeep') n++; } return n; }
 
+/** 기록 한 줄씩 — 생성 인덱스와 --json(harnessc.index/1)이 같은 원천을 쓴다 */
+function recordRows() {
+  return listRecords(ROOT).map((r) => {
+    const i = { name: r.name, rel: r.dir, dir: !r.name.endsWith('.md'), path: r.path };
+    const t = mainText(i);
+    const st = scalar(t, 'status') || scalar(t, 'state') || ((t.match(/^- 상태:\s*(\S+)/m) || [])[1] || '');
+    return { ...i, id: r.name.replace(/\.md$/, ''), kind: r.name.split('-')[0], title: (scalar(t, 'title') || title(t)).replace(/^"|"$/g, ''), status: st };
+  });
+}
 function mainIndex() {
   let out = HEAD('기록 카탈로그');
-  const all = listRecords(ROOT).map((r) => ({ name: r.name, rel: r.dir, dir: !r.name.endsWith('.md'), path: r.path }));
+  const all = recordRows();
   for (const [prefix, label] of KINDS) {
     const items = all.filter((i) => i.name.startsWith(prefix + '-'));
     if (!items.length) continue;
     out += `## ${prefix} — ${label} (${items.length})\n\n`;
-    for (const i of items) {
-      const t = mainText(i);
-      const st = scalar(t, 'status') || scalar(t, 'state') || ((t.match(/^- 상태:\s*(\S+)/m) || [])[1] || '');
-      out += `- [${i.name.replace(/\.md$/, '')}](${i.rel}/${i.name}) — ${(scalar(t, 'title') || title(t)).replace(/^"|"$/g, '').slice(0, 80)}${st ? ` · ${st}` : ''}\n`;
-    }
+    for (const i of items) out += `- [${i.id}](${i.rel}/${i.name}) — ${i.title.slice(0, 80)}${i.status ? ` · ${i.status}` : ''}\n`;
     out += '\n';
   }
   const other = all.filter((i) => !KINDS.some(([p]) => i.name.startsWith(p + '-')));
@@ -55,9 +60,10 @@ function specsIndex() {
   if (files.length) { out += `\n| 조건 문서 (데이터 소스·프롬프트 계약 등) | 제목 |\n|---|---|\n`; for (const f of files) out += `| [${f.name}](${f.name}) | ${title(rd(f.path)).slice(0, 60)} |\n`; }
   return out;
 }
+const queueRows = () => list('docs/queue', /^(PG|QA|HR|BL)-.*\.md$/).map((i) => { const t = rd(i.path); return { src: i.name.slice(0, 2), id: scalar(t, 'id') || i.name.replace(/\.md$/, ''), sev: scalar(t, 'severity'), blocking: scalar(t, 'blocking') === 'true', state: scalar(t, 'state') || 'open', due: scalar(t, 'due'), owner: scalar(t, 'owner'), title: title(t) }; });
 function queueIndex() {
   let out = HEAD('큐 집계 (사람 할 일)');
-  const rows = list('docs/queue', /^(PG|QA|HR|BL)-.*\.md$/).map((i) => { const t = rd(i.path); return { src: i.name.slice(0, 2), id: scalar(t, 'id') || i.name.replace(/\.md$/, ''), sev: scalar(t, 'severity'), blocking: scalar(t, 'blocking') === 'true', state: scalar(t, 'state') || 'open', due: scalar(t, 'due'), owner: scalar(t, 'owner'), title: title(t) }; });
+  const rows = queueRows();
   const open = rows.filter((r) => !['decided', 'closed', 'done'].includes(r.state)).sort((a, b) => Number(b.blocking) - Number(a.blocking) || (a.due || 'z').localeCompare(b.due || 'z'));
   out += `열린 항목 ${open.length} (릴리스 차단 ${open.filter((r) => r.blocking).length}) / 전체 ${rows.length}\n\n| 차단 | 종류 | ID | 제목 | 심각도 | 담당 | 기한 | 상태 |\n|---|---|---|---|---|---|---|---|\n`;
   for (const r of open) out += `| ${r.blocking ? '🔴' : ''} | ${r.src} | ${r.id} | ${r.title.slice(0, 50)} | ${r.sev} | ${r.owner} | ${r.due} | ${r.state} |\n`;
@@ -69,6 +75,7 @@ const targets = [...LOCAL_INDEXES, ...(process.argv.includes('--local') ? [] : T
 const strip = (s) => s.replace(/^(<!--[^\n]*?) · \d{4}-\d{2}-\d{2} ·/, '$1 ·');   // 옛 머리 줄(날짜 있음)과도 같게 본다 — sync 직후 --check가 날짜만으로 실패하지 않게. 첫 줄 주석 안만
 
 if (process.argv.includes('--self-test')) {
+  const { execSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
   // 임시 git 저장소: 셋을 만든다 · 머리에 날짜 없음 · --check는 추적 생성물만 본다 · 로컬 인덱스 추적·미등재를 잡는다(lint ⑳과 같은 함수)
   const tmp = join(HERE, '..', '.build-index-selftest'); rmSync(tmp, { recursive: true, force: true });
   for (const d of ['docs/features/FDR-260101-a', 'docs/queue', 'docs/specs/cap']) mkdirSync(join(tmp, d), { recursive: true });
@@ -76,14 +83,20 @@ if (process.argv.includes('--self-test')) {
   writeFileSync(join(tmp, 'docs/queue/BL-260101-b.md'), '---\nid: BL-260101-b\nstate: open\n---\n# 나\n');
   writeFileSync(join(tmp, 'docs/specs/cap/spec.md'), '# cap\n### Requirement: x\n');
   writeFileSync(join(tmp, 'docs/specs/cond.md'), '# 조건 · 2026-01-02 · 문서\n');   // 생성 본문에 " · 날짜 ·"가 든다 — 날짜 지우기가 첫 줄 밖을 건드리면 옛 머리 줄 비교가 틀린다
-  const run = (a = '') => { try { execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" ${a}`, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? 1; } };
-  const g = (c) => execSync(`git ${c}`, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const run = (a = '') => { try { execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" ${a}`, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? 1; } };   // shell-ok: self-test 임시 저장소 · 고정 값
+  const g = (c) => execSync(`git ${c}`, { cwd: tmp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });   // shell-ok: self-test 임시 저장소 · 고정 값
   const fails = [];
   try {
     g('init -q -b main'); g('config user.email t@t'); g('config user.name t');
     if (run() !== 0 || ![...LOCAL_INDEXES, ...TRACKED_INDEXES].every((r) => existsSync(join(tmp, r)))) fails.push('생성 셋');
     if (/\d{4}-\d{2}-\d{2}/.test(rd(join(tmp, 'docs/INDEX.generated.md')).split('\n')[0])) fails.push('머리 줄에 날짜');
     if (run('--check') !== 0) fails.push('--check: 막 만든 직후 실패');
+    { const before = rd(join(tmp, 'docs/INDEX.generated.md')); writeFileSync(join(tmp, 'docs/INDEX.generated.md'), 'json 전\n');
+      let j = null; try { j = JSON.parse(execSync(`"${process.execPath}" "${join(HERE, 'build-index.mjs')}" --root "${tmp}" --json`, { encoding: 'utf8' }).trim()); } catch { /* */ }   // shell-ok: self-test 임시 저장소 · 고정 값
+      const f = j && j.records.find((r) => r.id === 'FDR-260101-a'); const q = j && j.queue.find((r) => r.id === 'BL-260101-b');
+      if (!j || checkShape(j, 'harnessc.index/1').length || !f || f.kind !== 'FDR' || f.status !== 'draft' || f.path !== 'docs/features/FDR-260101-a' || !q || q.state !== 'open' || q.blocking !== false || q.kind !== 'BL') fails.push('--json 형식: ' + JSON.stringify(j));
+      if (rd(join(tmp, 'docs/INDEX.generated.md')) !== 'json 전\n') fails.push('--json이 파일을 썼다');
+      writeFileSync(join(tmp, 'docs/INDEX.generated.md'), before); }
     writeFileSync(join(tmp, 'docs/INDEX.generated.md'), '낡음\n'); writeFileSync(join(tmp, 'docs/queue/INDEX.generated.md'), '낡음\n');
     if (run('--check') !== 0) fails.push('--check: 로컬 인덱스가 낡았다고 실패(추적 생성물만 봐야)');
     const sp = join(tmp, 'docs/specs/index.md'); const fresh = rd(sp);
@@ -108,9 +121,15 @@ if (process.argv.includes('--self-test')) {
     if (!LOCAL_INDEXES.every((r) => existsSync(join(tmp, r)))) fails.push('rm --cached가 파일을 지움');
   } catch (e) { fails.push('예외: ' + e.message); }
   rmSync(tmp, { recursive: true, force: true });
-  console.log(fails.length ? 'self-test FAIL\n- ' + fails.join('\n- ') : `self-test OK (생성 3 · 날짜 없음 · --check 추적 ${TRACKED_INDEXES.length}개만·첫 줄 날짜만 무시 · --local · 로컬 ${LOCAL_INDEXES.length}개 추적·미등재 검출)`);
+  console.log(fails.length ? 'self-test FAIL\n- ' + fails.join('\n- ') : `self-test OK (--json 계약 harnessc.index/1 · 생성 3 · 날짜 없음 · --check 추적 ${TRACKED_INDEXES.length}개만·첫 줄 날짜만 무시 · --local · 로컬 ${LOCAL_INDEXES.length}개 추적·미등재 검출)`);
   process.exit(fails.length ? 1 : 0);
 }
+
+// --json: 파일을 쓰지 않고 기계 출력 한 줄(계약 harnessc.index/1 — ADR-261201-script-json) · 생성 인덱스와 같은 원천
+export const indexJson = () => ({ schema: 'harnessc.index/1',
+  records: recordRows().map((r) => ({ id: r.id, kind: r.kind, title: r.title, status: r.status || null, path: `${r.rel}/${r.name}` })),
+  queue: queueRows().map((q) => ({ id: q.id, kind: q.src, title: q.title, state: q.state, blocking: q.blocking, severity: q.sev || null, owner: q.owner || null, due: q.due || null })) });
+if (process.argv.includes('--json') && !process.argv.includes('--self-test')) { console.log(JSON.stringify(indexJson())); process.exit(0); }
 
 let stale = 0;
 for (const [rel, fn] of targets) {

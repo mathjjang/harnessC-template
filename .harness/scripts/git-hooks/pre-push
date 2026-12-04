@@ -1,0 +1,5 @@
+#!/bin/sh
+# 하네스C 코어 pre-push — 원격 히스토리를 덮거나 보호 브랜치를 지우는 push를 막는다(O58 · AGENTS.md 「force-push · 히스토리 재작성 금지」).
+# 활성화는 pre-commit과 같다: git config core.hooksPath .harness/scripts/git-hooks. 우회 플래그 없음.
+ROOT="$(git rev-parse --show-toplevel)"
+exec node "$ROOT/.harness/scripts/check-push.mjs" "$@"

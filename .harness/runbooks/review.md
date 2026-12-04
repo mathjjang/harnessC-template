@@ -14,7 +14,7 @@ summary: 구현 세션이 FDR 리뷰를 새 문맥 리뷰 서브에이전트에�
 ## 0. 전제
 
 - **먼저 갈래를 가린다.** 이 세션이 리뷰어로 열린 다른 세션이면(리뷰 요청·HO를 받았다) 이 절차가 아니다 — `reviewer` 에이전트 불변대로 06에 직접 판정. risk high면 다른 세션 리뷰 + 사람 사인오프(`review.high_signoff: false`면 사인오프 없이 · `runbooks/handoff.md`로 맡긴다). 아래는 구현 세션이 자기 FDR 리뷰를 맡길 때만.
-- FDR `risk`가 low 또는 medium. 리뷰할 커밋 범위(`<base>..<tip>`)가 정해졌다 — 판정 뒤 제품 코드가 바뀌면 판정 무효(CI ⑧).
+- FDR `risk`가 low 또는 medium. 리뷰할 커밋 범위(`<base>..<tip>`)가 정해졌다 — 판정 뒤 제품 코드의 **내용**이 바뀌면 판정 무효(CI ⑧ · 반영이 P2 하나여도). 재리뷰로 다시 판정할 때는 판정 줄 아래 `- 판정 기준: <본 커밋> (재리뷰 — 무엇을 확인)` 줄을 고쳐 적고, **같은 커밋에 재리뷰 원문**(`<기록>/evidence/review/`)을 둔다 — 그때만 그 커밋이 새 기준점이 된다(구현 쪽이 기준 줄만 고쳐 판정을 옮기지 못하게). 판정 뒤 내용 비교는 git blob 기준이고, 병합하며(충돌 해소 · evil merge) 바꾼 제품 파일도 본다.
 - 런타임에 쓰기 도구 없는 새 문맥 리뷰어가 있다(Claude Code `.claude/agents/reviewer.md`). 없으면 다른 세션으로.
 
 ## 1. 절차
@@ -29,7 +29,7 @@ summary: 구현 세션이 FDR 리뷰를 새 문맥 리뷰 서브에이전트에�
 
 ## 2. 판정
 
-- `evidence/review/`에 라운드마다 brief·report 짝. CI(ci.mjs SUBAGENT)는 리뷰어(모델) 줄의 이름 조각(`· 일자:`·`· 메모:`처럼 「라벨:」로 시작하는 조각은 빼고)에 서브에이전트 표지(서브에이전트·서브 에이전트·sub-agent·subagent)가 있으면 라운드마다 짝(빈 파일·공백·보이지 않는 문자만·폴더 제외)과 risk≤medium을 검사한다. 판정 뒤 코드가 바뀌어 다시 판정하면 새 라운드(brief-r<N>·report-r<N>)를 둔다 — CI는 마지막 제품 코드 커밋 뒤에 새로 추가된 report 경로(base에도 그 커밋까지에도 없던 것)가 있는지 본다(옛 report·base에 있던 report를 고쳐 쓴 것, brief만 둔 것은 새 라운드가 아니다). 그 report가 그 판정의 근거인지는 보지 않는다(report 등급).
+- `evidence/review/`에 라운드마다 brief·report 짝. CI(ci.mjs SUBAGENT)는 리뷰어(모델) 줄의 이름 조각(`· 일자:`·`· 메모:`처럼 「라벨:」로 시작하는 조각과 「서브에이전트 아님」 · 「not a subagent」 같은 부정문 조각은 빼고)에 서브에이전트 표지(서브에이전트·서브 에이전트·sub-agent·subagent)가 있으면 라운드마다 짝(빈 파일·공백·보이지 않는 문자만·폴더 제외)과 risk≤medium을 검사한다. 판정 뒤 코드가 바뀌어 다시 판정하면 새 라운드(brief-r<N>·report-r<N>)를 둔다 — CI는 마지막 제품 코드 커밋 뒤에 새로 추가된 report 경로(base에도 그 커밋까지에도 없던 것)가 있는지 본다(옛 report·base에 있던 report를 고쳐 쓴 것, brief만 둔 것은 새 라운드가 아니다). 그 report가 그 판정의 근거인지는 보지 않는다(report 등급).
 - 06 차단 결함마다 "리뷰어 확인" 또는 제외 사유.
 
 ## 3. 실패 시

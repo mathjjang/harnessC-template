@@ -7,6 +7,7 @@ tools:
     enforcement: generate
     self_test: node init.mjs --self-test
     rule: 템플릿 적용은 결정론 복사·치환·코어 해시 manifest (템플릿 저장소에만 있음)
+    json: harnessc.init/1 (--answers <파일> --json) — 기계 출력 계약(ADR-261201-script-json · 모양 정본 lib/json-contract.mjs · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
   - name: sync-core.mjs
     status: active
     command: node .harness/scripts/sync-core.mjs [--from <경로 | 주소@태그 | owner/repo@태그>] [--dry-run]   # 기본은 harness.yaml upstream.repo@ref
@@ -24,24 +25,28 @@ tools:
     command: node .harness/scripts/harness-status.mjs
     enforcement: report
     self_test: node .harness/scripts/harness-status.mjs --self-test
+    json: harnessc.status/1 (--json · rules.files · rules.scoped 포함) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §1 라우터 — 세션 시작 카드 · §11 base(work.base)를 origin에서 ff로 받기(5초 · 갈라짐·겹침·다른 브랜치는 경고만 · HARNESS_NO_FETCH=1 끔)
   - name: new-doc.mjs
     status: active
     command: node .harness/scripts/new-doc.mjs <kind> <slug> "<제목>" [--owner <담당>] | reply <HO-ID> --agent "<에이전트(모델)>" [--result]
     enforcement: generate
     self_test: node .harness/scripts/new-doc.mjs --self-test
+    json: harnessc.new-doc/1 (--json) · harnessc.new-doc-kinds/1 (--kinds --json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §3·§8 — ID 채번·귀속(에이전트 · 담당 = git user.name — 모르면 거부 · 협업 저장소 기록 제외)·manifest·세션 로그·evidence 생성. 폴더를 늘리지 않는다
   - name: lint.mjs
     status: active
     command: node .harness/scripts/lint.mjs
     enforcement: gate
     self_test: node .harness/scripts/lint.mjs --self-test
+    json: harnessc.lint/1 (--json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §1(도구 참조·예산·고정 폴더) §8(귀속 — 작성 줄 · 시작일 뒤 기록은 담당까지 · 중복·생성물) §5(HR axis) §4·§6(closed FDR·scope 겹침·risk 값 low|medium|high 소문자 — 비어 있으면 ci가 low로 읽는다) §11(HO 상태·잔존 브랜치·⑲ work.root_files는 루트 파일 이름만 — / \ 든 항목·폴더·와일드카드·. ..·구분자 닮은 글자·앞뒤 공백은 실패, work 절 해석 실패(목록 아님·닫히지 않음 등)도 실패) §3(⑳ 로컬 생성 인덱스 docs/INDEX.generated.md·docs/queue/INDEX.generated.md는 .gitignore에 있고 추적되지 않는다 — 목록·검사는 lib/generated-index.mjs) §9(코어 무결성) · ㉑ 읽기 전용 참조 저장소의 작업 트리가 깨끗한가(어느 런타임이 고쳤든 커밋 전에 — ADR-261130-runtime-neutral-gates) — 형식·존재·연결·상태만. 내용 타당성은 리뷰어
   - name: build-index.mjs
     status: active
     command: node .harness/scripts/build-index.mjs [--check]
     enforcement: generate
     self_test: node .harness/scripts/build-index.mjs --self-test
+    json: harnessc.index/1 (--json — 파일을 쓰지 않음) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §3·§7 — 기록(종류별)·스펙·큐·증거 생성 인덱스. 두 *.generated.md는 로컬 전용(gitignore · 세션 시작 카드가 다시 만든다), docs/specs/index.md만 커밋 — --check는 추적 생성물만 본다. 머리 줄에 날짜 없음
   - name: check-session-log.mjs
     status: active
@@ -54,8 +59,8 @@ tools:
     command: (PreToolUse 훅) node .claude/hooks/guard-scratch.mjs
     enforcement: gate
     self_test: node .claude/hooks/guard-scratch.mjs --self-test
-    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부
-    backstop: check-clutter.mjs(pre-commit · CI ⑥) · lint ⑬(docs·rules 고정 폴더)
+    rule: .harness/HARNESS.md §8 임시 파일 · §1 고정 폴더 — 루트·docs/·rules/ 신규 폴더와 임시 패턴 생성을 쓰기 전에 거부 · 이 저장소 안 · 전역 git config 쓰기 거부(ADR-261201-dogfood-gate-fixes 결정 6 · 실증 O45 — 시험 clone · -f · git -c 허용) · 원격 히스토리를 덮거나 지우는 push 거부(AGENTS.md 「force-push · 히스토리 재작성 금지」 · 실증 O58 — --force · -f · --force-with-lease · --force-if-includes · +refspec · --mirror · --prune · 보호 브랜치 · 보호 태그(v*) --delete · :refspec · push --no-verify · 긴 옵션은 git처럼 접두어로(--no-verif · --mirr) · git -c core.hooksPath · --config-env · push 꼴의 -c는 허용 키만(remote.<x>.push · mirror 주입 거부) · 명령이 GIT_CONFIG* · GIT_DIR을 정하는 push · 명령이 HARNESS_WORK_FINISH를 정함 · git-push 대시 꼴 · 감싸기 · 따옴표 · 변수 · -c alias · 저장된 별칭 · bash -c · && 뒤 · 판정 lib/write-targets.mjs forcePushes · 모든 런타임은 hook-adapter가 같은 판정 · 훅을 끄는 길을 막는 것은 이 셸 판정뿐이다 — #37 리뷰어4) · 인터프리터(node -e · python -c · perl -e · ruby -e) · PowerShell(Add-Content · Set-Content · Out-File · New-Item · Copy-Item) · cp/mv/chmod/rm · sed -i로 이 저장소의 git 설정 · 훅(.git/config · config.worktree · .git/hooks · 전역 설정)을 쓰는 명령 거부(작업 폴더 · cd 대상으로 경로를 풀어 저장소 밖 시험 clone은 허용) · Write/Edit로 .git/hooks 거부 · git이 쓰는 출력 경로(--output과 그 접두어 · format-patch -o/--output-directory · archive -o · bundle create · worktree add/move · clone · init · config --file)는 저장소 밖이면 OS 임시 폴더 · scratchpad만, 저장소 안이면 코어 경로 · .git 거부 + 같은 임시 이름 · 고정 폴더 규칙(O64) · 작업 트리 · git 폴더를 바꾸는 값(--work-tree · GIT_WORK_TREE · core.worktree · --git-dir · GIT_DIR · --separate-git-dir — 앞 환경 · export 포함)은 이 저장소 · 임시 폴더가 아니면 거부 · checkout/restore/reset이 코어 경로를 되돌리거나 다른 판에서 전체 트리 · 글롭을 되돌리면 거부 · 감싸는 명령(timeout · nice -n · stdbuf · ionice · xargs · env -u) 풀기(#43 리뷰) · checkout-index --prefix · --temp도 출력 규칙 · reset --hard/--merge/--keep <판> · read-tree -u <판>은 그 판의 코어가 HEAD와 다를 때만 거부(같으면 평범한 되돌리기) — 비교는 작업 트리 대비 fail-closed(git diff --quiet <판> -- 코어 0만 같음 · 판이 없으면 거부 · HEAD를 먼저 옛판으로 옮긴 꼴도 잡게) · 색인 · HEAD에서 되돌리는 꼴(checkout -- . · restore . · checkout-index -a -f · reset --hard [HEAD])은 git diff --quiet -- 코어와 --cached 둘 다 0일 때만 · 같은 명령에서 HEAD · 색인을 옮기는 꼴(reset · switch · checkout <판> · read-tree · update-index · merge · rebase …) 뒤 되돌리기는 거부. 이것이 #43의 마지막 판 규칙 — 이 뒤 평범한 git 명령으로 코어를 되돌리면 결함, 그 밖은 한계(하한은 익스텐션 무결성 확인 · 서버 쪽 보호) · 같은 명령에서 ref를 만들거나 받는 꼴(branch · tag · fetch · pull · update-ref · stash · checkout -b · switch -c) 뒤 되돌리기와 FETCH_HEAD · ORIG_HEAD · stash@{} 같은 움직이는 판은 거부 · restore -S -s <판>(옛 코어가 커밋에 들어감) · checkout-index -f 코어 · -a -f 거부 · restore --staged(작업 트리 아님)는 색인만이라 허용 · gh api로 git/refs를 PATCH · force=true · 보호 ref DELETE · graphql updateRef(s) force 거부(#37 리뷰 P2). 판정은 쓰기 「도구」가 아니라 쓰기 「대상 경로」로 — 리다이렉션 · tee · 쓰기 동사(목록은 보조) · 인터프리터 안 경로를 cd · pushd · Set-Location 추적으로 풀어 이 저장소 .git(config · hooks · info · refs · worktrees) · 전역 설정이면 동사와 상관없이 거부 · 쓰기 요소가 있는 명령에 .git 경로가 나오고 이 저장소로 풀리거나 못 풀리면(변수) 보수 거부(#40 리뷰어9) · 마지막 판 규칙: 쓰기 요소가 있는 명령에서 cd 대상이나 쓰기 대상을 정적으로 못 풀면(명령 치환 · 백틱 · 글롭 · 변수 · %VAR%) 무조건 거부 — 풀 수 있는 것은 ~ · $HOME · %USERPROFILE% · $PWD · $(pwd) · $(git rev-parse --show-toplevel) · $null · /dev/null. 이 판 뒤로 풀 수 있는 평범한 경로로 뚫리면 결함, 난독 꼴(인터프리터 안에서 경로 조립 등)은 아래 한계. 후속: 인터프리터가 실행만 하는 스크립트 · 2>&1 · /dev/null · $null은 쓰기가 아니다 · cd 대상의 이어 붙인 따옴표는 합치고 역슬래시는 두 뜻(구분자 · 이스케이프)으로 · Push-Location · env -C도 cd · 명령이 다시 정하지 않은 TEMP · TMP · TMPDIR · RUNNER_TEMP · GITHUB_OUTPUT 등과 $(date …) · for 루프 값은 풀어서 판정. 이스케이프로 조립한 이름(예: 셸 변수 연결 · 문자 코드)은 한계. 중첩 셸(bash · sh -c · cmd /c · pwsh -Command · eval)의 안쪽은 같은 판정을 다시 한다(깊이 3 · -EncodedCommand와 변수 · 치환 하나뿐인 안쪽은 거부) · heredoc을 셸 · 인터프리터로 넘기면(bash <<'EOF' · cat <<'EOF' | python) 본문을 판정한다 — 셸이면 다시 판정, 다른 인터프리터면 본문의 .git 경로가 이 저장소로 풀리거나 못 풀리면 거부(#46 리뷰). 안쪽 판정에는 바깥 작업 폴더(cd · pushd · Set-Location · env -C — 후보 모두)를 넘기고 못 풀면 거부 · here-string(<<<)으로 셸 · 인터프리터에 넘기는 본문 · 따옴표를 이어 붙인 -c 인자 · find -exec 안쪽도 같은 판정 · 프로세스 치환(<( … ))으로 셸 · 인터프리터에 코드를 넘기는 꼴은 거부(#46 재확인). 한계(이름으로): git revert <코어 커밋> · git diff … | git apply -R · git cherry-pick -n으로 코어를 옛 내용으로 만드는 꼴은 이력 · 커밋을 거치므로 lint ⑫(코어 사본 대조) · pre-commit · CI가 하한이다. **한계: 셸 판정은 임의 코드(인터프리터 스크립트 파일 · 경로를 실행 중에 조립하는 코드)를 막지 못한다 — 원격 히스토리의 진짜 하한은 서버 쪽 브랜치 보호(work.mjs protect — force-push · 삭제 금지 · 필수 검사)이고, 익스텐션은 셸 명령 뒤 git 설정 무결성 확인(core.hooksPath · 훅 파일)이 추가 하한이다**
+    backstop: check-clutter.mjs(pre-commit · CI ⑥) · lint ⑬(docs·rules 고정 폴더) · check-push.mjs(pre-push — force push)
   - name: guard-reference.mjs
     status: active
     command: (PreToolUse 훅 Write|Edit|NotebookEdit|Bash) node .claude/hooks/guard-reference.mjs
@@ -83,7 +88,7 @@ tools:
     enforcement: gate
     self_test: node .claude/hooks/guard-role-write.mjs --self-test
     rule: .harness/HARNESS.md §5 리뷰어·테스터는 제품 코드를 고치지 않는다 — 경로 기반 허용(산출 경로만)·git/의존성 변경 금지
-    backstop: ci.mjs ⑦·⑧(리뷰어≠작성자 · 판정 뒤 제품 코드면 판정 무효)
+    backstop: ci.mjs ⑦·⑧(리뷰어≠작성자 · 판정 뒤 제품 코드 내용이 바뀌면 판정 무효 — 기준점은 판정 · 리뷰어 · 판정 기준 줄 · 리뷰어 줄 세션 ID는 그 기록 evidence/review 원문에도 나와야 · 날짜 꼴은 ID 아님 · 원문 대조는 낱말 경계 · ID에는 숫자. **한계: 리뷰어 독립성은 자기 신고다 — 세션 ID · 서브에이전트 표지 · 리뷰 원문 모두 쓰는 쪽이 적는 글이라 위조 비용이 낮다. 실제 하한은 사람 사인오프(review.high_signoff — risk high)와 서버 쪽 필수 승인(work.mjs protect)**)
   - name: write-targets.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/write-targets.mjs
@@ -100,8 +105,8 @@ tools:
     status: active
     command: (라이브러리) .harness/scripts/lib/gates.mjs
     enforcement: report
-    self_test: node .harness/scripts/harness-status.mjs --self-test
-    rule: ADR-261130-runtime-neutral-gates G0 — pre-commit(core.hooksPath)이 꺼져 있으면 세션 카드·work.mjs start·finish가 경고 한 줄
+    self_test: node .harness/scripts/lib/gates.mjs --self-test
+    rule: ADR-261130-runtime-neutral-gates G0 — pre-commit(core.hooksPath)이 꺼져 있으면 세션 카드·work.mjs start·finish가 경고 한 줄 · G1 로컬 git 설정 위험 키(user.* ≠ 전역 · fsmonitor · alias · filter · pager/editor/sshCommand)를 세션 카드 · pre-commit이 경고(ADR-261201-dogfood-gate-fixes 결정 6 — 쓰기 전 훅의 결과 쪽 하한 · 실증 O45)
   - name: generated-index.mjs
     status: active
     command: (라이브러리) .harness/scripts/lib/generated-index.mjs
@@ -120,11 +125,43 @@ tools:
     enforcement: none
     self_test: node .harness/scripts/lib/records.mjs --self-test
     rule: .harness/HARNESS.md §1 기록 자리(ADR→docs/decisions · RFC→research · FDR→features · HO→handoffs · 그 밖→records) — new-doc·lint·build-index·harness-status·work·check-branch-record·check-session-log·guard-scratch·guard-role-write 공유 (사유 — 판정은 호출자가 한다)
+  - name: dates.mjs
+    status: active
+    command: (라이브러리) .harness/scripts/lib/dates.mjs
+    enforcement: none
+    self_test: node .harness/scripts/lib/dates.mjs --self-test
+    rule: 하네스가 쓰는 날짜(기록 ID YYMMDD · updated · 작성 줄 · 세션 로그 판정)는 로컬 날짜 한 곳에서 — UTC(toISOString)와 섞이면 아침 9시 전 같은 날 작업이 어제가 되어 「세션 로그 미기록」이 거짓으로 남는다(실증 O53 · 사유 — 판정은 호출자가 한다). 집행 lint ㉕ — toISOString() 바로 뒤 자르기(slice · substring · substr · split · match · replace …)만 본다. 한계: 변수에 담은 뒤 자르는 꼴 · getUTC* 조립은 못 잡는다 — 리뷰가 하한
+  - name: run.mjs
+    status: active
+    command: (라이브러리) .harness/scripts/lib/run.mjs
+    enforcement: gate
+    self_test: node .harness/scripts/lib/run.mjs --self-test
+    child_process_allow: [.harness/scripts/lib/run.mjs, .harness/scripts/lib/project-command.mjs, .harness/scripts/lib/selftest-shell.mjs]
+    rule: 외부 명령(git · node · gh · npm)을 셸 없이 인자 배열로 부르는 유일한 자리 — 셸 · shell 옵션 · 문자열 명령 · 셸 실행 파일을 거부한다 · 설정 값(work.base · work.dir · references ref) 거르기(SAFE_REF · SAFE_DIR — 인자 주입 · 메타 문자 · 상위 폴더 거부). 경로 · 브랜치 · 설정 · 커밋 메시지가 셸 문자열에 들어가 명령이 되던 길을 막는다(harnessC-template #29 · #30 보안 리뷰). 집행 lint ㉔(구조 게이트 — 코어 스크립트 .harness/scripts · .claude/hooks · init.mjs는 child_process를 이 파일만 쓴다. 예외는 child_process_allow의 파일만: project-command.mjs(harness.yaml work.setup 원문만 스스로 읽어 돌림 — 명령 인자를 받지 않는다 · 들이는 파일은 work.mjs 하나, 다른 코어 파일이 이름을 언급하면 위반) · selftest-shell.mjs(self-test 임시 저장소 도우미 — self-test 블록 안에서만 이름이 나와야 하고, 런타임 문지기: --self-test로 직접 실행한 진입점이 부를 때만 돎 · 아니면 던짐). git은 전역 -c를 허용 키만(alias.* · core.sshCommand · core.fsmonitor · *.textconv · *.driver 등 거부) · --config-env · --exec-path 거부 · 하위 명령의 --upload-pack · --receive-pack · --exec · --template · clone/fetch/pull/ls-remote -u · ext::/fd:: 전송 거부 · clone -c/--config는 허용 키만 · 호출자가 넣은 설정 주입 환경 변수(GIT_CONFIG_PARAMETERS · GIT_SSH_COMMAND …) 거부. 보조로 줄 단위 셸 문자열 · shell 옵션 · 문자열 명령도 본다. 한계: 모듈 이름을 실행 중에 만들거나 쪼개서(예: 'child' + '_process') 동적 import하는 꼴 · createRequire로 만든 require · process.binding 변형은 정적으로 다 못 잡는다. 시험 도우미 문지기는 같은 프로세스 안 코드의 process.argv[1] · Error.prepareStackTrace 위조를 막지 못한다(실수 방지 · 정직한 호출자용 — 악의적 코어 코드는 lint ㉔ · 리뷰가 막는다). git 거부 목록은 알려진 명령 실행 옵션만 — 리뷰가 하한)
+  - name: project-command.mjs
+    status: active
+    command: (라이브러리) .harness/scripts/lib/project-command.mjs
+    enforcement: none
+    self_test: node .harness/scripts/lib/project-command.mjs --self-test
+    rule: harness.yaml work.setup(프로젝트가 정한 셸 명령)을 새 worktree에서 돌리는 유일한 자리 — 원문을 스스로 읽고 명령 인자를 받지 않는다 · work.mjs만 들인다(lint ㉔ · #32 리뷰 P1)
+  - name: mutate.mjs
+    status: active
+    command: node .harness/scripts/lib/mutate.mjs <변이 정의.json>
+    enforcement: none
+    self_test: node .harness/scripts/lib/mutate.mjs --self-test
+    rule: HARNESS.md §6 — 변이 시험은 사본에서. 변이마다 OS 임시 폴더에 새 사본(.git 새로 · 원격 없음 · 링크 · 접합점 안 따라감)을 만들어 글을 바꾸고 시험을 돌린다. 변이 도우미는 사본 표지 · 원본 밖 · 임시 폴더 안 · 원격 없음일 때만 바꾸고 원본 경로면 던진다(실증 #32 — 셸 거부를 뺀 변이가 원본 worktree에 표식 폴더를 남김). 집행은 리뷰(변이 결과는 이 도구 출력을 인용)
+  - name: json-contract.mjs
+    status: active
+    command: (라이브러리) .harness/scripts/lib/json-contract.mjs
+    enforcement: gate
+    self_test: node .harness/scripts/lib/json-contract.mjs --self-test
+    rule: ADR-261201-script-json --json 계약의 정본 모양(중첩 키 집합 · 형식 · null 허용) — harness-status · lint · work · new-doc · build-index의 --self-test가 checkShape로 「정확히 그 키 집합」을 단언(키 제거 · 이름 변경이면 self-test 실패 → pre-commit · CI). 실패 모양 공통: 종료 코드 ≠ 0 · stdout 비움 · 사유는 stderr
   - name: work.mjs
     status: active
     command: node .harness/scripts/work.mjs start <ID> [--takeover] [--no-claim] | finish <ID> [--draft] | promote <RFC-ID> <slug> "<제목>" | protect [--reviews N] [--dry-run] | pr-body <ID> | list | gc [--apply]
     enforcement: generate
     self_test: node .harness/scripts/work.mjs --self-test
+    json: harnessc.work-list/1 · work-start/1 · work-finish/1 (list · start · finish --json) — 기계 출력 계약(ADR-261201-script-json · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
     rule: .harness/HARNESS.md §11 — 기록=브랜치=worktree(.worktrees/<ID>). 착수는 원격 브랜치로 점유(origin에 이미 있으면 멈춤 · 없으면 start가 push · ADR-261119-start-remote-claim). rfc/*는 기록만 반입·코드 병합 안 함. fdr/*는 게이트·리뷰 판정(ci reviewProblems와 같은 하한 — 제품 경로도 CI처럼 base 쪽 work.root_files로 본다) 후 ff(S) 또는 PR(M·L). promote는 spike squash 재기반. gc는 main 기록이 닫혔거나 PR이 병합된 worktree·브랜치만 지운다(기록이 브랜치에만 있으면 활성, 어디에도 없으면 skip — 지우기를 기본으로 두지 않는다). work 설정(config)은 parseWork로 읽고, 읽지 못한 줄이 있으면 멈춘다(기본값으로 조용히 떨어지지 않게). 고치지 않는 것(사유) — base 쪽 root_files 등재는 harness.yaml이 코어 기본(제품 경로 아님)이라 main 직접 커밋으로 넣을 수 있다. ff(S)에서는 그 직접 커밋이 "따로 병합"이 된다. 등재는 main 이력에 따로 남고 "등재는 ADR"은 리뷰 규범이다 — 게이트로 만들려면 ADR 존재 검사를 따로 RFC로
   - name: check-branch-record.mjs
     status: active
@@ -144,12 +181,18 @@ tools:
     enforcement: gate
     self_test: node .harness/scripts/check-clutter.mjs --self-test
     rule: .harness/HARNESS.md §8 임시 파일 — 커밋 차단·잔고 보고·archive·gc (baseline 래칫)
+  - name: check-push.mjs
+    status: active
+    command: (pre-push) node .harness/scripts/check-push.mjs
+    enforcement: gate
+    self_test: node .harness/scripts/check-push.mjs --self-test
+    rule: AGENTS.md 「force-push · 히스토리 재작성 금지」의 결과 쪽 하한(실증 O58) — 명령 글자가 아니라 실제 ref 이동으로: fast-forward가 아닌 push · 보호 브랜치(main · master · develop · trunk · release/* · work.base) · 보호 태그(refs/tags/v*) 삭제 · 이미 있는 태그 옮기기 거부. 예외는 work.mjs finish의 자기 기록 브랜치 재push(HARNESS_WORK_FINISH=1 · 보호 브랜치 아님)뿐 — 에이전트가 표지를 붙이는 명령은 셸 판정이 거부. 원격 커밋이 로컬에 없으면 거부(fetch 뒤 merge). 한계: 훅을 건너뛰거나 끄는 꼴(--no-verify와 그 줄임 · core.hooksPath를 바꾸는 -c · GIT_CONFIG* 환경 · --config-env)은 이 훅이 볼 수 없다 — 셸 판정이 유일한 선 · core.hooksPath가 꺼진 클론 · 훅 본체가 작업 트리 파일(.harness/scripts/check-push.mjs)이라 쓰기 훅이 없는 런타임은 파일을 바꿔 하한을 끌 수 있다(pre-commit과 같은 한계) · 서버 쪽 보호는 저장소 설정(work.mjs protect)
   - name: pre-commit
     status: active
     command: git config core.hooksPath .harness/scripts/git-hooks
     enforcement: gate
     self_test: (각 게이트의 self-test)
-    rule: check-branch-record · check-clutter · lint · build-index --check
+    rule: check-branch-record · check-clutter · lint · build-index --check · 같은 폴더의 pre-push는 check-push(O58)
   - name: mockup-diff.mjs
     status: active
     command: node .harness/scripts/mockup-diff.mjs init separate|embedded | promote <FDR-ID> <모듈>/<화면>|<폴더> | run <FDR-ID>|--all [--state <이름>] | check [<FDR-ID>|--all] | engine [--install]
@@ -167,7 +210,8 @@ tools:
     command: node .harness/scripts/setup.mjs --interactive | --answers <answers.json> [--reconfigure] [--no-actions] [--remote] | --show
     enforcement: generate
     self_test: node .harness/scripts/setup.mjs --self-test
-    rule: runbooks/init.md — 프로젝트 조건(동시 구현자·화면·기간·규모·외부·사인오프·공개)을 물어 티어·병합·게이트를 정하고 harness.yaml 근거 주석·setup 블록·ADR project-setup을 남긴다. 처음은 init.mjs --interactive|--answers
+    rule: runbooks/init.md — 프로젝트 조건(동시 구현자·화면·기간·규모·외부·사인오프·공개)을 물어 티어·병합·게이트를 정하고(Q6 사인오프 → review.high_signoff · gate_mode · human_touchpoints) harness.yaml 근거 주석·setup 블록·ADR project-setup을 남긴다. 처음은 init.mjs --interactive|--answers
+    json: harnessc.setup-questions/1 (--questions --json) — 기계 출력 계약(ADR-261201-script-json · 모양 정본 lib/json-contract.mjs · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
   - name: harness-build.mjs
     status: active
     command: node .harness/scripts/harness-build.mjs [--check]
@@ -175,6 +219,7 @@ tools:
     self_test: node .harness/scripts/harness-build.mjs --self-test
     rule: .harness/HARNESS.md 원칙 10 — 런북 머리말 entry:로 .claude/skills · .agents/skills · .gemini/commands 입구 생성(포인터). pre-commit이 --check로 신선도 검사
   # planned (규칙 본문에서 참조 금지 — 도입 시 active로)
+    json: harnessc.runbooks/1 (--list --json — 파일을 쓰지 않음) — 기계 출력 계약(ADR-261201-script-json · 모양 정본 lib/json-contract.mjs · 키 추가는 같은 버전, 제거 · 이름 · 뜻 변경은 /2)
   - name: harness-run.mjs
     status: planned
     rule: RUN 원장(명령·커밋·종료코드·출력 해시) — .harness/HARNESS.md §6 "RUN ID 인용"의 집행 수단
