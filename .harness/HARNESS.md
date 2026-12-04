@@ -105,6 +105,6 @@ runbook .harness/runbooks/(코어) · rules/runbooks/     trigger 매칭 시 —
 ## 11. 동시 작업 · 핸드오프
 
 - 세션 시작 카드가 base를 origin에서 받는다(ff만 · 갈라짐 · 겹침은 받지 않고 경고). 경고가 있으면 정리한 뒤 시작한다.
-- **기록 하나 = 브랜치 하나 = worktree 하나.** `work.mjs start <ID>` → `.worktrees/<ID>/`, 브랜치 `<type>/<ID>`. main에 제품 코드 직접 커밋 금지(게이트). `rfc/*`는 spike — 코드는 병합되지 않고 기록만 반입. 승격은 `promote`(squash 1커밋). S는 ff 병합, M·L은 PR — `finish`가 PR을 열고(본문은 기록에서) 서버 게이트 `ci.mjs`가 scope·리뷰 판정까지 다시 묻는다. 잔존 브랜치·worktree는 lint ⑮. 절차 `.harness/runbooks/work.md`.
+- **ADR은 main에서 직접 커밋한다. 격리 작업은 기록별 브랜치와 worktree를 쓴다.** `work.mjs start <ID>` → `.worktrees/<ID>/`, 브랜치 `<type>/<ID>`. main에 제품 코드 직접 커밋 금지(게이트). `rfc/*`는 spike — 코드는 병합되지 않고 기록만 반입. 승격은 `promote`(squash 1커밋). S는 ff 병합, M·L은 PR — `finish`가 PR을 열고(본문은 기록에서) 서버 게이트 `ci.mjs`가 scope·리뷰 판정까지 다시 묻는다. 잔존 브랜치·worktree는 lint ⑮. 절차 `.harness/runbooks/work.md`.
 - **제품 경로가 아닌 것**은 docs·rules·mockups·장치 폴더와, 루트 파일 중 코어 기본(규칙·설정 파일 — catalog `check-branch-record`)과 `harness.yaml` `work.root_files`(루트 파일 이름만 · 등재는 ADR)뿐이다. 그 밖의 루트 파일은 제품 경로라 main 직접 커밋·scope·⑧에 걸린다. PR 판정(ci)과 ff 병합 전 리뷰 하한(work.mjs)은 base 쪽 `work.root_files`로 본다 — 등재는 따로 병합한 뒤에 효력. 잘못 쓴 항목·해석 실패는 lint ⑲. **`work.product`(소스 위치 glob · 설정 질문 Q8 · 바꾸면 ADR)를 선언한 프로젝트는 거꾸로다** — 그 경로만 제품 경로이고, 나머지는 루트에 폴더를 새로 만들어도 main에 바로 커밋한다(판정은 같은 base 쪽 기준).
 - 다른 세션·다른 회사 에이전트와는 `docs/handoffs/HO-…/`로만 주고받는다. 차례마다 새 파일, 남의 파일은 고치지 않는다. 상태는 lint ⑪. 절차 `.harness/runbooks/handoff.md`.

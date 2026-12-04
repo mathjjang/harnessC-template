@@ -16,9 +16,10 @@
 3. "통과"는 근거를 확인한 뒤에만. 빌드는 로그가 아니라 산출물로 묻는다.
 4. 기록은 원인만. 과정 서사와 코드에 이미 있는 내용을 되풀이하지 않는다.
 
-## Git — 기록 하나 = 브랜치 하나 = worktree 하나 (`.harness/runbooks/work.md`)
+## Git — ADR과 구현 작업의 위치 (`.harness/runbooks/work.md`)
 
-- 파일을 고치는 작업은 `node .harness/scripts/work.mjs start <ID>`가 연 `.worktrees/<ID>/`에서. `main`에 제품 코드를 직접 커밋하지 않는다(게이트). 브랜치는 직접 만들지 않는다.
+- ADR은 본 저장소의 `main`에서 생성·개정·채택하고 해당 문서만 바로 커밋한다. `work.mjs start/finish`를 실행하거나 ADR 전용 브랜치·worktree를 만들지 않는다. FDR 도중 결정한 ADR도 같다.
+- 제품 코드 구현은 `node .harness/scripts/work.mjs start <ID>`가 연 `.worktrees/<ID>/`에서. `main`에 제품 코드를 직접 커밋하지 않는다(게이트). 브랜치는 직접 만들지 않는다.
 - 끝나면 `work.mjs finish <ID>` — rfc는 기록만 반입, fdr은 게이트 후 병합. 잔존 브랜치·worktree는 `gc`.
 - 커밋은 pathspec(`git commit -m "..." -- <경로>`), 메시지는 원인·결과만, `Co-Authored-By:`는 실행 환경의 모델. force-push·히스토리 재작성 금지. 셸 검색의 `.worktrees/` 제외는 훅이 붙인다.
 
