@@ -471,7 +471,10 @@ export function lint(root) {
 
 if (IS_MAIN && process.argv.includes('--self-test')) {
   const { execSync, execFileSync, spawnSync } = await import('./lib/selftest-shell.mjs');   // self-test 전용 child_process(lint ㉔ — 본체는 lib/run.mjs만)
-  const tmp = join(HERE, '..', '.lint-selftest'); rmSync(tmp, { recursive: true, force: true });
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  // 저장소 밖 표본은 호출한 저장소의 Git 브랜치·제외 설정을 물려받지 않는다.
+  const tmp = mkdtempSync(join(tmpdir(), 'harness-lint-selftest-'));
   for (const d of ['.harness', 'rules', 'docs/decisions', 'docs/features', 'docs/handoffs', 'docs/records', 'docs/queue', 'docs/specs/cap', 'docs/extra', 'rules/packs']) mkdirSync(join(tmp, d), { recursive: true });
   // ⑲ 부정: work.root_files에 하위 경로(src/x.ts)·역슬래시·폴더(srcd)·와일드카드·..·전각 구분자, 목록 아닌 값(해석 실패) / 양성: pyproject.toml
   mkdirSync(join(tmp, 'srcd'));

@@ -63,7 +63,7 @@
     ".harness/scripts/lib/spec-merge.mjs": "efbfbad6c508209e990fd08b015b163ea4ba18d3c040542276f6ca240ea2580f",
     ".harness/scripts/lib/upstream.mjs": "afb39932120d020f1117eff17c097dda9841b41509bc59cc4dbeffcc7fd9e80f",
     ".harness/scripts/lib/write-targets.mjs": "2ff47bd6e94528fd99753a05196cb4a54a928c2654b84b4960722849e6944d36",
-    ".harness/scripts/lint.mjs": "b96aad21df9dc07fbf08edcd2e43df38e5aba8688d4063588be7ba3aea6cee41",
+    ".harness/scripts/lint.mjs": "f0dce29f25751a5dcbbb0e611bb0b6caf3f32c140a4e2810eeec5d077ebcf8bb",
     ".harness/scripts/mockup-diff.mjs": "0ffb3d61dd58ca71d20acd523dc3958d01dfe9195c2358e820036218f1576c19",
     ".harness/scripts/new-doc.mjs": "b7185a97e0eee35563d2dfccae2342fcbcc3142303b8946da11e889d56dd5c00",
     ".harness/scripts/qa-intake.mjs": "d3bb6742a45701dbe6fa9a7d906290280b03810e13bde7398ad3cfbabb80caff",
