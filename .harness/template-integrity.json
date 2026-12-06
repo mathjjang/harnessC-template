@@ -1,11 +1,11 @@
 {
   "schema": "harnessC.template-integrity",
   "version": 1,
-  "coreVersion": "0.4.21",
+  "coreVersion": "0.4.22",
   "projectPlaceholder": "{{PROJECT_NAME}}",
   "upstreamRepo": "mathjjang/harnessC-template",
   "source": {
-    "harness.yaml": "e03b2e1e3c292a79fbd111f479c7a8fc1c17bd6c99da892e90b1585de1cdfff8",
+    "harness.yaml": "90b4bfc137a19c59b02d9a59631b1e9ab3f71828a17acefd9ed1fcd9458d717e",
     "init.mjs": "5be40389e321305dbb305aea3ec661e799263cd4f3d730f5620c8c92382a800e"
   },
   "core": {
@@ -22,7 +22,7 @@
     ".claude/settings.json": "b3ec916110b8804d5b5ed5fdd23c8080a15a5d3f285d36ad1d853399026c0ade",
     ".github/hooks/harness.json": "da0db631cf2845c91dbc163af79ff1045d4ac034b909439c48898f1afa631aac",
     ".github/workflows/harness.yml": "4d989cb26826c5675bdd2d0eba77f7274de205e0022995b87ab3c7bfad6ac9fc",
-    ".harness/HARNESS.md": "95bb8ca6ccb33c702b8bc50bd6c0546883bf7cb4dca81bbfdfc1e629f9c8998a",
+    ".harness/HARNESS.md": "2ebdf45c51743ffd3e1095179a1d4764502cce98f8c7b7435777554827965058",
     ".harness/LICENSE": "1e94e7760be3784c5db43dd0943fd20fdf9a5b4b89067c4eb1c4cab7e4cf1982",
     ".harness/README.md": "a4d0d64653a1b737bc69ce3fb65aa9623018e1ad20c7baa801916f901f120a8a",
     ".harness/catalog.yaml": "41582e15fd98c8db3f920878ff56ba5508372890a5ccff686e461124483d2692",
@@ -106,7 +106,7 @@
     ".harness/templates/collab-skeleton/sources/README.md": "7cbd109c09dd4651ea0178efb003bac40cfe073bb1e8bcc8a24341aad48000b0",
     ".harness/templates/runbook-template.md": "7f4f46f5e82c42aac67a1ad0c9de85fbad2a04c7a7e23a9f7faebff65d5f33a2",
     ".harness/templates/spec-template.md": "d5f8baacff2999cee961c76901ac9c4bedc21b1c12a650a4cb3c438450c727f6",
-    "AGENTS.md": "38851fdbafb49a3c7854a4e8b9516c1ff792159f8e06c9812cb088306495d43f",
+    "AGENTS.md": "f42ede6697903c8cdfc667d1f063e1308fff31467260ad4e050b178a49aa65d9",
     "CLAUDE.md": "4c7730e3ec4f310448069be8fc745d71ad5366db566d28bfb9d3ac89b3a8efe8",
     "GEMINI.md": "e16ad29611192ba7722bd0aedc88fc6452893dc9dce71981809e2c35f6eda42f"
   }
