@@ -50,6 +50,8 @@ node .harness/scripts/work.mjs finish FDR-…                   # (본 트리에
 - `finish`는 브랜치가 이미 main을 품으면(merge로 받았거나 최신) rebase하지 않는다. 브랜치에 병합 커밋이 있으면 main이 더 나아갔어도 rebase 대신 **merge로 받는다** — 푸시된 · 쌓은 브랜치는 merge로 base를 받는다는 규칙과 맞고, 커밋 해시(판정 기준)가 그대로다. 병합 커밋 없는 브랜치만 예전처럼 rebase. merge 충돌도 그 worktree에서 `git merge main`으로 풀고 커밋한 뒤 다시 `finish`.
 - dev 서버·E2E는 자기 worktree에서 자기 포트로(프로젝트 런북). 실기기·단일 DB 같은 직렬 자원은 `rules/human-only.yaml` 옆에 등록하고 사용 중 표시.
 
+제품 스펙에 영향이 없는 FDR은 이름 있는 델타가 없고, 스펙 또는 종결 기록에 「- 스펙 영향 없음: <사유>」가 있으며 RUN 증거가 있으면 병합 후 `closed`로 종결한다. 이름 있는 델타가 있으면 스펙 병합 흔적을 확인한다.
+
 ## 2. RFC 실험과 기존 작업 정리
 
 - RFC 본문은 main에 작성한다. 소스를 수정할 실험은 `.scratch/`에 고유한 임시 사본을 만들고, 결과 원문은 `docs/research/RFC-…/evidence/spike/`에 보존한다. 제품에 쓸 변경은 FDR worktree로 가져와 해당 커밋에서 다시 검증한다.
