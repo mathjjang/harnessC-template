@@ -392,7 +392,7 @@ export function lint(root) {
     const id = yamlScalar(head, 'id') || n;
     const specRecord = rd(join(dir, isStd ? '01-spec.md' : 'fdr.md'));
     const closeRecord = isStd ? rd(join(dir, '07-close.md')) : '';
-    const noDeltaClosure = !hasDelta(specRecord) && (noSpecImpact(specRecord) || noSpecImpact(closeRecord));
+    const noDeltaClosure = specRecord.trim() && !hasDelta(specRecord) && (noSpecImpact(specRecord) || noSpecImpact(closeRecord));
     if (!noDeltaClosure) {
       const cap = yamlScalar(head, 'capability').replace(/^(null|~)$/, '');
       const spec = cap ? rd(join(root, 'docs', 'specs', cap, 'spec.md')) : '';
@@ -564,6 +564,11 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     ['no-run', true, validReason, '', false],
     ['fenced-reason', false, '```\n' + validReason + '```\n', '', true],
     ['short-reason', false, '- 스펙 영향 없음: 없음\n', '', true],
+    ['comment-reason', true, '## 1. 스펙\n', '<!--\n' + validReason + '-->\n', true],
+    ['indented-reason', false, '    ' + validReason, '', true],
+    ['mixed-fence', true, '## 1. 스펙\n', '~'.repeat(4) + '\n```\n' + validReason + '~'.repeat(4) + '\n', true],
+    ['comment-heading', true, '<!--\n## 1. 예시\n## 2. 예시 끝\n-->\n' + DELTA, validReason, true],
+    ['example-delta-ok', false, '## 1. 스펙\n\n```\n### ADDED Requirement: 예시\n```\n\n' + validReason, '', true],
   ]) {
     const id = `FDR-000004-close-${name}`;
     const dir = join(tmp, 'docs', 'features', id);
@@ -601,7 +606,9 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   const want = ['보이지 않는 문자: zz-bidi.ts:2:U+202E(bidi 제어)', '보이지 않는 문자: zz-c1.txt:1:U+0085(C1 제어)', '보이지 않는 문자: zz-midbom.md:2:U+FEFF(줄 중간 BOM)', '보이지 않는 문자: zz-zw.md:1:U+200B(너비 0)', 'git 경로를 줄 단위로 읽음: .harness/scripts/zz-paths.mjs:1', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:1','날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:2', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:3', '날짜를 UTC로 자름: .harness/scripts/zz-date.mjs:4', '외부 명령 모듈 직접 사용(child_process): .harness/scripts/zz-shell.mjs:1', '셸 문자열 명령(셸 문자열에 ${…}): .harness/scripts/zz-shell.mjs:2', '로컬 생성 인덱스 docs/INDEX.generated.md가 git에 추적되고 있다', 'BOM', 'tracked-bom.md','카탈로그', '예산', '중복 문장', '귀속 머리 없음: docs/decisions/ADR-000000-x.md', '귀속 머리 없음: docs/features/FDR-000000-noattr/01-spec.md', '귀속 머리 없음: docs/records/INC-000000-x.md', '귀속 머리 없음: docs/decisions/ADR-000000-bodyonly.md', '담당 없음: docs/decisions/ADR-991231-noowner.md', '담당 없음: docs/decisions/ADR-991231-ownerfirst.md', '담당 없음: docs/features/FDR-991231-stdnoowner/01-spec.md', '생성물 표식', 'axis(real-device)', 'closed FDR FDR-000000-lite: capability', 'closed FDR FDR-000000-lite: RUN', 'closed FDR FDR-000000-std: RUN', 'HO-000000-bad: 상태(done)', 'HO-000000-noresult: closed인데', '코어 파일이 템플릿 사본과 다르다: .harness/HARNESS.md', 'docs/extra/', 'rules/packs', 'scope 겹침: FDR-000000-a(src/customs/**) ↔ FDR-000000-b', 'scope 겹침: FDR-000000-e(ext/src/*.ts) ↔ FDR-000000-g(ext/src/a.ts)', '목업 대조 FDR-000000-mock: shipped인데 rev 1의 대조 기록이 없다', '목업 게이트(mockups) 위반: 목업 검사 위반 1건', '프로젝트 도구가 없다: scripts/missing-tool.mjs', 'risk 값: FDR-000000-rtypo의 risk(hgih)', 'risk 값: FDR-000000-rcap의 risk(High)', 'work.root_files(src/x.ts)', 'work.root_files(lib\\', 'work.root_files(srcd) — 폴더', 'work.root_files(*) — 파일 이름이 아니다', 'work.root_files(..) — 파일 이름이 아니다', 'work.root_files(a\uFF0Fb) — 파일 이름이 아니다', 'work 절: work.root_files가 목록이 아니다(oops.toml)', 'work.root_files( sp.toml) — 파일 이름이 아니다', '참조 저장소 refro에 고친 흔적 1건(?? spike.txt)'];
   want.push(...o72want);   // ⑩ shipped(O72)
   want.push('closed FDR FDR-000004-close-named-delta: capability', 'closed FDR FDR-000004-close-no-run: RUN',
-    'closed FDR FDR-000004-close-fenced-reason: capability', 'closed FDR FDR-000004-close-short-reason: capability');
+    'closed FDR FDR-000004-close-fenced-reason: capability', 'closed FDR FDR-000004-close-short-reason: capability',
+    'closed FDR FDR-000004-close-comment-reason: capability', 'closed FDR FDR-000004-close-indented-reason: capability',
+    'closed FDR FDR-000004-close-mixed-fence: capability', 'closed FDR FDR-000004-close-comment-heading: capability');
   // ㉒ 템플릿 판별(init.mjs + .harness/tiers)일 때만 — 위 표본은 템플릿이 아니므로 0건이어야 하고, 템플릿 모형에서는 기록 1건 검출 · README만이면 0
   { const t2 = join(HERE, '..', '.lint-selftest-tpl'); rmSync(t2, { recursive: true, force: true });
     for (const d of ['.harness/tiers', 'docs/decisions', 'docs/research']) mkdirSync(join(t2, d), { recursive: true });
@@ -739,7 +746,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     if (statusOf(h) !== want) miss.push(`statusOf(${JSON.stringify(h)}) = ${JSON.stringify(statusOf(h))} (기대 ${JSON.stringify(want)})`);
   }
   const falsePos = p.filter((x) => /zz-escaped\.md/.test(x) || /^⑩ (shipped 오탐|enforce_from 앞 기록이|미래 enforce_from 판정 틀림)/.test(x) || /zz-shell.mjs:3/.test(x) || x.includes('FDR-000000-ok') || x.includes('FDR-000000-longhead') || x.includes('ADR-991231-ownerok') || x.includes('FDR-991231-stdowner') || /담당 없음: .*-000000-/.test(x) || x.includes('FDR-000000-rok') || x.includes('HO-000000-ok') || x.includes('FDR-000000-mockwip') || /scope 겹침.*FDR-000000-[cdf]/.test(x) || /참조 저장소 mockups/.test(x) || /ok-tool|validate\.mjs/.test(x) || /root_files\(pyproject/.test(x) || /ignored-bom/.test(x) || /참조 저장소 refclean에 고친 흔적/.test(x));
-  falsePos.push(...p.filter((x) => /FDR-000004-close-(std-ok|lite-ok)\b/.test(x) || x.includes('FDR-000004-close-no-run: capability')));
+  falsePos.push(...p.filter((x) => /FDR-000004-close-(std-ok|lite-ok|example-delta-ok)\b/.test(x) || x.includes('FDR-000004-close-no-run: capability')));
   console.log(miss.length || falsePos.length ? `self-test FAIL (미검출: ${miss.join(', ')} · 오탐: ${falsePos.join(', ')})\n` + p.join('\n') : `self-test OK (${want.length}종 검출 · 기록 자리 3곳 · 프로젝트 도구)`);
   process.exit(miss.length || falsePos.length ? 1 : 0);
 }

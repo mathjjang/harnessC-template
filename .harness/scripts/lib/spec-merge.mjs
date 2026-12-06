@@ -16,20 +16,53 @@ export const nameParts = (s) => normName(s).split(/\s*[·—–]\s*/u).map((x) =
 const specNames = (spec) => new Set([...String(spec).matchAll(/^###\s+Requirement[:：][ \t]*(\S[^\n]*?)\s*$/gm)].flatMap((m) => nameParts(m[1])));
 const headName = (name) => nameParts(name)[0] || normName(name);
 
+/** Markdown 본문의 행. HTML 주석·들여쓰기 코드·열고 닫는 표식이 일치하는 펜스는 건너뛴다. */
+function* bodyLines(text) {
+  let inComment = false;
+  let fence = '';
+  for (const line of String(text).split(/\r?\n/)) {
+    if (fence) {
+      const closing = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1];
+      if (closing?.[0] === fence[0] && closing.length >= fence.length) fence = '';
+      continue;
+    }
+    if (!inComment && /^( {4}| {0,3}\t)/.test(line)) continue;
+    let offset = 0;
+    let visible = '';
+    while (offset < line.length) {
+      const next = line.indexOf(inComment ? '-->' : '<!--', offset);
+      if (!inComment) visible += line.slice(offset, next === -1 ? undefined : next);
+      if (next === -1) break;
+      offset = next + (inComment ? 3 : 4);
+      inComment = !inComment;
+    }
+    const opening = visible.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (opening && (opening[1][0] === '~' || !opening[2].includes('`'))) {
+      fence = opening[1];
+      continue;
+    }
+    yield visible;
+  }
+}
+
 /** §1 본문 */
-const section1 = (specText) => (String(specText).split(/^## 1\.[^\n]*$/m)[1] || '').split(/^## /m)[0];
+function section1(specText) {
+  const lines = [...bodyLines(specText)];
+  const start = lines.findIndex((line) => /^ {0,3}##[ \t]+1\./.test(line));
+  if (start < 0) return '';
+  const after = lines.slice(start + 1);
+  const end = after.findIndex((line) => /^ {0,3}##[ \t]+/.test(line));
+  return after.slice(0, end < 0 ? undefined : end).join('\n');
+}
 /** §1의 이름 있는 델타 요구 — [{ kind: ADDED|MODIFIED|REMOVED, name }] · 양식의 빈 머리(이름 없음)는 델타가 아니다 */
 export function deltas(specText) {
-  return [...section1(specText).matchAll(/^###\s+(ADDED|MODIFIED|REMOVED)\s+Requirement[:：][ \t]*(\S[^\n]*?)\s*$/gm)].map((m) => ({ kind: m[1], name: m[2] }));
+  return [...section1(specText).matchAll(/^ {0,3}###[ \t]+(ADDED|MODIFIED|REMOVED)[ \t]+Requirement[:：][ \t]*(\S[^\n]*?)[ \t]*$/gm)].map((m) => ({ kind: m[1], name: m[2] }));
 }
 export const hasDelta = (specText) => deltas(specText).length > 0;
-/** 「- 스펙 영향 없음: <사유>」 — 사유 5자 이상 · 코드 블록(```) 밖 줄만(#53 리뷰 P3 — 「.」 한 글자 · 코드 예시 안의 줄이 통과하던 것) */
+/** 「- 스펙 영향 없음: <사유>」 — Markdown 본문에 사유 5자 이상 */
 export function noSpecImpact(text) {
-  let inFence = false;
-  for (const line of String(text).split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
-    if (inFence) continue;
-    const m = line.match(/^\s*-\s*스펙 영향 없음\s*[:：][ \t]*(.*)$/);
+  for (const line of bodyLines(text)) {
+    const m = line.match(/^ {0,3}-[ \t]+스펙 영향 없음[ \t]*[:：][ \t]*(.*)$/);
     if (m && [...m[1].trim()].length >= 5) return true;
   }
   return false;

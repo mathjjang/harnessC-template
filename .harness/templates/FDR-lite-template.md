@@ -46,7 +46,7 @@ updated: {{DATE}}
 - 독립성 한계(서브에이전트면 필수 — 같은 모델·구현자가 띄움 · 지시문 `evidence/review/brief*.md` · 보고 원문 `report*.md`):
 - 판정: 통과 | 재작업 | 조건부(조건: )
 - 사람 사인오프(risk high): 
-- 종결: shipped(사람 대기: ) | closed(스펙 병합: )
+- 종결: shipped(사람 대기: ) | closed(스펙 병합 또는 이름 있는 델타가 없을 때 `- 스펙 영향 없음: <사유>`와 RUN)
 
 ## 세션 로그
 
