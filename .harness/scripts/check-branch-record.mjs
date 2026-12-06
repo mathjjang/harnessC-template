@@ -75,6 +75,9 @@ export function parseWork(text) {
   out.product = out.lists.product || [];
   if ('product' in out.values) out.errors.push(`work.product가 목록이 아니다(${out.values.product}) — [src/**, app/**] 또는 "- 경로"`);
   if ('root_files' in out.values) out.errors.push(`work.root_files가 목록이 아니다(${out.values.root_files}) — [a, b] 또는 "- 파일"`);
+  if ('max_open' in out.lists || ('max_open' in out.values && (!/^[1-9]\d*$/.test(out.values.max_open) || !Number.isSafeInteger(Number(out.values.max_open))))) out.errors.push('work.max_open은 양의 정수여야 한다');
+  if ('maintenance_tests' in out.values) out.errors.push('work.maintenance_tests는 목록이어야 한다');
+  if ((out.lists.maintenance_tests || []).some((p) => !maintenanceTestGlob(p))) out.errors.push('work.maintenance_tests에는 test/ 또는 tests/ 아래의 테스트 파일 glob만 넣는다');
   return out;
 }
 const workOf = (root) => parseWork(rd(join(root, 'harness.yaml')));
@@ -91,6 +94,15 @@ export const productEntries = (root) => workOf(root).product;
 /** 쓸 수 없는 work.product 항목 — 빈 값·절대 경로·드라이브·~·역슬래시·..·문서/규칙/장치 폴더. 버린다(남는 항목이 없으면 기본 판정으로 돌아간다 — 닫힌 쪽으로 실패) */
 export const badProductEntry = (s) => !s || s !== s.trim() || /^[/~]|^[A-Za-z]:|\\|(^|\/)\.\.(\/|$)/.test(s) || NON_PRODUCT_DIR.test(s.replace(/\/*$/, '/'));
 const productRes = (entries) => { const ok = entries.filter((s) => !badProductEntry(s)); return ok.length ? ok.map((g) => globRe(g)) : []; };
+export function declaredProductMatcher(text) {
+  const matchers = productRes(parseWork(text).product);
+  return matchers.length ? (p) => matchers.some((re) => re.test(p)) : null;
+}
+const maintenanceTestGlob = (p) => !badProductEntry(p) && /(?:^|\/)tests?\//.test(p) && /\.(?:test|spec)\.[a-z0-9]+$/i.test(p);
+export function maintenanceTestAdds(text, stagedAdds) {
+  const paths = (parseWork(text).lists.maintenance_tests || []).filter(maintenanceTestGlob).map(globRe);
+  return stagedAdds.filter((p) => paths.some((re) => re.test(p)));
+}
 /** 제품 경로가 아닌지 — { test(경로) }. extra: 더 허용할 루트 파일 · product: 제품 경로 선언(있으면 그 경로만 제품이고 extra·기본 목록은 쓰지 않는다) */
 export const nonProduct = (extra = [], product = []) => { const res = productRes(product); if (res.length) return { test: (p) => !res.some((re) => re.test(p)) }; const files = new Set([...CORE_ROOT_FILES, ...extra]); return { test: (p) => NON_PRODUCT_DIR.test(p) || files.has(p) }; };
 /** 코어 기본만(프로젝트 확장 없음). 프로젝트 판정은 nonProductOf(root) */
@@ -147,9 +159,19 @@ export function stagedPaths(cwd, base = 'main') {
 
 /** pre-commit 판정 — 반환 [거부 사유]. root의 harness.yaml(work.base·work.root_files)과 FDR scope를 읽는다 */
 export function precommit(root, { branch, staged, finishing = false }) {
-  const np = nonProductOf(root);
+  let np = nonProductOf(root);
   if (templateRep(root, branch, staged, np)) return [];
   const base = workOf(root).base || 'main';
+  if (branch === base || branch === 'main') {
+    let baseYaml = '';
+    try { baseYaml = runGit(root, ['show', 'HEAD:harness.yaml'], { raw: true }); } catch { /* 첫 커밋은 별도 허용 없음 */ }
+    if (parseWork(baseYaml).lists.maintenance_tests?.length) {
+      const productPaths = np;
+      const added = gitPaths(root, ['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=A']);
+      const allowed = new Set(maintenanceTestAdds(baseYaml, added));
+      np = { test: (p) => productPaths.test(p) || allowed.has(p) };
+    }
+  }
   const id = (branch.match(/^fdr\/([A-Z]+-\d{6}-[a-z0-9-]+)$/) || [])[1];
   return judge({ branch, base, staged, scope: id ? fdrScope(root, id) : [], finishing, np });
 }

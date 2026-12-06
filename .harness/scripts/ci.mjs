@@ -22,6 +22,7 @@ const ROOT = join(HERE, '..', '..');
 const rd = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 /** risk high 사람 사인오프를 묻는가 — harness.yaml review.high_signoff(기본 true). false면 다른 세션 리뷰 판정으로 닫는다(서브에이전트는 여전히 인정 안 함). 판정은 base 쪽 harness.yaml로 한다 — PR이 스스로 끈 값은 그 PR에 효력이 없다 */
 export const highSignoffOfYaml = (text) => !/^(false|no|0)$/i.test(yamlScalar(text || '', 'high_signoff'));
+export const roundCapFromOfYaml = (text) => yamlScalar(text || '', 'round_cap_from');
 const yamlScalar = (t, k) => ((t.match(new RegExp(`^\\s*${k}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim().replace(/^["']|["']$/g, '');
 const frontmatter = (t) => (t.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
 
@@ -66,9 +67,9 @@ function parseReview(raw, std) {
 /** 리뷰 라운드 상한(REP review-round-cap · 담당 2026-12-03) — risk low · medium 2 · high 5. 상한 뒤에는 「차단 재리뷰」(그 차단만 고친 재리뷰) 1회만 더 */
 export const ROUND_CAP = { low: 2, medium: 2, high: 5 };
 export const roundCapOf = (risk) => ROUND_CAP[risk] ?? ROUND_CAP.low;
-/** 차단 표시 — 리뷰 표 행 · 목록 줄의 등급 칸이 「차단」. 해소된 행은 같은 줄에 「해소」(또는 「리뷰어 확인: 고침」)를 적는다 */
+/** 해소는 표의 독립 셀 또는 목록의 마지막 상태 표지로 기록한다. */
 const BLOCK_ROW = /(^|\|)\s*차단\s*(\||$)|^\s*-\s*(\[)?차단(\])?\s*[:：·]/;
-const RESOLVED = /해소|리뷰어\s*확인\s*[:：]?\s*고침/;
+const RESOLVED = /(?:^|[·|—])\s*(?:해소(?:\s*\([^|\n]+\))?|리뷰어\s*확인\s*[:：]\s*고침)\s*(?:\||$)/;
 /** 해소 표시 없이 남은 차단 행 */
 export const openBlocks = (text) => String(text || '').split('\n').filter((l) => BLOCK_ROW.test(l) && !RESOLVED.test(l));
 /** 조건부 조건이 가리키는 기록 ID(BL · 후속 FDR) */
@@ -129,7 +130,7 @@ export function afterVerdict(commits, reviewPath, std, showAt, roundDir = '', np
   const evDir = reviewPath.replace(/[^/]+$/, '') + 'evidence/review/';
   //   첫 판정 뒤의 이동(판정 줄 · 리뷰어 · 판정 기준 줄이 바뀜)은 같은 커밋에 **판정 줄을 담은 리뷰 원문**(evidence/review/ 아래 — 통과 · 조건부 · 재작업 줄)이 있을 때만 인정한다.
   //   그렇지 않으면 판정 줄 글자 하나 · 기준 줄만 고쳐도 기준점이 옮겨진다(리뷰 #29 P2). 판정을 지우면(양식 그대로) 판정 없음으로 돌아간다
-  const VERDICT_RAW = /^\s*(-\s*)?(판정[:：]\s*)?(통과|조건부|재작업)/m;   // 한글 뒤에는 \b가 서지 않는다
+  const VERDICT_RAW = /^\s*(?:-\s*)?(?:\*\*)?(?:판정\s*[:：]\s*)?(?:\*\*)?(통과|조건부|재작업)(?![가-힣A-Za-z0-9_])/m;
   const rawReview = (c) => c.files.some((f) => f.startsWith(evDir) && VERDICT_RAW.test(showAt(c.sha, f) || ''));
   let key = ''; let basis = ''; let at = -1;
   commits.forEach((c, i) => { if (!c.files.includes(reviewPath)) return; const raw = showAt(c.sha, reviewPath) || ''; const r = parseReview(raw, std); const k = r.verdictLine && r.reviewer ? `${r.verdictLine}|${r.reviewer}` : ''; const b = basisOf(raw);
@@ -179,11 +180,11 @@ export function prProblems(root, { base, head, changed, deleted = [], commits = 
   // 템플릿 저장소의 규칙 변경(REP, HARNESS §9 rep/<slug>) — 기록 ID가 없다. 승인은 PR 리뷰·병합. 면제 조건은 pre-commit과 같다(check-branch-record templateRep)
   if (!templateRep(root, head, changed, np)) for (const x of judge({ branch: head, base, staged: changed, scope: scopeId ? fdrScope(root, scopeId) : [], finishing: false, np })) p.push(`브랜치·scope: ${x}`);
   for (const f of changed.filter((f) => !deleted.includes(f) && isClutter(f))) p.push(`임시 파일: ${f} — .scratch/ 또는 evidence/로`);
-  return [...p, ...reviewProblems(root, { head, commits, showAt, np, changed, highSignoff })];
+  return [...p, ...reviewProblems(root, { head, commits, showAt, np, changed, highSignoff, roundCapFrom: roundCapFromOfYaml(baseYaml ?? rd(join(root, 'harness.yaml'))) })];
 }
 
 /** 리뷰 판정(⑦·⑧) — fdr/*·plan/* 브랜치만, 반환 [「리뷰:」 문제]. 변경 파일 목록은 쓰지 않는다(⑧은 커밋 이력으로 본다). CI(prProblems)와 work.mjs finish(ff)가 같이 쓴다 */
-export function reviewProblems(root, { head, commits = null, showAt = null, np = nonProductOf(root), changed = [], highSignoff = highSignoffOfYaml(rd(join(root, 'harness.yaml'))) }) {
+export function reviewProblems(root, { head, commits = null, showAt = null, np = nonProductOf(root), changed = [], highSignoff = highSignoffOfYaml(rd(join(root, 'harness.yaml'))), roundCapFrom = roundCapFromOfYaml(rd(join(root, 'harness.yaml'))) }) {
   const p = [];
   const m = head.match(/^(fdr|plan)\/([A-Z]+-\d{6}-[a-z0-9-]+)$/);
   if (m && m[1] === 'plan') return planReview(root, m[2], { commits, changed, np });
@@ -191,17 +192,18 @@ export function reviewProblems(root, { head, commits = null, showAt = null, np =
     const id = m[2]; const dir = join(root, recordDir(id), id);
     if (!existsSync(dir)) return [`리뷰: 기록 폴더가 없다 — ${recordDir(id)}/${id}`];
     const r = reviewOf(dir);
+    const enforceRounds = !/^\d{6}$/.test(roundCapFrom) || id.split('-')[1] >= roundCapFrom;
     if (!r.verdict) p.push(`리뷰: ${id} 판정 없음 — 리뷰어(다른 세션 또는 리뷰 서브에이전트)가 ${existsSync(join(dir, '06-review.md')) ? '06-review.md §1' : 'fdr.md §5'}에 통과·재작업·조건부를 적은 뒤 병합`);
     else if (r.verdict === '재작업') p.push(`리뷰: ${id} 판정 재작업 — 고친 뒤 다시 리뷰`);
     else if (r.verdict === '조건부' && !r.condition) p.push(`리뷰: ${id} 조건부인데 조건이 없다 — "조건부(조건: …)"`);
     // REP review-round-cap(담당 2026-12-03) — 조건부의 조건은 권고를 넘긴 BL(또는 후속 FDR) ID이고 그 기록이 있어야 한다
     else if (r.verdict === '조건부') { const ids = conditionIds(r.condition); const miss = ids.filter((x) => !recordExists(root, x));
-      if (!ids.length) p.push(`리뷰: ${id} 조건부의 조건에 남은 권고를 넘긴 BL(또는 후속 FDR) ID가 없다 — node .harness/scripts/new-doc.mjs bl … 로 만들고 "조건부(조건: BL-…)"`);
+      if (!ids.length && enforceRounds) p.push(`리뷰: ${id} 조건부의 조건에 남은 권고를 넘긴 BL(또는 후속 FDR) ID가 없다 — node .harness/scripts/new-doc.mjs bl … 로 만들고 "조건부(조건: BL-…)"`);
       else if (miss.length) p.push(`리뷰: ${id} 조건부의 조건이 가리키는 기록이 없다: ${miss.join(', ')} — BL은 docs/queue/ · FDR은 docs/features/에 있어야 한다`); }
     // 차단 · 권고(REP review-round-cap) — 판정이 통과 · 조건부인데 해소 표시 없는 「차단」 행이 남으면 병합하지 않는다(권고만 조건부로 넘긴다)
     if (r.verdict === '통과' || r.verdict === '조건부') { const ob = openBlocks(r.text); if (ob.length) p.push(`리뷰: ${id} 판정이 ${r.verdict}인데 해소되지 않은 차단이 남았다(${ob.length}건 — ${ob[0].trim().slice(0, 80)}) — 고치고 재리뷰하거나, 해소됐으면 그 행에 「해소」`); }
     // 라운드 상한(REP review-round-cap) — 판정 줄 수와 서브에이전트 보고 라운드 수 중 큰 값. 상한 뒤 「차단 재리뷰」 1회만(그 차단만 고친 재리뷰)
-    if (r.verdict) {
+    if (r.verdict && enforceRounds) {
       const ev0 = join(dir, 'evidence', 'review');
       const reportRounds = existsSync(ev0) ? new Set(readdirSync(ev0).map((f) => (f.match(/^report(-[a-z0-9-]+)?\.md$/i) || [null, null])).filter((m) => m[0]).map((m) => (m[1] || '').toLowerCase())).size : 0;
       const rounds = Math.max(r.verdictCount || 0, reportRounds); const cap = roundCapOf(r.risk);
@@ -484,6 +486,14 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       cap('FDR-260101-r3', r(3)); if (!has('FDR-260101-r3', /라운드 3회 — 상한 2회.*차단 재리뷰/)) fails.push('low 3라운드(차단 재리뷰 표시 없음) 미차단');
       cap('FDR-260101-r3b', r(3, '통과 — 차단 재리뷰(B1만)')); if (none('FDR-260101-r3b').length) fails.push('low 상한 뒤 차단 재리뷰 1회 오탐: ' + none('FDR-260101-r3b').join(' | '));
       cap('FDR-260101-r4', r(4, '통과 — 차단 재리뷰')); if (!has('FDR-260101-r4', /라운드 4회 — 상한 2회.*넘었다/)) fails.push('low 4라운드 미차단');
+      const old = 'FDR-260101-old-review';
+      cap(old, r(5, '조건부(조건: 옛 기록 정정)'));
+      const oldCheck = () => reviewProblems(t, { head: `fdr/${old}`, roundCapFrom: '260102' });
+      if (oldCheck().length) fails.push('전환일 이전 FDR에 새 상한이나 조건 형식 소급');
+      cap(old, r(5, '조건부(조건: 옛 기록 정정)') + '| B1 | 차단 | 미해소 · AC-1 위반 |\n');
+      if (!oldCheck().some((x) => /해소되지 않은 차단/.test(x))) fails.push('전환일 이전 기록의 미해소 차단 미검출');
+      cap(old, r(5, '조건부(조건: BL-260101-ghost)'));
+      if (!oldCheck().some((x) => /가리키는 기록이 없다/.test(x))) fails.push('전환일 이전 명시한 BL 누락 미검출');
       cap('FDR-260101-rh5', r(5), 'high'); if (PR('FDR-260101-rh5').some((x) => /라운드/.test(x))) fails.push('high 5라운드 오탐');
       cap('FDR-260101-rh7', r(7, '통과 — 차단 재리뷰'), 'high'); if (!has('FDR-260101-rh7', /라운드 7회 — 상한 5회/)) fails.push('high 7라운드 미차단');
       cap('FDR-260101-rsub', '- 리뷰어(모델): reviewer 서브에이전트 (m)\n- 판정: 통과\n'); for (const n of ['1', '2', '3']) { w(`docs/features/FDR-260101-rsub/evidence/review/brief-r${n}.md`, 'b'); w(`docs/features/FDR-260101-rsub/evidence/review/report-r${n}.md`, 'r'); }

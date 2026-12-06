@@ -20,7 +20,7 @@ runbook .harness/runbooks/(코어) · rules/runbooks/     trigger 매칭 시 —
 
 | 변경 성격 | 절차 | 산출물 |
 |---|---|---|
-| 신규·불확실 (접근법 미정·실현성 모름) | 탐구(타임박스) | **RFC** |
+| 신규·불확실 (접근법 미정·실현성 모름) | 탐구(타임박스) | **RFC** — 본문은 main, 실험은 격리 사본 |
 | 되돌리기 비싼 결정 (구조·공개 계약·저장 형식·정책·이 규칙) | **REP** §9 | **ADR** |
 | 큰 요청 (여러 FDR·5파일↑·2시간↑) | 분해 | **PLAN** → FDR들 |
 | 사용자 가시 기능 | **FDP** | **FDR** |
@@ -30,7 +30,7 @@ runbook .harness/runbooks/(코어) · rules/runbooks/     trigger 매칭 시 —
 | 기획이 테스트 서버에서 발견한 것 | 접수는 목업 저장소 `qa/`(유형이 경로를 정함) · 오류만 runbook `qa.md`로 가져옴 | `docs/queue/QA-` + 원본 `resolution.md` |
 | 반복 절차 | — | **runbook** (`rules/runbooks/` · 입구가 필요하면 머리말 `entry:`) |
 | 외부 데이터·LLM 프롬프트 등 조건이 있는 의존 | — | **스펙 파일** `docs/specs/<name>.md` |
-| 단순 수정 | — | 없음 |
+| 문서·프로젝트 설정·승인된 경로의 새 단위 시험 | main · 영향 확인과 해당 검사 | 변경 커밋 |
 
 타이브레이크: 여러 기능·외부 소비자·장기 호환에 닿으면 REP→ADR 선행. 한 기능 내부면 FDR design에.
 
@@ -106,6 +106,6 @@ runbook .harness/runbooks/(코어) · rules/runbooks/     trigger 매칭 시 —
 ## 11. 동시 작업 · 핸드오프
 
 - 세션 시작 카드가 base를 origin에서 받는다(ff만 · 갈라짐 · 겹침은 받지 않고 경고). 경고가 있으면 정리한 뒤 시작한다.
-- **기록 하나 = 브랜치 하나 = worktree 하나.** `work.mjs start <ID>` → `.worktrees/<ID>/`, 브랜치 `<type>/<ID>`. main에 제품 코드 직접 커밋 금지(게이트). `rfc/*`는 spike — 코드는 병합되지 않고 기록만 반입. 승격은 `promote`(squash 1커밋). S는 ff 병합, M·L은 PR — `finish`가 PR을 열고(본문은 기록에서) 서버 게이트 `ci.mjs`가 scope·리뷰 판정까지 다시 묻는다. 잔존 브랜치·worktree는 lint ⑮. 절차 `.harness/runbooks/work.md`.
+- **FDR 하나 = 브랜치 하나 = worktree 하나.** `work.mjs start <FDR-ID>` → `.worktrees/<ID>/` · 미병합 상한 `work.max_open`. `finish`는 S에서 ff, M·L에서 PR. 문서 RFC·ADR·HO·PLAN은 main에서 기록별 작성 담당자가 pathspec으로 커밋한다. 승인된 `work.maintenance_tests`의 새 시험은 main 경로를 쓴다. 절차 `.harness/runbooks/work.md`.
 - **제품 경로가 아닌 것**은 docs·rules·mockups·장치 폴더와 코어 기본 루트 파일 · `harness.yaml` `work.root_files`(등재는 ADR · 판정은 base 쪽 값)뿐 — 그 밖은 제품 경로라 main 직접 커밋·scope·⑧에 걸린다. `work.product`(소스 glob · Q8 · 바꾸면 ADR)를 선언한 프로젝트는 그 경로만 제품 경로다. 세부 `.harness/runbooks/work.md` · lint ⑲.
 - 다른 세션·다른 회사 에이전트와는 `docs/handoffs/HO-…/`로만 주고받는다. 차례마다 새 파일, 남의 파일은 고치지 않는다. 상태는 lint ⑪. 절차 `.harness/runbooks/handoff.md`.

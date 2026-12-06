@@ -46,10 +46,19 @@ function allocate(root, k, slug) {
   const base = `${k.prefix}-${today()}-${slug}`;
   const dir = join(root, k.dir);
   mkdirSync(dir, { recursive: true });
-  const taken = new Set(readdirSync(dir).map((f) => f.replace(/\.md$/, '')));
-  let id = base, n = 2;
-  while (taken.has(id)) id = `${base}-${n++}`;
-  return { id, collided: id !== base };
+  const folder = Boolean(k.folder || k.tplDir || k.prefix === 'FDR');
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    const out = join(dir, folder ? id : `${id}.md`);
+    if (existsSync(join(dir, folder ? `${id}.md` : id))) continue;
+    try {
+      if (folder) mkdirSync(out);
+      else writeFileSync(out, '', { flag: 'wx' });
+      return { id, collided: n > 1 };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
 }
 function copyDir(src, out, vars) {
   cpSync(src, out, { recursive: true });
@@ -67,19 +76,19 @@ export function create(root, kind, slug, title, { agent = '(모델 미확인)', 
   }
   const base = k.ref ? target : root;
   const date = localDate();
+  const hy = kind === 'fdr' && existsSync(join(root, 'harness.yaml')) ? readFileSync(join(root, 'harness.yaml'), 'utf8') : '';
+  const prof = profile || ({ S: 'lite', M: 'standard', L: 'full' }[yamlScalar(hy, 'tier') || 'M'] || 'standard');
+  if (kind === 'fdr' && !['lite', 'standard', 'full'].includes(prof)) throw new Error(`--profile은 lite|standard|full: ${prof}`);
   if (k.capability) {
     const out = join(root, k.dir, slug);
     if (existsSync(join(out, 'spec.md'))) throw new Error(`이미 있음: ${out}`);
     mkdirSync(out, { recursive: true });
-    writeFileSync(join(out, 'spec.md'), fill(readFileSync(join(tpl, k.tpl), 'utf8'), { ID: slug, SLUG: slug, TITLE: title, DATE: date, AGENT: agent }));
+    writeFileSync(join(out, 'spec.md'), fill(readFileSync(join(tpl, k.tpl), 'utf8'), { ID: slug, SLUG: slug, TITLE: title, DATE: date, AGENT: agent }), { flag: 'wx' });
     return { id: slug, path: out, collided: false };
   }
   const { id, collided } = allocate(base, k, slug);
   const vars = { ID: id, SLUG: slug, TITLE: title, DATE: date, AGENT: agent, SOURCE: k.source || '' };
   if (kind === 'fdr') {
-    const hy = existsSync(join(root, 'harness.yaml')) ? readFileSync(join(root, 'harness.yaml'), 'utf8') : '';
-    const prof = profile || ({ S: 'lite', M: 'standard', L: 'full' }[yamlScalar(hy, 'tier') || 'M'] || 'standard');
-    if (!['lite', 'standard', 'full'].includes(prof)) throw new Error(`--profile은 lite|standard|full: ${prof}`);
     const out = join(root, k.dir, id);
     if (prof === 'lite') {
       mkdirSync(join(out, 'evidence'), { recursive: true });

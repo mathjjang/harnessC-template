@@ -126,8 +126,10 @@ export function statusData(root) {
 function card(root, d = statusData(root)) {
   const lines = [];
   lines.push(`harnessC ${d.harness || '?'} · tier ${d.tier || '?'} · 규칙 ${d.rules.kb}KB/${d.rules.budgetKb}KB${d.rules.over ? ' ⚠초과' : ''}`);
-  const fdrs = d.activeFdrs;
+  const fdrs = d.activeFdrs.filter((f) => f.status !== 'shipped');
   lines.push(fdrs.length ? `활성 FDR ${fdrs.length}: ` + fdrs.slice(0, 5).map((f) => `${f.id}(${f.status}${f.stage ? ' s' + f.stage : ''})${f.resume ? ' 재개점: ' + f.resume : ''}`).join(' · ') : '활성 FDR 없음');
+  const shipped = d.activeFdrs.length - fdrs.length;
+  if (shipped) lines.push(`shipped ${shipped}건 · 종결 확인`);
   lines.push(queueLine(d));
   lines.push(...d.collab);
   lines.push(...d.mockup);
