@@ -16,20 +16,79 @@ export const nameParts = (s) => normName(s).split(/\s*[·—–]\s*/u).map((x) =
 const specNames = (spec) => new Set([...String(spec).matchAll(/^###\s+Requirement[:：][ \t]*(\S[^\n]*?)\s*$/gm)].flatMap((m) => nameParts(m[1])));
 const headName = (name) => nameParts(name)[0] || normName(name);
 
+/** YAML 머리말과 Markdown의 주석·코드 예문을 제외한 행을 읽는다. */
+function* bodyLines(text) {
+  let inComment = false;
+  let fence = '';
+  let rawBlock = '';
+  const lines = String(text).split(/\r?\n/);
+  if (/^\uFEFF?---[ \t]*$/.test(lines[0])) {
+    const end = lines.findIndex((line, index) => index > 0 && /^(---|\.\.\.)[ \t]*$/.test(line));
+    if (end < 0) return;
+    lines.splice(0, end + 1);
+  }
+  for (const line of lines) {
+    if (fence) {
+      const closing = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1];
+      if (closing?.[0] === fence[0] && closing.length >= fence.length) fence = '';
+      continue;
+    }
+    if (rawBlock) {
+      if (new RegExp(`</${rawBlock}[ \t]*>`, 'i').test(line)) rawBlock = '';
+      continue;
+    }
+    if (!inComment && /^( {4}| {0,3}\t)/.test(line)) continue;
+    const rawOpening = !inComment && line.match(/^ {0,3}<(pre|script|style|textarea)(?=[\s>])/i)?.[1];
+    if (rawOpening) {
+      if (!new RegExp(`</${rawOpening}[ \t]*>`, 'i').test(line)) rawBlock = rawOpening;
+      continue;
+    }
+    const parts = line.split(/(`+|<!--|-->)/);
+    let visible = '';
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (inComment) {
+        if (part === '-->') inComment = false;
+      } else if (part === '<!--') {
+        inComment = true;
+      } else if (/^`+$/.test(part)) {
+        const end = parts.indexOf(part, i + 1);
+        if (end < 0) visible += part;
+        else {
+          visible += parts.slice(i, end + 1).join('');
+          i = end;
+        }
+      } else {
+        visible += part;
+      }
+    }
+    const opening = visible.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (opening && (opening[1][0] === '~' || !opening[2].includes('`'))) {
+      fence = opening[1];
+      continue;
+    }
+    yield visible;
+  }
+}
+
 /** §1 본문 */
-const section1 = (specText) => (String(specText).split(/^## 1\.[^\n]*$/m)[1] || '').split(/^## /m)[0];
+function section1(specText) {
+  const lines = [...bodyLines(specText)];
+  const start = lines.findIndex((line) => /^ {0,3}##[ \t]+1\./.test(line));
+  if (start < 0) return '';
+  const after = lines.slice(start + 1);
+  const end = after.findIndex((line) => /^ {0,3}##[ \t]+/.test(line));
+  return after.slice(0, end < 0 ? undefined : end).join('\n');
+}
 /** §1의 이름 있는 델타 요구 — [{ kind: ADDED|MODIFIED|REMOVED, name }] · 양식의 빈 머리(이름 없음)는 델타가 아니다 */
 export function deltas(specText) {
-  return [...section1(specText).matchAll(/^###\s+(ADDED|MODIFIED|REMOVED)\s+Requirement[:：][ \t]*(\S[^\n]*?)\s*$/gm)].map((m) => ({ kind: m[1], name: m[2] }));
+  return [...section1(specText).matchAll(/^ {0,3}###[ \t]+(ADDED|MODIFIED|REMOVED)[ \t]+Requirement[:：][ \t]*(\S[^\n]*?)[ \t]*$/gm)].map((m) => ({ kind: m[1], name: m[2] }));
 }
 export const hasDelta = (specText) => deltas(specText).length > 0;
-/** 「- 스펙 영향 없음: <사유>」 — 사유 5자 이상 · 코드 블록(```) 밖 줄만(#53 리뷰 P3 — 「.」 한 글자 · 코드 예시 안의 줄이 통과하던 것) */
+/** 「- 스펙 영향 없음: <사유>」 — Markdown 본문에 사유 5자 이상 */
 export function noSpecImpact(text) {
-  let inFence = false;
-  for (const line of String(text).split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
-    if (inFence) continue;
-    const m = line.match(/^\s*-\s*스펙 영향 없음\s*[:：][ \t]*(.*)$/);
+  for (const line of bodyLines(text)) {
+    const m = line.match(/^ {0,3}-[ \t]+스펙 영향 없음[ \t]*[:：][ \t]*(.*)$/);
     if (m && [...m[1].trim()].length >= 5) return true;
   }
   return false;
@@ -39,9 +98,9 @@ export function noSpecImpact(text) {
 export function specMergeProblem(root, dir, id = basename(dir)) {
   const isStd = existsSync(join(dir, 'manifest.yaml'));
   const main = isStd ? rd(join(dir, '01-spec.md')) : rd(join(dir, 'fdr.md'));
-  const all = isStd ? [main, rd(join(dir, '07-close.md')), rd(join(dir, 'manifest.yaml'))].join('\n') : main;
+  const close = isStd ? rd(join(dir, '07-close.md')) : '';
   const ds = deltas(main);
-  if (!ds.length || noSpecImpact(all)) return '';
+  if (!ds.length || noSpecImpact(main) || noSpecImpact(close)) return '';
   const head = isStd ? rd(join(dir, 'manifest.yaml')) : ((main.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '');
   const cap = yamlScalar(head, 'capability').replace(/^["']|["']$/g, '').replace(/^(null|~)$/, '');
   const spec = cap ? rd(join(root, 'docs', 'specs', cap, 'spec.md')) : '';
@@ -58,8 +117,8 @@ export function specMergeWarning(root, dir, id = basename(dir)) {
   if (specMergeProblem(root, dir, id)) return '';
   const isStd = existsSync(join(dir, 'manifest.yaml'));
   const main = isStd ? rd(join(dir, '01-spec.md')) : rd(join(dir, 'fdr.md'));
-  const all = isStd ? [main, rd(join(dir, '07-close.md')), rd(join(dir, 'manifest.yaml'))].join('\n') : main;
-  const ds = deltas(main); if (!ds.length || noSpecImpact(all)) return '';
+  const close = isStd ? rd(join(dir, '07-close.md')) : '';
+  const ds = deltas(main); if (!ds.length || noSpecImpact(main) || noSpecImpact(close)) return '';
   const head = isStd ? rd(join(dir, 'manifest.yaml')) : ((main.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '');
   const cap = yamlScalar(head, 'capability').replace(/^["']|["']$/g, '').replace(/^(null|~)$/, '');
   const spec = rd(join(root, 'docs', 'specs', cap, 'spec.md'));

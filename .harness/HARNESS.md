@@ -50,7 +50,7 @@ runbook .harness/runbooks/(코어) · rules/runbooks/     trigger 매칭 시 —
 | full (L) | + ui-flow · prototype(design 뒤 · impl 앞) · e2e · audit | 폴더 11단계 |
 
 - `manifest.yaml`(lite는 `fdr.md` 머리말)이 상태 정본. 상태: `draft → in-progress → shipped → closed` (`abandoned` 사유 필수).
-- **shipped** = 구현이 main에 있고 사람 대기만 남음. **closed** = `01-spec` 델타가 `docs/specs/`에 병합됨. 병합 없이 closed 불가(lint ⑩).
+- **shipped** = main 병합 뒤 종결 대기. **closed** = 스펙 반영 또는 영향 없음 사유와 RUN을 확인함(lint ⑩).
 - `gate_mode: fast | standard | strict`. fast는 AC 출처가 승인된 REQ/FDR(또는 Concluded RFC)이고 새 정책 0건일 때만. 새 PG가 생기면 standard로.
 - `risk: low | medium | high`. 보안·스키마·공개 API·저장 형식·결제에 닿으면 high.
 - `scope: [glob]` — 이 FDR이 고치는 제품 경로. 커밋 게이트가 그 밖을 거부하고 lint ⑭가 활성 FDR 간 겹침을 알린다. 공유 변경은 별도 lite FDR로 먼저 병합.
