@@ -11,10 +11,12 @@ import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에
 import { git as runGit, gitPaths } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { declaredProductMatcher } from './check-branch-record.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : join(HERE, '..', '..');
 const TEMP_RE = /^(\.?tmp[-_.]?|probe-|sweep-|watch-|scratch)|(\.log|\.bak|~|-test\d+\.[a-z]+)$/i;
+const GENERATED_TEMP_RE = /(^\.(tmp|scratch)|(\.log|\.bak|~)$)/i;
 const ALLOWED_DIR_RE = /(^|\/)(\.scratch|evidence|_assets|node_modules|\.git)(\/|$)/;
 const args = process.argv.slice(2);
 const has = (f) => args.includes(f);
@@ -22,13 +24,18 @@ const val = (f) => (has(f) ? args[args.indexOf(f) + 1] : undefined);
 
 function baseline(root) { const p = join(root, '.harness', 'clutter-baseline.json'); if (!existsSync(p)) return new Set(); try { return new Set(JSON.parse(readFileSync(p, 'utf8')).items || []); } catch { return new Set(); } }
 function scratchDir(root) { const hy = existsSync(join(root, 'harness.yaml')) ? readFileSync(join(root, 'harness.yaml'), 'utf8') : ''; return (hy.match(/^scratch:[\s\S]*?dir:\s*(\S+)/m) || [])[1] || '.scratch'; }
-export function isClutter(relPosix) { if (ALLOWED_DIR_RE.test(relPosix)) return false; return TEMP_RE.test(basename(relPosix)); }
+export function isTemporaryName(name, productPath = false) {
+  return (productPath ? GENERATED_TEMP_RE : TEMP_RE).test(name);
+}
+export function isClutter(relPosix, product = null) { if (ALLOWED_DIR_RE.test(relPosix)) return false; return isTemporaryName(basename(relPosix), product?.(relPosix)); }
 
 export function scan(root) {
   const base = baseline(root);
+  const config = join(root, 'harness.yaml');
+  const product = declaredProductMatcher(existsSync(config) ? readFileSync(config, 'utf8') : '');
   const items = [];
-  for (const e of readdirSync(root, { withFileTypes: true })) { if (['.git', 'node_modules'].includes(e.name)) continue; if (TEMP_RE.test(e.name) && !/^\.scratch$/.test(e.name)) items.push({ path: e.name, where: 'root', known: base.has(e.name) }); }
-  for (const rel of ['scripts', '.harness/scripts']) { const sd = join(root, rel); if (existsSync(sd)) for (const f of readdirSync(sd)) if (TEMP_RE.test(f)) items.push({ path: `${rel}/${f}`, where: 'scripts', known: base.has(`${rel}/${f}`) }); }
+  for (const e of readdirSync(root, { withFileTypes: true })) { if (['.git', 'node_modules'].includes(e.name)) continue; if (isClutter(e.name, product)) items.push({ path: e.name, where: 'root', known: base.has(e.name) }); }
+  for (const rel of ['scripts', '.harness/scripts']) { const sd = join(root, rel); if (existsSync(sd)) for (const f of readdirSync(sd)) if (isClutter(`${rel}/${f}`, product)) items.push({ path: `${rel}/${f}`, where: 'scripts', known: base.has(`${rel}/${f}`) }); }
   const sc = join(root, scratchDir(root));
   let old = 0, total = 0;
   if (existsSync(sc)) for (const f of readdirSync(sc)) { if (f === 'README.md') continue; total++; const age = (Date.now() - statSync(join(sc, f)).mtimeMs) / 86400000; if (age > 14) old++; }
@@ -47,7 +54,9 @@ if (has('--self-test')) {
   const r = scan(tmp); rmSync(tmp, { recursive: true, force: true });
   const names = r.items.map((i) => `${i.path}:${i.known ? 'known' : 'new'}`).sort().join(',');
   const want = '.harness/scripts/probe-d.mjs:new,.tmp-a.log:known,probe-b.mjs:new,scripts/sweep-c.mjs:new';
-  const okStaged = isClutter('src/.tmp-x.mjs') && !isClutter('docs/f/evidence/run.log') && !isClutter('.scratch/a.log') && !isClutter('src/ok.ts');
+  const product = declaredProductMatcher('work:\n  product: [src/**]\n');
+  const okStaged = isClutter('src/.tmp-x.mjs') && !isClutter('docs/f/evidence/run.log') && !isClutter('.scratch/a.log') && !isClutter('src/ok.ts')
+    && !isClutter('src/probe-sensor.ts', product) && isClutter('src/probe-output.log', product) && isClutter('probe-runtime.ts', product);
   const ok = names === want && okStaged && r.scratch.total === 1;
   console.log(ok ? 'self-test OK (루트·scripts 검출 · baseline 구분 · 허용 구역 제외)' : `self-test FAIL ${names} staged=${okStaged} scratch=${JSON.stringify(r.scratch)}`);
   process.exit(ok ? 0 : 1);
@@ -80,7 +89,9 @@ if (has('--gc')) {
 let staged = [];
 try { staged = gitPaths(ROOT, ['diff', '--cached', '--name-only', '--diff-filter=A']);   /* -z(O57) */ } catch { /* */ }
 const base = baseline(ROOT);
-const bad = staged.filter((p) => !base.has(p) && (isClutter(p) || (!p.includes('/') && TEMP_RE.test(p))));
+const hy = join(ROOT, 'harness.yaml');
+const product = declaredProductMatcher(existsSync(hy) ? readFileSync(hy, 'utf8') : '');
+const bad = staged.filter((p) => !base.has(p) && isClutter(p, product));
 if (bad.length) { console.log('[check-clutter] 임시 파일을 커밋하지 않는다 — ' + scratchDir(ROOT) + '/ 또는 evidence/ 로: ' + bad.join(', ')); process.exit(1); }
 const r = scan(ROOT); const fresh = r.items.filter((i) => !i.known);
 if (fresh.length) console.log(`[check-clutter] (경고) 미추적 잡동사니 ${fresh.length}건: ${fresh.slice(0, 5).map((i) => i.path).join(', ')}${fresh.length > 5 ? ' …' : ''} → node .harness/scripts/check-clutter.mjs --archive --apply`);

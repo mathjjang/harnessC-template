@@ -16,10 +16,10 @@
 3. "통과"는 근거를 확인한 뒤에만. 빌드는 로그가 아니라 산출물로 묻는다.
 4. 기록은 원인만. 과정 서사와 코드에 이미 있는 내용을 되풀이하지 않는다.
 
-## Git — 기록 하나 = 브랜치 하나 = worktree 하나 (`.harness/runbooks/work.md`)
+## Git — FDR 하나 = 브랜치 하나 = worktree 하나 (`.harness/runbooks/work.md`)
 
-- 파일을 고치는 작업은 `node .harness/scripts/work.mjs start <ID>`가 연 `.worktrees/<ID>/`에서. `main`에 제품 코드를 직접 커밋하지 않는다(게이트). 브랜치는 직접 만들지 않는다.
-- 끝나면 `work.mjs finish <ID>` — rfc는 기록만 반입, fdr은 게이트 후 병합. 잔존 브랜치·worktree는 `gc`.
+- 제품 변경은 `node .harness/scripts/work.mjs start <FDR-ID>`로 격리하고 `finish`로 병합한다. 문서 RFC·ADR·HO·PLAN은 `main`, RFC 실험은 `.scratch/`의 격리 사본. 새 작업 브랜치는 생성기가 연다(REP는 HARNESS §9).
+- 한 기록에는 작성 담당자 한 명. 공유 checkout에서 커밋·동기화는 순차로, 자기 파일만 pathspec으로 커밋한다. 권고만 남은 리뷰는 BL로 넘겨 병합한다.
 - 커밋은 pathspec(`git commit -m "..." -- <경로>`), 메시지는 원인·결과만, `Co-Authored-By:`는 실행 환경의 모델. force-push·히스토리 재작성 금지. 셸 검색의 `.worktrees/` 제외는 훅이 붙인다.
 
 ## 파일

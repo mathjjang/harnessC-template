@@ -1,11 +1,11 @@
 ---
 id: RB-work
-trigger: 파일을 고치는 작업을 시작할 때(FDR 구현·RFC spike·PLAN 통합), 끝낼 때, spike를 FDR로 승격할 때, 여러 세션·여러 사람이 같은 소스를 건드릴 때
+trigger: FDR을 착수·종결하거나, RFC·ADR 등 기록을 작성하거나, 여러 세션이 공유 checkout을 사용할 때
 evidence: docs/<자리>/<ID>/evidence/
 pack: 코어
 ---
 
-# 동시 작업 — 기록 하나 = 브랜치 하나 = worktree 하나
+# 동시 작업 — 문서는 main, FDR은 worktree
 
 > 여러 사람·여러 에이전트가 한 작업 트리를 같이 쓰면 남의 브랜치에 커밋하거나, 미커밋 변경이 섞이거나, 남의 검증 실패에 묶인다. 그래서 처음부터 작업마다 격리한다. 따로 선언하거나 점유 대장을 두지 않는다 — 브랜치 이름이 곧 기록이고, 점유 범위는 FDR 자신의 `scope:`다.
 
@@ -14,10 +14,18 @@ pack: 코어
 ```
 <repo>/                 본 트리 — 항상 main. 에이전트는 읽기·병합만
 <repo>/.worktrees/<ID>/ 기록별 worktree (gitignore · rg·VS Code·Claude Grep에 안 잡힘 · 셸 grep -r/find는 guard-search 훅이 제외를 붙임 · tsc·eslint·prettier ignore는 start가 등재)
-브랜치 <type>/<ID>       fdr/FDR-… · rfc/RFC-… · plan/PLAN-… · ho/HO-… (이름은 ID에서 — 직접 만들지 않는다)
+브랜치 fdr/<FDR-ID>     기존 rfc/·plan/·ho/ 브랜치는 기존 경로로 정리
 ```
 
 `harness.yaml work:` — `product`(소스 위치 glob — 선언하면 이 경로만 제품 경로이고 나머지는 main에 바로 커밋 · 설정 질문 Q8 · 바꾸면 ADR · HARNESS §11) · `dir`(기본 `.worktrees`) · `base`(`main`) · `merge`(`ff` S티어 / `pr` M·L) · `link`(gitignore된 로컬 재료, 예 `.env.local`) · `setup`(worktree 생성 후 1회 명령, 예 `pnpm install`) · `root_files`(제품 경로가 아닌 루트 파일 추가 — 파일 이름만, 등재는 ADR · HARNESS §11). 해석은 pre-commit·ci·lint와 같고(check-branch-record parseWork), 읽지 못한 줄(블록 스칼라 `|` `>`·같은 키 두 번 포함)은 lint ⑲가 알리고 work.mjs는 멈춘다 — 값은 한 줄로 쓴다.
+
+## 문서와 로컬 설정
+
+- RFC·ADR·HO·PLAN·큐는 main에 작성하고 커밋한다. 기록 ID마다 작성 담당자 한 명을 둔다.
+- 공유 checkout의 staging·커밋·동기화는 순차로 실행한다. `git add -- <내 경로>` 후 `git commit -m "…" -- <내 경로>`로 커밋한다. 공용 정본 파일과 생성 인덱스도 한 담당자가 갱신한다. 다른 FDR의 scope 겹침은 main에서 경고로 표시한다.
+- 별도 checkout의 푸시가 거부되면 fetch 후 두 커밋을 확인해 병합한다. 미커밋 파일이나 같은 파일이 겹치면 그 파일의 담당자가 충돌을 해결한다.
+- `.env.local`과 편집기 설정은 프로젝트 경로에서 사용한다. 개인 재료는 gitignore, 로그·백업은 `.scratch/`나 evidence에 둔다. `work.product` 안의 `probe-*.ts` 같은 파일에는 제품 scope와 리뷰를 적용한다.
+- `work.maintenance_tests`에 커밋되어 있는 테스트 glob에 해당하는 **새 단위 시험**은 main에서 추가할 수 있다. 해당 시험을 실행하고 근거를 커밋에 적는다. 기존 시험 수정·삭제와 제품 기능 변경은 FDR에서 한다.
 
 ## 1. FDR 구현
 
@@ -31,6 +39,7 @@ node .harness/scripts/work.mjs finish FDR-…                   # (본 트리에
 - **구현 전에 설계 검토를 받을 때**(standard·full FDR의 `current_stage`가 spec·design·ui-flow·prototype)는 `finish`가 거부한다 — finish는 기록을 shipped로 올린다. `merge: pr`이면 `node .harness/scripts/work.mjs finish FDR-… --draft`로 상태를 두고 push + 초안 PR을 연다. 검토 뒤 같은 브랜치에서 구현을 이어 가고, 끝나면 `--draft` 없이 finish한다.
 - **착수 = 원격 점유**(ADR-261119-start-remote-claim): 원격이 있으면 `start`가 `origin`에 그 브랜치가 있는지 보고, 없으면 만들자마자 push한다. 이미 있으면 「다른 곳에서 착수」로 멈춘다 — 그 담당과 맞춘 뒤 `--takeover`(origin 브랜치를 그대로 받는다). 로컬과 원격이 갈라져 있으면 어느 쪽도 덮어쓰지 않고 사람이 정한다. 오프라인·혼자 쓰는 저장소는 `--no-claim`. 구현 커밋은 쌓아 두지 말고 그때그때 push한다.
 - `scope:`가 비어 있으면 제품 경로 커밋이 거부된다 — 먼저 선언한다. 활성 FDR끼리 겹치면 lint ⑭가 알린다.
+- `work.max_open` 기본 5(양의 정수)는 같은 로컬 Git 저장소의 미병합 FDR worktree 한도다. 리뷰 대기와 브랜치 생성 직후도 포함한다. 상한은 새 착수만 막고 기존 구현·검증·종결을 허용한다.
 - 두 FDR이 같은 파일을 고쳐야 하면: **공유 변경을 작은 lite FDR로 먼저 main에 병합**하고 둘 다 `git rebase main`. "선점 후 대기"가 아니라 "공유분을 먼저 끝낸다".
 - **제품 변경은 이미 병합됐는데 기록 커밋이 lint ⑭로 막히면**(다른 세션의 열린 FDR과 scope 겹침 — 제품 저장소가 따로면 그쪽 PR이 먼저 병합된 경우) 공유분 lite FDR이 아니라 내 FDR을 종결 단계로 올린다. ⑭는 `shipped`·`closed`를 보지 않는다(이미 main에 있어 동시 편집 위험이 없다) — ADR-261113-scope-overlap-after-merge.
   1. 본 트리에 미커밋 기록이 있으면 `.worktrees/<ID>/`로 옮긴다(복사 → 같음 확인 → 본 트리에서 삭제). 본 트리에 in-progress manifest가 남으면 본 트리 lint가 계속 막힌다. **ADR은 옮기지 않는다** — FDR 브랜치에서는 다른 기록이라 거부된다. 본 트리 main에 따로 커밋한다.
@@ -41,24 +50,14 @@ node .harness/scripts/work.mjs finish FDR-…                   # (본 트리에
 - `finish`는 브랜치가 이미 main을 품으면(merge로 받았거나 최신) rebase하지 않는다. 브랜치에 병합 커밋이 있으면 main이 더 나아갔어도 rebase 대신 **merge로 받는다** — 푸시된 · 쌓은 브랜치는 merge로 base를 받는다는 규칙과 맞고, 커밋 해시(판정 기준)가 그대로다. 병합 커밋 없는 브랜치만 예전처럼 rebase. merge 충돌도 그 worktree에서 `git merge main`으로 풀고 커밋한 뒤 다시 `finish`.
 - dev 서버·E2E는 자기 worktree에서 자기 포트로(프로젝트 런북). 실기기·단일 DB 같은 직렬 자원은 `rules/human-only.yaml` 옆에 등록하고 사용 중 표시.
 
-## 2. Spike (RFC)
+## 2. RFC 실험과 기존 작업 정리
 
-```bash
-node .harness/scripts/new-doc.mjs rfc <slug> "<질문>"         # 타임박스·질문 두 줄
-node .harness/scripts/work.mjs start RFC-…                    # rfc/RFC-… — 제품 트리를 바로 고쳐 본다. ADR·FDR·AC·스펙 없음
-…실험·커밋…  결론을 rfc.md §3에: 처분 = 삭제 | 증거 보존 | 승격
-node .harness/scripts/work.mjs promote RFC-… <fdr-slug> "<제목>"   # (승격) FDR 생성 → main에서 fdr 브랜치 → spike를 squash 1커밋으로 재기반
-node .harness/scripts/work.mjs finish RFC-…                   # 기록 폴더(rfc.md·evidence)만 main에 반입. spike 코드는 병합되지 않는다
-```
-
-- `rfc/*`는 main에 병합되지 않는다 — spike 코드는 결론의 증거이지 제품이 아니다. spike를 그대로 병합하면 검증 안 된 코드가 대량으로 들어오므로, 필요한 부분만 `promote`로 기능 기록에 옮긴다.
-- 승격 FDR은 보통 FDR이다 — 스펙 델타·테스트가 붙어야 병합된다. spike에서 돌린 실측은 FDR 브랜치에서 **다시 돌려** `evidence/runs/`에 둘 때만 RUN이다. AC 출처가 Concluded RFC이고 risk low면 `gate_mode: fast`.
-- 트리와 무관한 벤치·프로토콜 실측은 `docs/research/RFC-…/evidence/spike/`에(기록과 같이 다닌다).
-- 순서: 보통 `finish RFC`(기록 반입) → `promote`. promote가 먼저여도 된다(RFC 폴더 변경은 squash에서 제외된다).
+- RFC 본문은 main에 작성한다. 소스를 수정할 실험은 `.scratch/`에 고유한 임시 사본을 만들고, 결과 원문은 `docs/research/RFC-…/evidence/spike/`에 보존한다. 제품에 쓸 변경은 FDR worktree로 가져와 해당 커밋에서 다시 검증한다.
+- 기존 RFC worktree는 `finish RFC-…`로 기록을 반입하거나 `promote RFC-…`로 제품 변경을 FDR로 옮길 수 있다. 이미 열린 문서 worktree도 기존 `finish`를 사용한다.
 
 ## 3. 큰 요청 (PLAN)
 
-`plan/PLAN-…`이 통합 브랜치다. PLAN을 main으로 올리는 PR에서 CI는 PLAN 자체의 판정을 묻지 않고, 그 PR로 들어오는 FDR마다 그 기록의 판정을 본다(판정 뒤 제품 코드 ⑧은 각 FDR이 plan에 병합될 때 이미 물었다). 기록·문서만 바꾸는 일은 plan 브랜치가 아니라 main에 바로 커밋한다(제품 경로가 아니다). FDR 브랜치는 `work.mjs start FDR-… --base plan/PLAN-…`으로 거기서 갈라지고 finish가 거기로 ff 병합한다. 마지막에 PLAN을 finish하면 main으로 한 번 간다.
+PLAN은 main에 작업 순서와 담당자를 기록한다. 공용 파일 변경을 먼저 병합하고 독립적으로 검증할 수 있는 FDR부터 연다. 기존 통합 브랜치는 기존 종결 경로를 쓸 수 있다.
 
 ## 4. 여러 사람
 

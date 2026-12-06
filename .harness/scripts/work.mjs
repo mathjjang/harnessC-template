@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// work.mjs — 기록 하나 = 브랜치 하나 = worktree 하나.
+// work.mjs — FDR 하나 = 브랜치 하나 = worktree 하나.
 //
-//   start   <ID> [--base <ref>]            기록(docs/<자리>/<ID> — lib/records.mjs)이 있어야 한다. 브랜치 <type>/<ID> + .worktrees/<ID> 생성, 로컬 재료 링크, setup 실행
+//   start   <FDR-ID> [--base <ref>]        미병합 worktree 상한을 확인하고 fdr/<ID> + .worktrees/<ID> 생성, 로컬 재료 링크, setup 실행
 //           [--takeover] [--no-claim]      원격(origin)이 있으면 착수 = 원격 점유: origin에 그 브랜치가 이미 있으면 멈추고(다른 곳에서 착수 — 이어받기는 --takeover · origin 브랜치를 그대로 받는다),
 //                                          없으면 만들자마자 push한다(두 곳이 동시에 눌러도 늦은 쪽 push가 거부된다). --no-claim은 원격을 보지도 올리지도 않는다(오프라인 · 혼자 쓰는 저장소)
 //   finish  <ID>                           worktree가 깨끗하면: rfc·ho·mtg → 기록 폴더만 main에 반입(코드는 병합 안 함) · fdr·plan → 게이트 통과 후 ff 병합(work.merge=ff) 또는 PR 안내(pr). 그 뒤 worktree·브랜치 제거
@@ -16,13 +16,13 @@
 // 자리: harness.yaml work: { dir: .worktrees, base: main, merge: ff|pr, link: [.env.local …], setup: "pnpm install" }
 // 브랜치 이름은 ID에서 나온다 — 따로 선언하지 않는다. main에는 제품 코드를 직접 커밋하지 않는다(check-branch-record).
 // --self-test: 임시 git 저장소에서 start→finish(rfc 기록만 반입)→promote(squash)→finish(ff)→gc 를 끝까지 돈다.
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, linkSync, symlinkSync, appendFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync, linkSync, symlinkSync, appendFileSync } from 'node:fs';
 import { localDate } from './lib/dates.mjs';   // 날짜는 로컬로 한 곳에서(실증 O53)
 import { dirname, join, resolve, relative, basename, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RECORD_DIRS, recordDir, recordRel, ownerOf, withOwner } from './lib/records.mjs';
 import { LOCAL_INDEXES, TRACKED_INDEXES } from './lib/generated-index.mjs';
-import { reviewProblems, commitHistory, highSignoffOfYaml } from './ci.mjs';   // ff 병합 전 리뷰 조건 — PR 모드의 CI와 같은 판정(⑦·⑧)
+import { reviewProblems, commitHistory, highSignoffOfYaml, roundCapFromOfYaml } from './ci.mjs';   // ff 병합 전 리뷰 조건 — PR 모드의 CI와 같은 판정(⑦·⑧)
 import { parseWork, nonProductOfYaml } from './check-branch-record.mjs';
 import { findMissing } from './check-session-log.mjs';   // finish의 session-log 보고 — Stop 훅과 같은 판정(훅 없는 런타임도 받는다)
 import { specMergeProblem, specMergeWarning, enforceFromOf, beforeEnforce } from './lib/spec-merge.mjs';   // O72 — shipped 전 스펙 병합(lint ⑩과 같은 판정)
@@ -43,7 +43,7 @@ export function config(root) {
   if (w.errors.length) throw new Error(`harness.yaml work 절을 읽지 못했다 — 고친 뒤 다시(lint ⑲):\n- ${w.errors.join('\n- ')}`);
   const v = (k, d) => (Object.prototype.hasOwnProperty.call(w.values, k) ? w.values[k] : d);
   // base · dir은 git 인자 · 경로가 된다 — 브랜치 · 폴더 이름 꼴만(인자 주입 · 메타 문자 · 상위 폴더 거부 — lib/run.mjs)
-  return { dir: assertDir(v('dir', '.worktrees'), 'harness.yaml work.dir'), base: assertRef(v('base', 'main'), 'harness.yaml work.base'), merge: v('merge', 'ff'), link: w.lists.link || [], setup: v('setup', '') };
+  return { dir: assertDir(v('dir', '.worktrees'), 'harness.yaml work.dir'), base: assertRef(v('base', 'main'), 'harness.yaml work.base'), merge: v('merge', 'ff'), link: w.lists.link || [], setup: v('setup', ''), maxOpen: Number(v('max_open', '5')) };
 }
 export const branchOf = (id) => `${id.split('-')[0].toLowerCase()}/${id}`;
 export function record(root, id) {
@@ -152,16 +152,36 @@ export function ensureToolIgnores(root, dir) {
   return changed;
 }
 
-export function start(root, id, { base, claim = true, takeover = false } = {}) {
+export function start(root, id, options = {}) {
   const r = record(root, id);
   if (!r) throw new Error(`기록이 없다: ${recordRel(id)} — 먼저 node .harness/scripts/new-doc.mjs로 만든다`);
+  if (r.type !== 'FDR') throw new Error(`${id}: 새 worktree는 FDR만 연다 — 기록은 main, RFC 실험은 .scratch/ 격리 사본에서 진행한다`);
   if (r.closed) throw new Error(`${id}는 ${r.status} — 닫힌 기록은 열지 않는다`);
-  const c = config(root);
+  return openWorktree(root, id, config(root), options);
+}
+
+function outstandingWorktrees(root, base, merged) {
+  const refs = git(root, ['worktree', 'list', '--porcelain', '-z'], { raw: true }).split('\0');
+  return refs.filter((line) => line.startsWith('branch refs/heads/fdr/')).map((line) => line.slice('branch refs/heads/'.length))
+    .filter((branch) => {
+      const state = record(root, branch.slice('fdr/'.length));
+      return !state?.closed && !merged.has(branch) && !(state?.status === 'shipped' && isAncestor(root, branch, base));
+    });
+}
+
+function openWorktree(root, id, c, { base, claim = true, takeover = false } = {}) {
+  const worktreeBase = assertRef(base || c.base, 'start --base');
+  const wt = join(root, c.dir, id);
+  if (existsSync(wt)) throw new Error(`이미 열려 있다: ${relative(root, wt)}`);
+  const merged = c.merge === 'pr' ? mergedPrBranches(root) : new Set();
+  const checkCapacity = () => {
+    const open = outstandingWorktrees(root, c.base, merged);
+    if (open.length >= c.maxOpen) throw new Error(`미병합 FDR ${open.length}개 / 상한 ${c.maxOpen}개 — 먼저 finish하거나 보류한다: ${open.join(', ')}`);
+  };
+  if (id.startsWith('FDR-')) checkCapacity();
   ensureIgnored(root, c.dir);
   const ign = ensureToolIgnores(root, c.dir);
   if (ign.length) { try { git(root, ['add', '--', ...ign]); git(root, ['commit', '-q', '-m', `${c.dir}/ 를 빌드 도구 ignore에 등재 (work.mjs: ${ign.join(', ')})`, '--', ...ign], { env: { HARNESS_WORK_FINISH: '1' }, quiet: true }); } catch { /* 작업 트리 변경으로 남긴다 */ } }
-  const wt = join(root, c.dir, id);
-  if (existsSync(wt)) throw new Error(`이미 열려 있다: ${relative(root, wt)}`);
   const branch = branchOf(id);
   // 착수 = 원격 점유 — 「기록 = 브랜치」는 push 전에는 이 PC 안에서만 참이다. 다른 PC·다른 사람이 같은 기록을 따로 구현하지 않게 원격을 보고, 올린다
   const remote = claim ? remoteClaim(root, branch) : null;
@@ -176,10 +196,19 @@ export function start(root, id, { base, claim = true, takeover = false } = {}) {
       throw new Error(`${id}는 이미 다른 곳에서 착수했다 — origin/${branch} ${remote.slice(0, 7)}${who ? ` (${who})` : ''}. 그 담당과 맞춘 뒤 이어받으려면 --takeover (origin 브랜치를 그대로 받아 연다)`);
     }
   }
-  mkdirSync(join(root, c.dir), { recursive: true });
-  if (had) git(root, ['worktree', 'add', wt, branch], { quiet: true });
-  else if (remote) git(root, ['worktree', 'add', '-b', branch, wt, `origin/${branch}`], { quiet: true });   // 이어받기 — origin 브랜치에서
-  else git(root, ['worktree', 'add', '-b', branch, wt, assertRef(base || c.base, 'start --base')], { quiet: true });
+  const lock = resolve(root, git(root, ['rev-parse', '--git-common-dir']), 'harness-start.lock');
+  try { mkdirSync(lock); } catch (error) {
+    if (error.code === 'EEXIST') throw new Error('다른 worktree 착수를 처리 중이다 — 작업 목록을 확인하고 다시 시도한다');
+    throw error;
+  }
+  try {
+    if (id.startsWith('FDR-')) checkCapacity();
+    mkdirSync(join(root, c.dir), { recursive: true });
+    if (had) git(root, ['worktree', 'add', wt, branch], { quiet: true });
+    else git(root, ['worktree', 'add', '-b', branch, wt, remote ? `origin/${branch}` : worktreeBase], { quiet: true });
+  } finally {
+    rmdirSync(lock);
+  }
   let claimed = remote ? 'remote' : 'none';
   if (remote === '') {   // 원격은 있는데 그 브랜치는 없다 — 지금 올려 점유한다
     try { git(root, ['push', '-q', '-u', 'origin', branch], { quiet: true }); claimed = 'pushed'; }
@@ -263,7 +292,7 @@ export function baseNp(wt, base) {
 export function reviewGuard(wt, id, base) {
   const h = commitHistory(wt, [`${base}..HEAD`]); if (!h.commits) throw new Error(`${id} 커밋 이력을 읽지 못했다(${base}..HEAD)`);   // 브랜치·scope는 pre-commit이 커밋마다 봤다 — 여기서는 리뷰 판정만(변경 파일 목록이 필요 없다)
   let by = ''; try { by = git(wt, ['show', `${base}:harness.yaml`], { raw: true }); } catch { /* 코어 기본 */ }
-  const rv = reviewProblems(wt, { head: branchOf(id), ...h, np: baseNp(wt, base), highSignoff: highSignoffOfYaml(by) });
+  const rv = reviewProblems(wt, { head: branchOf(id), ...h, np: baseNp(wt, base), highSignoff: highSignoffOfYaml(by), roundCapFrom: roundCapFromOfYaml(by) });
   if (rv.length) throw new Error(`${id} 병합 불가 — 리뷰 조건을 못 채웠다(리뷰어는 다른 세션 또는 risk low·medium의 리뷰 서브에이전트):\n- ${rv.join('\n- ')}`);
 }
 
@@ -521,7 +550,8 @@ if (process.argv.includes('--self-test')) {
   g('init -q -b main'); g('config user.email t@t'); g('config user.name t'); g('config core.autocrlf false'); g('add -A'); g('commit -q -m init');
   const fails = [];
   try {
-    const w = start(tmp, 'RFC-260101-spike');
+    try { start(tmp, 'RFC-260101-spike'); fails.push('문서 RFC에 새 worktree 착수'); } catch (error) { if (!/FDR만/.test(error.message)) throw error; }
+    const w = openWorktree(tmp, 'RFC-260101-spike', config(tmp));
     if (!existsSync(join(w.path, '.git')) || w.branch !== 'rfc/RFC-260101-spike') fails.push('start: worktree/브랜치');
     if (!existsSync(join(w.path, '.env.local'))) fails.push('start: 로컬 재료 링크');
     if (!/\.worktrees\//.test(rd(join(tmp, '.gitignore')))) fails.push('start: gitignore');
@@ -536,6 +566,14 @@ if (process.argv.includes('--self-test')) {
     if (!/source_rfc: RFC-260101-spike/.test(rd(join(p.path, FDR_DIR, p.fdr, 'fdr.md')))) fails.push('promote: source_rfc');
     if (!existsSync(join(tmp, FDR_DIR, p.fdr))) fails.push('promote: FDR 자리(docs/features) 아님');
     if (g('log --oneline main..HEAD', p.path).split('\n').length !== 1) fails.push('promote: squash 1커밋 아님');
+    { const hy = join(tmp, 'harness.yaml'); const original = rd(hy);
+      const queued = 'FDR-260101-limit'; const dir = join(tmp, FDR_DIR, queued);
+      mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'fdr.md'), '---\nstatus: draft\n---\n');
+      writeFileSync(hy, original + '  max_open: 1\n');
+      try { start(tmp, queued, { claim: false }); fails.push('미병합 WIP 상한 초과 착수'); } catch (error) { if (!/상한 1개/.test(error.message)) throw error; }
+      if (existsSync(join(tmp, '.worktrees', queued)) || branchExists(tmp, branchOf(queued))) fails.push('상한 거부가 Git 작업을 남김');
+      writeFileSync(hy, original); rmSync(dir, { recursive: true, force: true });
+    }
     const f1 = finish(tmp, 'RFC-260101-spike', { gates: false });
     if (!(f1.notes || []).some((x) => /세션 로그 미기록: docs\/research\/RFC-260101-spike/.test(x))) fails.push('finish: 세션 로그 없는 기록을 보고하지 않음(R11) ' + JSON.stringify(f1.notes));
     if (f1.merged !== 'records-only' || existsSync(join(tmp, 'src', 'spike.ts')) || !/Concluded/.test(rd(join(tmp, RFC_DIR, 'RFC-260101-spike', 'rfc.md')))) fails.push(`finish(rfc): 기록만 반입이어야 함 (${f1.merged})`);
@@ -809,7 +847,7 @@ if (process.argv.includes('--self-test')) {
     const w6 = start(tmp, f6.id, { claim: false }); if (w6.claimed !== 'none' || onBare(`fdr/${f6.id}`)) fails.push('--no-claim: 원격에 올림');
     g(`worktree remove --force "${w6.path}"`); g(`branch -D "fdr/${f6.id}"`);
     const r7 = create(tmp, 'rfc', 'claim-rfc', '점유 지움', { agent: 't' }); g('add -A'); g('commit -q -m r7');
-    const w7 = start(tmp, r7.id); if (w7.claimed !== 'pushed' || !onBare(`rfc/${r7.id}`)) fails.push('claim(rfc): 원격에 올리지 않음');
+    const w7 = openWorktree(tmp, r7.id, config(tmp)); if (w7.claimed !== 'pushed' || !onBare(`rfc/${r7.id}`)) fails.push('claim(rfc): 원격에 올리지 않음');
     finish(tmp, r7.id, { gates: false }); if (onBare(`rfc/${r7.id}`)) fails.push('finish(기록만 반입): 원격 점유 브랜치가 남음');
     g('remote set-url origin "' + join(tmp, '..', '.work-selftest-nowhere.git') + '"');   // 닿지 못하는 원격 — 모르는 채 시작하지 않는다
     const f8 = create(tmp, 'fdr', 'claim-down', '원격 끊김', { agent: 't', profile: 'lite' }); g('add -A'); g('commit -q -m f8');

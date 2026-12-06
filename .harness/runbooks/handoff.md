@@ -36,7 +36,7 @@ docs/handoffs/HO-<YYMMDD>-<slug>/
 
 1. `AGENTS.md`와 `rules/product.md`를 읽는다(Claude·Gemini는 자동).
 2. `request.md` 상태를 `taken`, 맡은 쪽에 `<에이전트(모델)> · 날짜`.
-3. 기준 커밋을 확인한다. `git diff <기준> HEAD --stat`이 `docs/handoffs/HO-…`뿐이면 **이 작업 트리에서 그대로 본다**. 코드·규칙이 달라졌을 때만 `git worktree add --detach .scratch/<HO-ID> <기준>`을 만들고, 응답을 마치면 `git worktree remove .scratch/<HO-ID>`로 지운다(저장소 전체 사본이라 무겁다).
+3. 기준 커밋을 확인한다. 코드와 규칙이 같으면 현재 checkout에서 보고, 다르면 기준 커밋 원문을 읽는다. 실행이 필요하면 기존 FDR worktree나 해당 커밋의 격리 임시 사본을 사용한다. HO 본문과 응답은 main의 기록 경로에 둔다.
 4. 응답: `node .harness/scripts/new-doc.mjs reply <HO-ID> --agent "<자기(모델)>"` → 생긴 파일에만 쓴다. 결론 먼저, 항목마다 근거(파일:라인·명령·원문)·등급·완료/미검증/건너뜀.
 5. 쓰기 허용 밖(제품 코드·규칙·남의 응답)은 고치지 않는다. 고쳐야 하면 응답에 제안으로 적는다.
    - **FDR 리뷰 요청**이면 리뷰어 불변(`.claude/agents/reviewer.md` 본문 1~6 — Claude Code가 아니어도 그대로)을 따른다. 판정은 쓰기 허용에 든 `06-review.md`(lite는 `fdr.md` §5)에 통과·재작업·조건부로 — 리뷰어(모델) 칸은 자기 이름(작성자와 다른 문자열). risk high는 사인오프 칸을 사람 몫으로 남긴다. 제품 코드는 고치지 않는다(판정 뒤 코드가 바뀌면 CI ⑧이 판정을 무효로 한다).
@@ -53,7 +53,7 @@ docs/handoffs/HO-<YYMMDD>-<slug>/
 
 ## 판정이 갈릴 때
 
-- FDR 리뷰 요청이면 리뷰 라운드 상한(risk low·medium 2 · high 5 + 「차단 재리뷰」 1회)과 차단/권고 구분을 따른다(runbooks/review.md §4) — 요청에 지금 몇 라운드째인지 적는다.
+- FDR 리뷰 요청이면 라운드와 남은 차단을 요청에 적는다. 첫 판정부터 권고만 남으면 BL로 넘겨 종결한다. 최종 HO 원문은 FDR 리뷰 증거에도 보존한다(runbooks/review.md §4).
 - 차례는 최대 3번(요청→응답→재판정→재반박)까지. 그 뒤에도 갈리면 `result.md`에 양쪽 근거를 표로 두고 **사람이 선택**한다(선택지 질문).
 - 모델이 다르다는 것은 독립성의 보조 수단이지 충분조건이 아니다. 판정 근거는 원문·재현으로만.
 - 리뷰를 받는 쪽이 제품 코드를 고치게 하지 않는다. 지적과 제안만 받고 적용은 보낸 쪽(또는 FDR 구현자)이 한다.

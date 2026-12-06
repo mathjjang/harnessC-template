@@ -18,9 +18,9 @@ import { fileURLToPath } from 'node:url';
 import { writeTargets, gitConfigWrites, forcePushes, gitInternalWrites, ghRefWrites, baseRefMoves, verbTargets, gitMentions, hasWriter, gitOutputTargets, stripQuotedHeredocs, nestedShells, heredocRunners } from '../../.harness/scripts/lib/write-targets.mjs';
 import { CORE_PATHS } from '../../.harness/scripts/lib/core-files.mjs';
 import { DOCS_DIRS } from '../../.harness/scripts/lib/records.mjs';
-import { parseWork, badProductEntry } from '../../.harness/scripts/check-branch-record.mjs';
+import { parseWork, declaredProductMatcher } from '../../.harness/scripts/check-branch-record.mjs';
+import { isTemporaryName } from '../../.harness/scripts/check-clutter.mjs';
 
-const TEMP_RE = /^(\.?tmp[-_.]?|probe-|sweep-|watch-|scratch)|(\.log|\.bak|~|-test\d+\.[a-z]+)$/i;
 const DEFAULT_ROOT_ALLOW = ['.gitignore', '.gitattributes', '.editorconfig', 'README.md', 'LICENSE', 'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json', '.env.example', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'harness.yaml', 'init.mjs', '.scratch', '.worktrees', '.harness', 'rules', 'docs', 'src', 'app', 'tests', 'scripts', 'config', 'mockups', '.claude', '.agents', '.gemini', '.github', '.vscode', '.harnessc'];   // .harnessc — 익스텐션 장치 폴더(에이전트 정의 .harnessc/agents/ · git으로 공유 · 템플릿은 비워 둠)
 const ALLOWED_DIR_RE = /(^|[\\/])(\.scratch|evidence|_assets|node_modules|\.git)([\\/]|$)/;
 const DOCS_ALLOW = [...DOCS_DIRS];   // docs/ 하위 폴더는 고정(lib/records.mjs) — 기록은 자기 자리, 도메인 자료는 specs/ 파일 (lint ⑬과 동일)
@@ -31,7 +31,8 @@ function loadConfig(root) {
   const hy = existsSync(resolve(root, 'harness.yaml')) ? readFileSync(resolve(root, 'harness.yaml'), 'utf8') : '';
   const m = hy.match(/^scratch:[^\n]*\n((?:[ \t]+.*\n?)*)/m);
   if (m) { const list = m[1].match(/root_allow:\s*\[([^\]]*)\]/); if (list) cfg.rootAllow = list[1].split(',').map((s) => s.trim()).filter(Boolean); const d = m[1].match(/dir:\s*(\S+)/); if (d) cfg.scratchDir = d[1]; }
-  try { cfg.productDeclared = parseWork(hy).product.some((s) => !badProductEntry(s)); } catch { cfg.productDeclared = false; }
+  cfg.productPath = declaredProductMatcher(hy);
+  cfg.productDeclared = Boolean(cfg.productPath);
   const jp = resolve(root, '.harness', 'clutter-config.json');
   if (existsSync(jp)) { try { const j = JSON.parse(readFileSync(jp, 'utf8')); cfg.rootAllow.push(...(j.rootAllow || [])); cfg.allowDirs.push(...(j.allowDirs || [])); if (j.scratchDir) cfg.scratchDir = j.scratchDir; } catch { /* 무시 */ } }
   return cfg;
@@ -59,7 +60,7 @@ export function judge(path, { root, cwd, scratchpad, config, tracked, gitCommon,
   if ((config.allowDirs || []).some((d) => relPosix === d || relPosix.startsWith(d.replace(/\/$/, '') + '/'))) return null;
   const top = relPosix.split('/')[0];
   const name = basename(relPosix);
-  if (TEMP_RE.test(name)) return `임시 파일 이름(${name})은 ${config.scratchDir}/ 또는 세션 scratchpad에만 만든다 — 증거면 evidence/, 보존 자산이면 _assets/`;
+  if (isTemporaryName(name, config.productPath?.(relPosix))) return `임시 파일 이름(${name})은 ${config.scratchDir}/ 또는 세션 scratchpad에만 만든다 — 증거면 evidence/, 보존 자산이면 _assets/`;
   if (!relPosix.includes('/') && !config.productDeclared) {
     const allow = new Set([...DEFAULT_ROOT_ALLOW, ...config.rootAllow, ...tracked]);
     if (!allow.has(top) && !existsSync(abs)) return `저장소 루트에 새 항목(${top})을 만들지 않는다 — 임시면 ${config.scratchDir}/, 영구면 rules/·docs/·src/ 아래. 루트가 필요하면 harness.yaml scratch.root_allow에 등재(ADR)`;
