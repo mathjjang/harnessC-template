@@ -557,7 +557,7 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   { mkdirSync(join(tmp, 'docs', 'research', 'RFC-000000-x', 'evidence'), { recursive: true }); writeFileSync(join(tmp, 'docs', 'research', 'RFC-000000-x', 'evidence', 'probe.mjs'), `// 남의 출력 원문\nconst a = 1; /* ${String.fromCodePoint(0x202e)} */\n`); }
   const validReason = '- 스펙 영향 없음: 기존 동작을 유지하는 표기 정리\n';
   const liteRun = '\n## 4. Test\n\n| RUN | 결과 |\n| --- | --- |\n| RUN-01 | 통과 |\n';
-  for (const [name, standard, specBody, closeBody, hasRun] of [
+  for (const [name, standard, specBody, closeBody, hasRun, metaBody = ''] of [
     ['std-ok', true, '', validReason, true],
     ['lite-ok', false, validReason, '', true],
     ['named-delta', true, DELTA, validReason, true],
@@ -569,11 +569,14 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     ['mixed-fence', true, '## 1. 스펙\n', '~'.repeat(4) + '\n```\n' + validReason + '~'.repeat(4) + '\n', true],
     ['comment-heading', true, '<!--\n## 1. 예시\n## 2. 예시 끝\n-->\n' + DELTA, validReason, true],
     ['example-delta-ok', false, '## 1. 스펙\n\n```\n### ADDED Requirement: 예시\n```\n\n' + validReason, '', true],
+    ['inline-comment-delta', true, DELTA.replace('### ADDED', '주석 표기: `<!--`\n\n### ADDED'), validReason, true],
+    ['front-matter-reason', false, '', '', true, 'notes: |\n  ' + validReason],
+    ['html-code-reason', true, '## 1. 스펙\n', '<pre>\n' + validReason + '</pre>\n', true],
   ]) {
     const id = `FDR-000004-close-${name}`;
     const dir = join(tmp, 'docs', 'features', id);
     mkdirSync(dir, { recursive: true });
-    const meta = `id: ${id}\nstatus: closed\n`;
+    const meta = `id: ${id}\nstatus: closed\n${metaBody}`;
     const title = `# ${id}\n\n- 작성: t\n\n`;
     if (standard) {
       writeFileSync(join(dir, 'manifest.yaml'), meta);
@@ -608,7 +611,9 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   want.push('closed FDR FDR-000004-close-named-delta: capability', 'closed FDR FDR-000004-close-no-run: RUN',
     'closed FDR FDR-000004-close-fenced-reason: capability', 'closed FDR FDR-000004-close-short-reason: capability',
     'closed FDR FDR-000004-close-comment-reason: capability', 'closed FDR FDR-000004-close-indented-reason: capability',
-    'closed FDR FDR-000004-close-mixed-fence: capability', 'closed FDR FDR-000004-close-comment-heading: capability');
+    'closed FDR FDR-000004-close-mixed-fence: capability', 'closed FDR FDR-000004-close-comment-heading: capability',
+    'closed FDR FDR-000004-close-inline-comment-delta: capability', 'closed FDR FDR-000004-close-front-matter-reason: capability',
+    'closed FDR FDR-000004-close-html-code-reason: capability');
   // ㉒ 템플릿 판별(init.mjs + .harness/tiers)일 때만 — 위 표본은 템플릿이 아니므로 0건이어야 하고, 템플릿 모형에서는 기록 1건 검출 · README만이면 0
   { const t2 = join(HERE, '..', '.lint-selftest-tpl'); rmSync(t2, { recursive: true, force: true });
     for (const d of ['.harness/tiers', 'docs/decisions', 'docs/research']) mkdirSync(join(t2, d), { recursive: true });

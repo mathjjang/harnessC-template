@@ -16,25 +16,51 @@ export const nameParts = (s) => normName(s).split(/\s*[·—–]\s*/u).map((x) =
 const specNames = (spec) => new Set([...String(spec).matchAll(/^###\s+Requirement[:：][ \t]*(\S[^\n]*?)\s*$/gm)].flatMap((m) => nameParts(m[1])));
 const headName = (name) => nameParts(name)[0] || normName(name);
 
-/** Markdown 본문의 행. HTML 주석·들여쓰기 코드·열고 닫는 표식이 일치하는 펜스는 건너뛴다. */
+/** YAML 머리말과 Markdown의 주석·코드 예문을 제외한 행을 읽는다. */
 function* bodyLines(text) {
   let inComment = false;
   let fence = '';
-  for (const line of String(text).split(/\r?\n/)) {
+  let rawBlock = '';
+  const lines = String(text).split(/\r?\n/);
+  if (/^\uFEFF?---[ \t]*$/.test(lines[0])) {
+    const end = lines.findIndex((line, index) => index > 0 && /^(---|\.\.\.)[ \t]*$/.test(line));
+    if (end < 0) return;
+    lines.splice(0, end + 1);
+  }
+  for (const line of lines) {
     if (fence) {
       const closing = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1];
       if (closing?.[0] === fence[0] && closing.length >= fence.length) fence = '';
       continue;
     }
+    if (rawBlock) {
+      if (new RegExp(`</${rawBlock}[ \t]*>`, 'i').test(line)) rawBlock = '';
+      continue;
+    }
     if (!inComment && /^( {4}| {0,3}\t)/.test(line)) continue;
-    let offset = 0;
+    const rawOpening = !inComment && line.match(/^ {0,3}<(pre|script|style|textarea)(?=[\s>])/i)?.[1];
+    if (rawOpening) {
+      if (!new RegExp(`</${rawOpening}[ \t]*>`, 'i').test(line)) rawBlock = rawOpening;
+      continue;
+    }
+    const parts = line.split(/(`+|<!--|-->)/);
     let visible = '';
-    while (offset < line.length) {
-      const next = line.indexOf(inComment ? '-->' : '<!--', offset);
-      if (!inComment) visible += line.slice(offset, next === -1 ? undefined : next);
-      if (next === -1) break;
-      offset = next + (inComment ? 3 : 4);
-      inComment = !inComment;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (inComment) {
+        if (part === '-->') inComment = false;
+      } else if (part === '<!--') {
+        inComment = true;
+      } else if (/^`+$/.test(part)) {
+        const end = parts.indexOf(part, i + 1);
+        if (end < 0) visible += part;
+        else {
+          visible += parts.slice(i, end + 1).join('');
+          i = end;
+        }
+      } else {
+        visible += part;
+      }
     }
     const opening = visible.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (opening && (opening[1][0] === '~' || !opening[2].includes('`'))) {
@@ -72,9 +98,9 @@ export function noSpecImpact(text) {
 export function specMergeProblem(root, dir, id = basename(dir)) {
   const isStd = existsSync(join(dir, 'manifest.yaml'));
   const main = isStd ? rd(join(dir, '01-spec.md')) : rd(join(dir, 'fdr.md'));
-  const all = isStd ? [main, rd(join(dir, '07-close.md')), rd(join(dir, 'manifest.yaml'))].join('\n') : main;
+  const close = isStd ? rd(join(dir, '07-close.md')) : '';
   const ds = deltas(main);
-  if (!ds.length || noSpecImpact(all)) return '';
+  if (!ds.length || noSpecImpact(main) || noSpecImpact(close)) return '';
   const head = isStd ? rd(join(dir, 'manifest.yaml')) : ((main.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '');
   const cap = yamlScalar(head, 'capability').replace(/^["']|["']$/g, '').replace(/^(null|~)$/, '');
   const spec = cap ? rd(join(root, 'docs', 'specs', cap, 'spec.md')) : '';
@@ -91,8 +117,8 @@ export function specMergeWarning(root, dir, id = basename(dir)) {
   if (specMergeProblem(root, dir, id)) return '';
   const isStd = existsSync(join(dir, 'manifest.yaml'));
   const main = isStd ? rd(join(dir, '01-spec.md')) : rd(join(dir, 'fdr.md'));
-  const all = isStd ? [main, rd(join(dir, '07-close.md')), rd(join(dir, 'manifest.yaml'))].join('\n') : main;
-  const ds = deltas(main); if (!ds.length || noSpecImpact(all)) return '';
+  const close = isStd ? rd(join(dir, '07-close.md')) : '';
+  const ds = deltas(main); if (!ds.length || noSpecImpact(main) || noSpecImpact(close)) return '';
   const head = isStd ? rd(join(dir, 'manifest.yaml')) : ((main.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '');
   const cap = yamlScalar(head, 'capability').replace(/^["']|["']$/g, '').replace(/^(null|~)$/, '');
   const spec = rd(join(root, 'docs', 'specs', cap, 'spec.md'));
