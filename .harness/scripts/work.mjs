@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// work.mjs — 기록 하나 = 브랜치 하나 = worktree 하나.
+// work.mjs — FDR 하나 = 브랜치 하나 = worktree 하나.
 //
-//   start   <ID> [--base <ref>]            기록(docs/<자리>/<ID> — lib/records.mjs)이 있어야 한다. 브랜치 <type>/<ID> + .worktrees/<ID> 생성, 로컬 재료 링크, setup 실행
+//   start   <FDR-ID> [--base <ref>]        미병합 worktree 상한을 확인하고 fdr/<ID> + .worktrees/<ID> 생성, 로컬 재료 링크, setup 실행
 //           [--takeover] [--no-claim]      원격(origin)이 있으면 착수 = 원격 점유: origin에 그 브랜치가 이미 있으면 멈추고(다른 곳에서 착수 — 이어받기는 --takeover · origin 브랜치를 그대로 받는다),
 //                                          없으면 만들자마자 push한다(두 곳이 동시에 눌러도 늦은 쪽 push가 거부된다). --no-claim은 원격을 보지도 올리지도 않는다(오프라인 · 혼자 쓰는 저장소)
 //   finish  <ID>                           worktree가 깨끗하면: rfc·ho·mtg → 기록 폴더만 main에 반입(코드는 병합 안 함) · fdr·plan → 게이트 통과 후 ff 병합(work.merge=ff) 또는 PR 안내(pr). 그 뒤 worktree·브랜치 제거

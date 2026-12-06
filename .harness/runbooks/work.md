@@ -22,7 +22,7 @@ pack: 코어
 ## 문서와 로컬 설정
 
 - RFC·ADR·HO·PLAN·큐는 main에 작성하고 커밋한다. 기록 ID마다 작성 담당자 한 명을 둔다.
-- 공유 checkout의 staging·커밋·동기화는 순차로 실행한다. `git add -- <내 경로>` 후 `git commit -m "…" -- <내 경로>`로 커밋한다. 공용 정본 파일과 생성 인덱스도 한 담당자가 갱신한다.
+- 공유 checkout의 staging·커밋·동기화는 순차로 실행한다. `git add -- <내 경로>` 후 `git commit -m "…" -- <내 경로>`로 커밋한다. 공용 정본 파일과 생성 인덱스도 한 담당자가 갱신한다. 다른 FDR의 scope 겹침은 main에서 경고로 표시한다.
 - 별도 checkout의 푸시가 거부되면 fetch 후 두 커밋을 확인해 병합한다. 미커밋 파일이나 같은 파일이 겹치면 그 파일의 담당자가 충돌을 해결한다.
 - `.env.local`과 편집기 설정은 프로젝트 경로에서 사용한다. 개인 재료는 gitignore, 로그·백업은 `.scratch/`나 evidence에 둔다. `work.product` 안의 `probe-*.ts` 같은 파일에는 제품 scope와 리뷰를 적용한다.
 - `work.maintenance_tests`에 커밋되어 있는 테스트 glob에 해당하는 **새 단위 시험**은 main에서 추가할 수 있다. 해당 시험을 실행하고 근거를 커밋에 적는다. 기존 시험 수정·삭제와 제품 기능 변경은 FDR에서 한다.
