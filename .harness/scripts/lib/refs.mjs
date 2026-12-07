@@ -41,7 +41,9 @@ export function refPath(root, ref) { return resolve(String(ref.embedded) === 'tr
  *  폴더가 없거나 그 폴더가 git 저장소 루트가 아니면 건너뛴다(CI·새 PC·바깥 저장소의 하위 폴더). 반환 [{ path, count, sample }] */
 export function dirtyReadOnlyRefs(root, hy) {
   const out = [];
-  const q = (args, cwd) => runGit(cwd, args, { quiet: true });
+  // pre-commit의 저장소·색인 경로는 개발 저장소 전용이다. runGit이 병합하는 환경에서 undefined는 자식에 전달되지 않는다.
+  const env = { GIT_INDEX_FILE: undefined, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined };
+  const q = (args, cwd) => runGit(cwd, args, { quiet: true, env });
   for (const r of parseReferences(hy)) {
     if (String(r.embedded) === 'true' || (r.mode || 'read-only') === 'read-write') continue;
     const abs = refPath(root, r);
@@ -61,7 +63,8 @@ if (process.argv[1] && /refs\.mjs$/.test(process.argv[1]) && process.argv.includ
   const r = parseReferences(sample);
   let ok = r.length === 2 && r[0].role === 'collab' && r[0].writable.length === 2 && r[0].ask_words[1] === '공수' && r[1].pin === 'abc' && parseReferences('references: []\n').length === 0;
   // worktree 안에서 형제 참조는 주 트리 기준 · embedded는 현재 트리 기준
-  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { runResult } = await import('./run.mjs');
   const t = mkdtempSync(join(tmpdir(), 'refs-')); const g = (c, cwd = join(t, 'dev')) => execSync(`git ${c}`, { cwd, stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
   let wt = '';
   try {
@@ -75,11 +78,41 @@ if (process.argv[1] && /refs\.mjs$/.test(process.argv[1]) && process.argv.includ
     mkdirSync(join(t, 'rw')); execSync('git init -q rw', { cwd: t, stdio: 'ignore' }); writeFileSync(join(t, 'rw', 'w'), 'w'); mkdirSync(join(t, 'dev', 'sub')); writeFileSync(join(t, 'dev', 'sub', 's'), 's');
     const hy = 'references:\n  - { path: ../ro, mode: read-only }\n  - { path: ../rw, mode: read-write }\n  - { path: ../none }\n  - { path: sub }\n';
     const clean = dirtyReadOnlyRefs(join(t, 'dev'), hy);
+
+    // 실제 linked worktree의 pre-commit에서 Git이 주는 절대 색인 경로로 시험한다.
+    const hooks = join(t, 'dev', '.git', 'hooks');
+    const hook = join(hooks, 'pre-commit');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(hook, '#!/bin/sh\nexec node ./check-refs.mjs\n');
+    chmodSync(hook, 0o755);
+    runGit(join(t, 'dev'), ['config', 'core.hooksPath', hooks]);
+    writeFileSync(join(wt, 'check-refs.mjs'), `import { isAbsolute } from 'node:path';
+import { dirtyReadOnlyRefs } from ${JSON.stringify(import.meta.url)};
+if (!isAbsolute(process.env.GIT_INDEX_FILE || '')) throw new Error('절대 GIT_INDEX_FILE 없음');
+const dirty = dirtyReadOnlyRefs(process.cwd(), ${JSON.stringify(hy)});
+console.error(JSON.stringify(dirty));
+process.exitCode = dirty.length ? 1 : 0;
+`);
+    const commit = (...paths) => runResult('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'refs pre-commit', ...paths], { cwd: wt });
+    const expectCommit = (result, status, refs) => {
+      if (result.status === status && result.stderr.split(/\r?\n/).includes(JSON.stringify(refs))) return;
+      ok = false;
+      console.error('worktree pre-commit', result.status, result.stdout, result.stderr);
+    };
+    writeFileSync(join(wt, 'a'), 'staged');
+    g('add -- a', wt);
+    expectCommit(commit(), 0, []);
+    writeFileSync(join(wt, 'a'), 'pathspec');
+    expectCommit(commit('--', 'a'), 0, []);
+
     writeFileSync(join(t, 'ro', 'spike.txt'), 'x');
     const dirty = dirtyReadOnlyRefs(wt, hy);   // worktree 안에서도 형제 참조를 주 트리 기준으로 본다
     if (clean.length !== 0 || dirty.length !== 1 || dirty[0].path !== '../ro' || dirty[0].count !== 1 || !/spike\.txt/.test(dirty[0].sample[0])) { ok = false; console.error('dirtyReadOnlyRefs', JSON.stringify({ clean, dirty })); }
+    writeFileSync(join(wt, 'a'), 'blocked');
+    g('add -- a', wt);
+    expectCommit(commit(), 1, [{ path: '../ro', count: 1, sample: ['?? spike.txt'] }]);
   } catch (e) { ok = false; console.error(e.message); }
   try { if (wt) g(`worktree remove --force "${wt}"`); } catch { /* */ } rmSync(t, { recursive: true, force: true });
-  console.log(ok ? 'self-test OK (references 2건 파싱 · worktree 안 형제 참조는 주 트리 기준 · embedded는 현재 트리 · 읽기 전용 참조 오염: 깨끗 0 · 더러움 1 · 대상 아님 3)' : 'self-test FAIL ' + JSON.stringify(r));
+  console.log(ok ? 'self-test OK (references 2건 파싱 · 참조 경로 · 읽기 전용 참조 오염 · worktree pre-commit: 일반·경로 지정 커밋 통과, 참조 변경 차단)' : 'self-test FAIL ' + JSON.stringify(r));
   process.exit(ok ? 0 : 1);
 }

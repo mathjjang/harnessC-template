@@ -57,7 +57,7 @@
     ".harness/scripts/lib/mutate.mjs": "1052588c776fb3c5fa36c04b65cb51d3eb52827582793ef67d4f28bd0d6b76ca",
     ".harness/scripts/lib/project-command.mjs": "370b281502ffacc71bca30c5c7e1485eba4a476d2ccb674f02d8d918dc56ec16",
     ".harness/scripts/lib/records.mjs": "cf752af100a375b02a401431f5d8e220396472f3821352b86b9ff6ceb1fab4aa",
-    ".harness/scripts/lib/refs.mjs": "903b391989dbc7582d5a688e07cf5ec2d1b0899d3c48d7ad37dca59dde9271ab",
+    ".harness/scripts/lib/refs.mjs": "96f1f8f7676736673f06b033f10c749d5fdf4c3f936191970e840ea68cd7e3c2",
     ".harness/scripts/lib/run.mjs": "819bedffef7c884e1037e3b5258a7d9775d1aa417c9175d648a83211e2333302",
     ".harness/scripts/lib/selftest-shell.mjs": "50a32f902968be596ec5ede80fa7975e6dd7cf866497c8a9c6a826fa5465977a",
     ".harness/scripts/lib/spec-merge.mjs": "b49bd0675d8f686d513b4624b38174f427ad5dc0e958b67e4c525ce4bb07e24a",
