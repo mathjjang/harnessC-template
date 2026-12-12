@@ -304,6 +304,26 @@ export function sourceDrift(root, rev, st) {
   if (rev.sourceAssetsSha) { const now = assetsShaOf(join(src, '..', '..')); if (!now) return [`${st}인데 원본 공용 자산(_assets)을 찾을 수 없다(${posix(relative(root, join(src, '..', '..')))}/_assets) — 승격 때는 있었다(source_assets_sha). 옮겨졌으면 다시 promote`]; if (now !== rev.sourceAssetsSha) return [`${st}인데 원본 공용 자산(_assets)이 승격 뒤 바뀌었다 — 기준본 렌더가 달라진다. 원본에서 화면을 재확정한 뒤 다시 promote → run`]; }
   return [];
 }
+
+// 이미 종결된 기록의 증거를 새로운 원본 개정 때문에 무효화하지 않는다.
+// 로컬 훅은 HEAD, CI는 변경이 적용되기 전 커밋을 기준으로 삼는다.
+function archivedMockup(root, dir, base) {
+  if (!/^(HEAD|[0-9a-f]{40})$/.test(base)) return false;
+  const record = posix(relative(root, dir));
+  const paths = ['mockup', '_assets', 'evidence/mockup-diff'].map((name) => `${record}/${name}`);
+  const quiet = { quiet: true };
+  try {
+    const descriptor = existsSync(join(dir, 'manifest.yaml')) ? 'manifest.yaml' : 'fdr.md';
+    const previous = runGit(root, ['show', `${base}:${record}/${descriptor}`], { ...quiet, raw: true });
+    if (yamlScalar(descriptor === 'manifest.yaml' ? previous : frontmatter(previous), 'status') !== 'closed') return false;
+    for (const index of [[], ['--cached']]) {
+      runGit(root, ['diff', ...index, '--quiet', '--no-ext-diff', '--no-renames', base, '--', ...paths], quiet);
+    }
+    return !runGit(root, ['ls-files', '--others', '-z', '--', ...paths], quiet);
+  } catch {
+    return false;
+  }
+}
 /** 스펙이 정책을 인용하는가 — 지문은 "안 바뀌었다"만 보장한다. 정책이 스펙에 들어가야 테스트가 검증하고 리뷰가 본다(RFC-261029 P8).
  *  스펙(lite fdr.md §1 · standard 01-spec.md)에 `mockup/<화면>/policy.md` 경로와 그 rev가 적혀 있어야 한다. 정책 사본이 없는(일반 폴더 승격) FDR은 대상 아님 */
 export function specCitesPolicy(dir, rev) {
@@ -314,7 +334,7 @@ export function specCitesPolicy(dir, rev) {
 }
 
 /** 반환 [] = 통과. FDR 폴더에 mockup/이 없으면 대상 아님 */
-export function checkMockup(root, dir) {
+export function checkMockup(root, dir, { base = process.env.HARNESS_CI_BASE_SHA || (process.env.GITHUB_ACTIONS === 'true' ? '' : 'HEAD') } = {}) {
   const problems = []; const m = join(dir, 'mockup');
   if (!existsSync(m)) return problems;
   const rev = readRev(dir); if (!rev) return ['mockup/rev.yaml 없음 — 승격은 mockup-diff.mjs promote로'];
@@ -329,7 +349,7 @@ export function checkMockup(root, dir) {
   if (states.size && !live.length) problems.push('전 상태 excluded — 게이트가 한 번도 돌지 않는 완전 우회. 확정 목업 기반 완료를 주장할 수 없다');
   const st = fdrStatus(dir);
   if (!/^(shipped|closed)$/.test(st)) return problems;   // 작업 중에는 형식만. 완료 주장 시점에 산출물을 묻는다
-  problems.push(...sourceDrift(root, rev, st));
+  if (st !== 'closed' || !archivedMockup(root, dir, base)) problems.push(...sourceDrift(root, rev, st));
   const rp = resultsPath(dir, rev.rev);
   if (!existsSync(rp)) return [...problems, `${st}인데 rev ${rev.rev}의 대조 기록이 없다: ${posix(relative(dir, rp))} — node .harness/scripts/mockup-diff.mjs run`];
   let res; try { res = JSON.parse(rd(rp)); } catch { return [...problems, `${posix(relative(dir, rp))} 파싱 실패`]; }
@@ -416,6 +436,40 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     cpSync(assetsBak, assetsDir, { recursive: true }); if (ad().length) fails.push('자산 복구 뒤 오탐');
     writeFileSync(join(mk, 'screens', 'ds', 'list', 'policy.md'), '# p\n- 몰래\n');
     try { promote(tmp, 'FDR-000000-n', 'ds/list', { by: 't' }); fails.push('policy.md 변조 원본 통과'); } catch (e) { if (!/policy\.md: 확정본/.test(e.message)) fails.push('policy 변조 거부 사유: ' + e.message); }
+    // 변경 전 커밋에서 이미 종결된 증거에 한해 원본의 후속 개정을 허용한다.
+    const localGitEnv = runGit(tmp, ['rev-parse', '--local-env-vars']).split(/\s+/)
+      .filter((name) => Object.hasOwn(process.env, name)).map((name) => [name, process.env[name]]);
+    for (const [name] of localGitEnv) delete process.env[name];
+    try {
+      const git = (...args) => runGit(tmp, args);
+      const commit = (message) => git('-c', 'user.name=Mockup test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', message);
+      git('init', '-q');
+      const fdrRecord = posix(relative(tmp, fdr2));
+      git('add', '--', fdrRecord); commit('shipped');
+      const shippedBase = git('rev-parse', 'HEAD');
+      const descriptor = join(fdr2, 'fdr.md');
+      writeFileSync(descriptor, rd(descriptor).replace('status: shipped', 'status: closed'));
+      git('add', '--', fdrRecord); commit('closed');
+      const closedBase = git('rev-parse', 'HEAD');
+      writeFileSync(join(mk, 'screens', 'ds', 'list', 'policy.md'), '# p\n');
+      writeFileSync(join(mk, 'screens', 'ds', 'list', 'rev.yaml'), revP('reopened', 4));
+      const drift = (base) => checkMockup(tmp, fdr2, { base }).some((p) => p.includes('reopen 중'));
+      if (drift(closedBase)) fails.push('종결 기록이 원본 reopen 때문에 차단됨');
+      if (!drift(shippedBase) || !drift('')) fails.push('새 종결 기록의 원본 검사가 빠짐');
+      if (!checkMockup(tmp, fdr2, { base: closedBase }).some((p) => p.includes('대조 기록이 없다'))) fails.push('종결 기록의 증거 검사가 빠짐');
+      const extra = join(fdr2, 'mockup', 'untracked.txt');
+      writeFileSync(extra, 'x');
+      if (!drift(closedBase)) fails.push('추가된 종결 증거의 원본 검사가 빠짐');
+      rmSync(extra);
+      const scenarios = join(fdr2, 'mockup', 'diff-scenarios.json');
+      const approved = rd(scenarios);
+      writeFileSync(scenarios, approved + '\n');
+      git('add', '--', posix(relative(tmp, scenarios)));
+      writeFileSync(scenarios, approved);
+      if (!drift(closedBase)) fails.push('스테이징된 종결 증거의 원본 검사가 빠짐');
+    } finally {
+      for (const [name, value] of localGitEnv) process.env[name] = value;
+    }
     writeFileSync(join(mk, 'screens', 'ds', 'list', 'policy.md'), '# p\n'); rmSync(join(fdr2, 'mockup'), { recursive: true, force: true });
     // init — 가짜 템플릿으로 embedded·separate(clone 경로) 둘 다, references 등록·교체
     const tpl = join(tmp, 'tpl'); mkdirSync(join(tpl, 'scripts'), { recursive: true }); mkdirSync(join(tpl, '.claude'), { recursive: true }); mkdirSync(join(tpl, 'runbooks'), { recursive: true });
