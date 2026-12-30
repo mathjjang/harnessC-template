@@ -139,19 +139,24 @@ function gitIgnored(root, files) {
 }
 /** ①·㉗ 대상 — root 아래에서 git이 무시하지 않는 파일(절대 경로). walk + gitIgnored와 같은 집합을 git 목록 한 번으로 얻는다:
  *  무시 폴더(.scratch의 작업 사본 · 참조 저장소)를 디스크에서 훑고 그 경로를 전부 check-ignore에 넘기면 무시 파일 40만 개 저장소에서 lint 한 번이 140초였다(커밋마다 index.lock을 그만큼 쥔다).
- *  walk와 맞춘 것: node_modules 마디는 뺀다 · 작업 트리에서 지운 추적 파일은 뺀다(lstat — 링크는 walk처럼 파일 하나) · 폴더로 나오는 항목(무시되지 않은 중첩 저장소 x/ · gitlink)은 그 안을 walk + gitIgnored.
+ *  walk와 맞춘 것: node_modules 마디는 뺀다 · 작업 트리에서 지운 추적 파일은 뺀다(lstat — 링크는 walk처럼 파일 하나) · 폴더로 나오는 항목(무시되지 않은 중첩 저장소 x/)은 그 안을 walk + gitIgnored.
+ *  다른 것 하나: gitlink(submodule · 실수로 넣은 내장 저장소) 안은 그 저장소의 목록으로 — 전에는 check-ignore가 submodule 안 경로에서 128로 멈춰 무시 파일까지 검사했다(리뷰 #73 R2).
  *  git 저장소가 아니거나 git이 없으면 walk 전부(gitIgnored가 빈 집합이던 것과 같다) */
 export function repoFiles(root) {
   let list; try { list = gitPaths(root, ['ls-files', '--cached', '--others', '--exclude-standard'], { quiet: true }); } catch { return walk(root); }
-  const out = []; const seen = new Set(); const nested = [];
+  let links; try { links = new Set(gitPaths(root, ['ls-files', '--stage'], { quiet: true }).filter((x) => x.startsWith('160000 ')).map((x) => x.slice(x.indexOf('\t') + 1))); } catch { links = new Set(); }
+  const out = new Set(); const seen = new Set(); const nested = [];
   for (const raw of list) {
     const r = raw.replace(/\/$/, ''); if (!r || seen.has(r)) continue; seen.add(r);   // 충돌 중인 파일은 단계마다 한 줄씩 나온다
     const parts = r.split('/'); if (parts.includes('node_modules')) continue;
     const abs = join(root, ...parts); const st = lstatSync(abs, { throwIfNoEntry: false }); if (!st) continue;
-    if (st.isDirectory()) walk(abs, nested); else out.push(abs);
+    if (!st.isDirectory()) { out.add(abs); continue; }
+    // gitlink는 그 저장소의 무시 규칙으로 — 바깥 check-ignore 묶음에 섞으면 「is in submodule」(128)로 묶음 전체가 무시 판정을 잃는다 · 체크아웃이 없으면 walk 전부
+    if (links.has(r)) { for (const f of existsSync(join(abs, '.git')) ? repoFiles(abs) : walk(abs)) out.add(f); continue; }
+    walk(abs, nested);   // 무시되지 않은 중첩 저장소 · 추적 파일 자리에 생긴 같은 이름 폴더(그 안 파일이 목록에도 나온다 — Set으로 한 번만 · 리뷰 #73 R1)
   }
-  if (nested.length) { const ign = gitIgnored(root, nested); for (const f of nested) if (!ign.has(relative(root, f).split(sep).join('/'))) out.push(f); }
-  return out;
+  if (nested.length) { const ign = gitIgnored(root, nested); for (const f of nested) if (!ign.has(relative(root, f).split(sep).join('/'))) out.add(f); }
+  return [...out];
 }
 /** `<ref>:<경로>` 여러 개의 본문을 git 한 번(cat-file --batch)으로 — [본문 문자열 | null(없음 · blob 아님)]. 기록마다 git show를 띄우면 fdr 브랜치 226개 저장소에서 19초였다.
  *  응답은 머리 줄(<oid> <type> <size> | <이름> missing)의 바이트 수로 자른다 — 본문의 줄바꿈 · 여러 바이트 글자에 흔들리지 않게. 묶음이 실패하면 하나씩 git show(전과 같은 값) */
@@ -778,6 +783,22 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     catch (e) { console.error('①·㉗ 대상 목록 예외', e.message.split('\n')[0]); }
     rmSync(d, { recursive: true, force: true }); rmSync(o, { recursive: true, force: true }); }
   want.push('①·㉗ 대상 목록 git ls-files = walk − 무시 정상');
+  // 리뷰 #73 R1 — 추적 파일 x.md 자리에 같은 이름 폴더 x.md/가 생기면 그 안 파일이 한 번만 · R2 — gitlink가 있어도 바깥 무시 파일은 빠지고, gitlink 안은 그 저장소의 무시 규칙으로
+  { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const d = mkdtempSync(join(tmpdir(), 'lint-files-r-'));
+    try { const G = (c, cwd = d) => execSync(`git ${c}`, { cwd, stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
+      const W = (p, t) => { mkdirSync(dirname(join(d, p)), { recursive: true }); writeFileSync(join(d, p), t); };
+      G('init -q -b main'); W('.gitignore', 'zz/\n'); W('x.md', 'x'); W('mod/a.md', 'a'); W('mod/.gitignore', 'own.md\n');
+      G('init -q -b main', join(d, 'mod')); G('add -A', join(d, 'mod')); G('-c user.email=t@t -c user.name=t commit -q -m m', join(d, 'mod'));
+      G('add .gitignore x.md mod'); G('-c user.email=t@t -c user.name=t commit -q -m x');   // mod — gitlink(160000)
+      rmSync(join(d, 'x.md')); W('x.md/inner.md', String.fromCharCode(0xfeff) + 'i'); W('zz/ign.md', String.fromCharCode(0xfeff) + 'z'); W('mod/own.md', 'o'); W('mod/b.md', 'b');
+      W('nest/k.md', 'k'); W('nest/zz/ign2.md', 'z'); G('init -q -b main', join(d, 'nest'));   // 추적하지 않는 중첩 저장소 — 바깥 규칙 zz/로 ign2가 빠진다
+      const got = repoFiles(d).map((f) => relative(d, f).split(sep).join('/')).sort();
+      const want2 = ['.gitignore', 'mod/.gitignore', 'mod/a.md', 'mod/b.md', 'nest/k.md', 'x.md/inner.md'];
+      const boms = lint(d).filter((x) => x.startsWith('BOM:'));
+      if (JSON.stringify(got) === JSON.stringify(want2) && boms.length === 1) p.push('①·㉗ 대상 목록 같은 이름 폴더 · gitlink 정상'); else console.error('①·㉗ R1 · R2', got, boms); }
+    catch (e) { console.error('①·㉗ R1 · R2 예외', e.message.split('\n')[0]); }
+    rmSync(d, { recursive: true, force: true }); }
+  want.push('①·㉗ 대상 목록 같은 이름 폴더 · gitlink 정상');
   // ⑭ catBlobs = 하나씩 git show — 줄바꿈 · 여러 바이트 글자 · 빈 파일 · 없는 경로 · blob 아님(트리)
   { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const d = mkdtempSync(join(tmpdir(), 'lint-cat-'));
     try { const G = (c) => execSync(`git ${c}`, { cwd: d, stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
