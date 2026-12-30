@@ -21,7 +21,7 @@
 // 검사하지 않는 것: 증거의 내용이 맞는지, 리뷰 판정이 타당한지 — 형식·존재·연결만 본다. "lint OK"는 그 범위의 통과다.
 // --json: 기계 출력 한 줄(계약 harnessc.lint/1 — ADR-261201-script-json). 글 출력 · 종료 코드는 그대로.
 // --self-test: 위반 표본에서 각 검사가 실제로 잡히는지 확인.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseReferences, dirtyReadOnlyRefs } from './lib/refs.mjs';
@@ -33,7 +33,7 @@ import { rootFileEntries, notRootEntry, workErrors, productEntries, badProductEn
 import { checkShape } from './lib/json-contract.mjs';
 import { hasDelta, noSpecImpact, specMergeProblem, specMergeWarning, enforceFromOf, beforeEnforce, futureEnforce } from './lib/spec-merge.mjs';
 import { localYymmdd } from './lib/dates.mjs';   // ⑩ shipped 스펙 병합(O72 — work.mjs finish와 같은 판정)
-import { git as runGit, node as runNode, SAFE_REF } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
+import { git as runGit, gitPaths, node as runNode, SAFE_REF } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 // 직접 실행일 때만 본체(lint · self-test · 종료)가 돈다 — scopeOverlap 등을 import한 도구의 프로세스가 끝나지 않게(리뷰 #22 P2)
 //   경로 문자열을 비교하지 않는다 — 정션 · 대소문자 · 8.3 짧은 이름으로 연 저장소에서 다르게 보여 본체가 돌지 않았다(lint 게이트 fail-open · 리뷰 #22 P1). ci.mjs처럼 파일 이름으로
 const IS_MAIN = Boolean(process.argv[1]) && /(^|[\\/])lint\.mjs$/i.test(process.argv[1]);
@@ -137,6 +137,41 @@ function gitIgnored(root, files) {
   try { return parse(runGit(root, ['check-ignore', '-z', '--stdin'], { input, quiet: true, raw: true })); }
   catch (e) { return e.status === 1 ? new Set() : parse(e.stdout); }   // 1 = 무시되는 것 없음 · 128 = git 저장소 아님
 }
+/** ①·㉗ 대상 — root 아래에서 git이 무시하지 않는 파일(절대 경로). walk + gitIgnored와 같은 집합을 git 목록 한 번으로 얻는다:
+ *  무시 폴더(.scratch의 작업 사본 · 참조 저장소)를 디스크에서 훑고 그 경로를 전부 check-ignore에 넘기면 무시 파일 40만 개 저장소에서 lint 한 번이 140초였다(커밋마다 index.lock을 그만큼 쥔다).
+ *  walk와 맞춘 것: node_modules 마디는 뺀다 · 작업 트리에서 지운 추적 파일은 뺀다(lstat — 링크는 walk처럼 파일 하나) · 폴더로 나오는 항목(무시되지 않은 중첩 저장소 x/ · gitlink)은 그 안을 walk + gitIgnored.
+ *  git 저장소가 아니거나 git이 없으면 walk 전부(gitIgnored가 빈 집합이던 것과 같다) */
+export function repoFiles(root) {
+  let list; try { list = gitPaths(root, ['ls-files', '--cached', '--others', '--exclude-standard'], { quiet: true }); } catch { return walk(root); }
+  const out = []; const seen = new Set(); const nested = [];
+  for (const raw of list) {
+    const r = raw.replace(/\/$/, ''); if (!r || seen.has(r)) continue; seen.add(r);   // 충돌 중인 파일은 단계마다 한 줄씩 나온다
+    const parts = r.split('/'); if (parts.includes('node_modules')) continue;
+    const abs = join(root, ...parts); const st = lstatSync(abs, { throwIfNoEntry: false }); if (!st) continue;
+    if (st.isDirectory()) walk(abs, nested); else out.push(abs);
+  }
+  if (nested.length) { const ign = gitIgnored(root, nested); for (const f of nested) if (!ign.has(relative(root, f).split(sep).join('/'))) out.push(f); }
+  return out;
+}
+/** `<ref>:<경로>` 여러 개의 본문을 git 한 번(cat-file --batch)으로 — [본문 문자열 | null(없음 · blob 아님)]. 기록마다 git show를 띄우면 fdr 브랜치 226개 저장소에서 19초였다.
+ *  응답은 머리 줄(<oid> <type> <size> | <이름> missing)의 바이트 수로 자른다 — 본문의 줄바꿈 · 여러 바이트 글자에 흔들리지 않게. 묶음이 실패하면 하나씩 git show(전과 같은 값) */
+function catBlobs(root, specs) {
+  if (!specs.length) return [];
+  const one = () => specs.map((s) => { try { return runGit(root, ['show', s], { quiet: true, raw: true }); } catch { return null; } });
+  if (specs.some((s) => /[\r\n]/.test(s))) return one();   // 이름에 줄바꿈이면 묶음 입력 줄이 갈린다
+  let buf; try { buf = runGit(root, ['cat-file', '--batch'], { input: specs.join('\n') + '\n', quiet: true, raw: true, encoding: null }); } catch { return one(); }
+  const out = []; let at = 0;
+  for (let k = 0; k < specs.length; k++) {
+    const nl = buf.indexOf(0x0a, at); if (nl < 0) return one();
+    const m = buf.toString('utf8', at, nl).match(/^[0-9a-f]+ (\w+) (\d+)$/); at = nl + 1;
+    if (!m) { out.push(null); continue; }   // missing · ambiguous …
+    const size = Number(m[2]); out.push(m[1] === 'blob' ? buf.toString('utf8', at, at + size) : null); at += size + 1;   // 본문 뒤 줄바꿈 하나
+  }
+  return out;
+}
+const FM = /^---\r?\n([\s\S]*?)\r?\n---/;
+/** ⑭ 기록 머리 — manifest.yaml이 있으면 그것, 없으면 fdr.md 머리말. 둘 다 없으면 undefined(fdr.md가 있고 머리말이 없어도 undefined) */
+const branchHead = (manifest, fdr) => manifest ?? (fdr || '').match(FM)?.[1];
 /** 기록의 본문 파일: 단일 .md 또는 폴더의 대표 파일 */
 function recordMain(p) {
   if (!statSync(p).isDirectory()) return p;
@@ -161,12 +196,15 @@ export function fdrBranchScopes(root) {
   const top = gitRun('rev-parse', '--show-toplevel'); if (!top || resolve(top.trim()).toLowerCase() !== resolve(root).toLowerCase()) return [];
   const cur = (gitRun('branch', '--show-current') || '').trim();
   const refs = (gitRun('for-each-ref', '--format=%(refname)', 'refs/heads/fdr/', 'refs/remotes/origin/fdr/') || '').split('\n').filter(Boolean);
-  const out = new Map();
+  const out = new Map(); const cand = [];
   for (const ref of refs) {
     const id = (ref.match(/^refs\/(?:heads|remotes\/origin)\/fdr\/(FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*)$/) || [])[1]; if (!id || `fdr/${id}` === cur) continue;   // ref 이름 전체를 엄격히 — 끝만 맞는 이상한 ref는 버린다
+    cand.push({ ref, id });
+  }
+  const body = catBlobs(root, cand.flatMap(({ ref, id }) => [`${ref}:docs/features/${id}/manifest.yaml`, `${ref}:docs/features/${id}/fdr.md`]));
+  for (const [k, { ref, id }] of cand.entries()) {
     const local = ref.startsWith('refs/heads/'); if (out.has(id) && !local) continue;   // 로컬 브랜치가 원격보다 앞선다
-    const show = (p) => gitRun('show', `${ref}:docs/features/${id}/${p}`);
-    const head = show('manifest.yaml') ?? (show('fdr.md') || '').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
+    const head = branchHead(body[2 * k], body[2 * k + 1]);
     if (head == null) continue;
     out.set(id, { id, scope: scopeOf(head), from: `브랜치 ${local ? '' : 'origin/'}fdr/${id}`, closed: CLOSED(head) });
   }
@@ -180,14 +218,9 @@ export function baseClosedFdrs(root, ids, base = 'main') {
   if (!SAFE_REF.test(base)) return new Set();
   const cur = (gitRun('branch', '--show-current') || '').trim(); const out = new Set();
   const refs = [`refs/heads/${base}`, `refs/remotes/origin/${base}`].filter((r) => gitRun('rev-parse', '-q', '--verify', r));
-  for (const id of ids) {
-    if (!/^FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || `fdr/${id}` === cur) continue;
-    for (const ref of refs) {
-      const show = (p) => gitRun('show', `${ref}:docs/features/${id}/${p}`);
-      const head = show('manifest.yaml') ?? (show('fdr.md') || '').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
-      if (head && CLOSED(head)) { out.add(id); break; }
-    }
-  }
+  const cand = ids.filter((id) => /^FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && `fdr/${id}` !== cur).flatMap((id) => refs.map((ref) => ({ id, ref })));
+  const body = catBlobs(root, cand.flatMap(({ ref, id }) => [`${ref}:docs/features/${id}/manifest.yaml`, `${ref}:docs/features/${id}/fdr.md`]));
+  for (const [k, { id }] of cand.entries()) { const head = branchHead(body[2 * k], body[2 * k + 1]); if (head && CLOSED(head)) out.add(id); }   // 두 base 중 하나라도 닫혔으면
   return out;
 }
 
@@ -254,10 +287,10 @@ export function invisibleInLine(line) {
 const TEXT_EXT = /\.(md|markdown|txt|ya?ml|json|jsonl|toml|ini|cfg|conf|m?js|cjs|jsx|ts|tsx|mts|cts|css|scss|less|html?|vue|svelte|xml|svg|sh|bash|ps1|psm1|bat|cmd|py|rb|go|rs|java|kt|kts|cs|cpp|cc|c|h|hpp|swift|php|sql|gradle|properties|env\.example)$/i;
 const EVIDENCE = /^docs\/(?:.*\/)?evidence\//;
 const RUNNABLE = /\.(m?js|cjs|ts|mts|cts|sh|bash|ps1|psm1|bat|cmd|py|rb)(\.txt)?$/i;
-export function invisibleChars(root) {
-  const files = walk(root).filter((f) => TEXT_EXT.test(f)); const ign = gitIgnored(root, files); const out = [];
+export function invisibleChars(root, all = repoFiles(root)) {
+  const files = all.filter((f) => TEXT_EXT.test(f)); const out = [];
   for (const f of files) {
-    const rel = relative(root, f).split(sep).join('/'); if (ign.has(rel)) continue;
+    const rel = relative(root, f).split(sep).join('/');
     let b; try { b = readFileSync(f); } catch { continue; } if (b.length > 2 * 1024 * 1024) continue;
     let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { continue; }   // TextDecoder는 파일 첫 BOM을 벗긴다 — 첫 BOM은 ①의 몫
     const hits = [];
@@ -273,15 +306,14 @@ export function invisibleChars(root) {
 export function lint(root) {
   const problems = []; const warnings = []; problems.warnings = warnings;   // warnings — 막지 않는 보고(⑩ 이행 전 shipped). 배열에 붙여 두어 부르는 쪽(배열로 쓰는 곳)은 그대로
   // ① BOM — git이 무시하는 파일(받은 자료·로컬 비밀·.worktrees/ 등)은 저장소에 들어가지 않으니 보지 않는다(ADR-261109-lint-bom-gitignored)
-  const bomTargets = walk(root).filter((f) => /\.(md|yaml|yml|json|mjs)$/.test(f));
-  const ignored = gitIgnored(root, bomTargets);
-  for (const f of bomTargets.filter((f) => !ignored.has(relative(root, f).split(sep).join('/')))) {
+  const all = repoFiles(root);   // ①·㉗이 같은 목록을 나눠 쓴다
+  for (const f of all.filter((f) => /\.(md|yaml|yml|json|mjs)$/.test(f))) {
     const b = readFileSync(f); if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) problems.push(`BOM: ${relative(root, f)}`);
   }
   // ㉗ 보이지 않는 날 문자 — 추적 텍스트 파일에 bidi 제어(U+202A–202E · U+2066–2069) · 너비 0(U+200B–200D) · 줄 중간 BOM(U+FEFF) · C1 제어(U+0080–009F)가
   //   들어가면 보이는 글과 실행되는 글이 달라진다(Trojan Source 꼴). 실측: 도구가 \uXXXX 이스케이프를 날 문자로 바꿔 시험 파일 11곳에 넣었다(O73).
   //   파일 첫 BOM은 ①이 본다 · 문서에 이스케이프(\u202E)로 적은 것은 날 문자가 아니라 통과
-  for (const x of invisibleChars(root)) (x.warn ? warnings : problems).push(x.text);   // docs 아래 evidence 폴더 원문은 경고만
+  for (const x of invisibleChars(root, all)) (x.warn ? warnings : problems).push(x.text);   // docs 아래 evidence 폴더 원문은 경고만
   // ② 도구 참조 vs 카탈로그
   const catalog = rd(join(root, '.harness', 'catalog.yaml'));
   const active = new Set([...catalog.matchAll(/^\s*-\s*name:\s*(\S+)[\s\S]*?status:\s*(\S+)/gm)].filter((m) => m[2] === 'active').map((m) => m[1]));
@@ -732,6 +764,31 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       const r = invisibleChars(d); if (r.length === 0) p.push('㉗ 첫 BOM · 무시 파일 제외 정상'); else console.error('㉗', r); } catch (e) { console.error('㉗ 단위', e.message); }
     rmSync(d, { recursive: true, force: true }); }
   want.push('㉗ 첫 BOM · 무시 파일 제외 정상');
+  // ①·㉗ 대상 목록(repoFiles) = walk − gitIgnored — 무시 폴더 · node_modules · 지운 추적 파일 · 무시되지 않은 중첩 저장소 · 한글 · 공백 이름 · git 밖
+  { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const d = mkdtempSync(join(tmpdir(), 'lint-files-')); const o = mkdtempSync(join(tmpdir(), 'lint-files-out-'));
+    const same = (r) => { const w = walk(r); const ign = gitIgnored(r, w); const a = w.filter((f) => !ign.has(relative(r, f).split(sep).join('/'))).sort(); const b = repoFiles(r).sort(); return a.length > 0 && a.join('\n') === b.join('\n') ? '' : JSON.stringify({ walk: a.map((f) => relative(r, f)), repoFiles: b.map((f) => relative(r, f)) }); };
+    try { const G = (c) => execSync(`git ${c}`, { cwd: d, stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
+      G('init -q -b main'); writeFileSync(join(d, '.gitignore'), 'ign/\n*.log\n');
+      for (const [p, t] of [['a.md', 'a'], ['del.md', 'd'], ['한글 이름.md', 'k'], ['ign/x.md', 'x'], ['node_modules/n.md', 'n'], ['sub/b.yaml', 'b'], ['u.md', 'u'], ['t.log', 'l'], ['nested/inner.md', 'i']]) { mkdirSync(dirname(join(d, p)), { recursive: true }); writeFileSync(join(d, p), t); }
+      execSync('git init -q -b main', { cwd: join(d, 'nested'), stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
+      G('add a.md del.md "한글 이름.md" sub/b.yaml .gitignore'); G('add -f t.log'); G('-c user.email=t@t -c user.name=t commit -q -m x'); rmSync(join(d, 'del.md'));   // t.log — 추적하는데 무시 규칙에 걸림(검사 대상)
+      writeFileSync(join(o, 'z.md'), 'z'); const e1 = same(d); const e2 = same(o);   // o — git 밖(walk 전부)
+      const inList = repoFiles(d).map((f) => relative(d, f).split(sep).join('/'));
+      if (!e1 && !e2 && inList.includes('t.log') && inList.includes('nested/inner.md') && !inList.includes('del.md') && !inList.some((f) => f.startsWith('node_modules/') || f.startsWith('ign/'))) p.push('①·㉗ 대상 목록 git ls-files = walk − 무시 정상'); else console.error('①·㉗ 대상 목록', e1, e2, inList); }
+    catch (e) { console.error('①·㉗ 대상 목록 예외', e.message.split('\n')[0]); }
+    rmSync(d, { recursive: true, force: true }); rmSync(o, { recursive: true, force: true }); }
+  want.push('①·㉗ 대상 목록 git ls-files = walk − 무시 정상');
+  // ⑭ catBlobs = 하나씩 git show — 줄바꿈 · 여러 바이트 글자 · 빈 파일 · 없는 경로 · blob 아님(트리)
+  { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const d = mkdtempSync(join(tmpdir(), 'lint-cat-'));
+    try { const G = (c) => execSync(`git ${c}`, { cwd: d, stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값
+      G('init -q -b main'); mkdirSync(join(d, 'f')); writeFileSync(join(d, 'f', 'm.yaml'), 'status: shipped\n한글 줄\r\n\n'); writeFileSync(join(d, 'f', 'e.md'), ''); writeFileSync(join(d, 'f', 'n.md'), 'no newline 끝');
+      G('-c core.autocrlf=false add -A'); G('-c user.email=t@t -c user.name=t commit -q -m x');   // autocrlf가 켜진 PC에서도 CR을 남긴다
+      const specs = ['HEAD:f/m.yaml', 'HEAD:f/none.md', 'HEAD:f/e.md', 'HEAD:f', 'HEAD:f/n.md', 'refs/heads/nope:f/m.yaml'];
+      const got = catBlobs(d, specs); const want1 = ['status: shipped\n한글 줄\r\n\n', null, '', null, 'no newline 끝', null];
+      if (JSON.stringify(got) === JSON.stringify(want1)) p.push('⑭ cat-file 묶음 읽기 정상'); else console.error('⑭ cat-file', JSON.stringify(got)); }
+    catch (e) { console.error('⑭ cat-file 예외', e.message.split('\n')[0]); }
+    rmSync(d, { recursive: true, force: true }); }
+  want.push('⑭ cat-file 묶음 읽기 정상');
   // ㉗ 단위(#57 리뷰 P2) — 넓힌 범위는 잡고 · 이모지 정상 쓰임은 통과
   { const c = (...xs) => String.fromCodePoint(...xs); const bad = [['LRM', c(0x61, 0x200e, 0x62)], ['ALM', c(0x61, 0x61c)], ['줄 구분', c(0x61, 0x2028)], ['태그 밀반입', c(0x61, 0xe0041, 0xe0042)], ['변형 선택자 연속', c(0x61, 0xfe0f, 0xfe0f)], ['공백 뒤 변형 선택자', c(0x20, 0xfe0f)], ['단어 결합', c(0x61, 0x2060)], ['글자 사이 ZWJ', c(0x61, 0x200d, 0x62)]];
     const good = [['가족 이모지', c(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467)], ['하트 VS16', c(0x2764, 0xfe0f)], ['키캡', c(0x31, 0xfe0f, 0x20e3)], ['잉글랜드 깃발', c(0x1f3f4, 0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f)], ['피부색 ZWJ', c(0x1f469, 0x1f3fd, 0x200d, 0x1f4bb)]];
