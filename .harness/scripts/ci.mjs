@@ -13,7 +13,7 @@ import { existsSync, readFileSync, appendFileSync, readdirSync } from 'node:fs';
 import { git as runGit, node as runNode } from './lib/run.mjs';   // 외부 명령은 셸 없이(lint ㉔ — child_process는 run.mjs만)
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { judge, fdrScope, NON_PRODUCT, nonProductOf, nonProductOfYaml, templateRep } from './check-branch-record.mjs';
+import { judge, fdrScope, fdrBase, parseWork, NON_PRODUCT, nonProductOf, nonProductOfYaml, templateRep } from './check-branch-record.mjs';
 import { isClutter } from './check-clutter.mjs';
 import { recordDir } from './lib/records.mjs';
 
@@ -180,6 +180,11 @@ export function prProblems(root, { base, head, changed, deleted = [], commits = 
   // 템플릿 저장소의 규칙 변경(REP, HARNESS §9 rep/<slug>) — 기록 ID가 없다. 승인은 PR 리뷰·병합. 면제 조건은 pre-commit과 같다(check-branch-record templateRep)
   if (!templateRep(root, head, changed, np)) for (const x of judge({ branch: head, base, staged: changed, scope: scopeId ? fdrScope(root, scopeId) : [], finishing: false, np })) p.push(`브랜치·scope: ${x}`);
   for (const f of changed.filter((f) => !deleted.includes(f) && isClutter(f))) p.push(`임시 파일: ${f} — .scratch/ 또는 evidence/로`);
+  // 병합 대상 — FDR PR의 base는 기록 머리 base:(없으면 work.base)와 같아야 한다. lint ⑭ · finish · pre-commit이 기록의 값으로 판정하므로, 실제 PR이 다른 곳으로 가면 그 판정이 헛것이 된다(#74 리뷰 F1).
+  //   다른 FDR 브랜치 위에 쌓은 PR(base가 fdr/*)은 견주지 않는다 — 대상은 그 사슬의 끝이다
+  { const pb = String(base || '').replace(/^origin\//, '');
+    if (scopeId && /^FDR-/.test(scopeId) && pb && !/^fdr\//.test(pb)) { const want = fdrBase(root, scopeId) || parseWork(baseYaml ?? rd(join(root, 'harness.yaml'))).values.base || 'main';
+      if (want !== pb) p.push(`병합 대상: 이 PR은 ${pb}로 가는데 ${scopeId} 기록의 대상은 ${want}다(기록 머리 base: — 없으면 work.base) — PR base를 ${want}로 바꾸거나 기록 머리에 「base: ${pb}」를 적는다`); } }
   return [...p, ...reviewProblems(root, { head, commits, showAt, np, changed, highSignoff, roundCapFrom: roundCapFromOfYaml(baseYaml ?? rd(join(root, 'harness.yaml'))) })];
 }
 
@@ -289,11 +294,14 @@ export function prCheck(root, b, head) {
 /** git을 인자 배열로 부른다(셸 없음). PR이 정하는 경로(`src/$(…).ts` 같은 이름)를 셸 문자열에 넣으면 리눅스 CI에서 명령이 된다(리뷰 #29 보안 P1) */
 function gx(args, cwd = ROOT) { try { return { ok: true, out: runGit(cwd, args, { raw: true }) }; } catch (e) { return { ok: false, out: String(e.stdout || ''), err: String(e.stderr || e.message || '') }; } }
 
+/** lint 단계에 넘기는 옵션 — PR 머리 브랜치를 HARNESS_CI_HEAD로(⑭: 브랜치 없는 체크아웃에서 자기 FDR · 대상 브랜치를 안다) */
+export const lintOpts = (head) => (head ? { env: { HARNESS_CI_HEAD: head } } : {});
+
 export function run(root = ROOT, { base = '', head = '' } = {}) {
   const results = [];
   const step = (name, r) => { results.push({ name, ...r }); console.log(`${r.ok ? '✔' : '✘'} ${name}${r.ok ? '' : '\n  ' + r.out.split('\n').slice(0, 12).join('\n  ')}`); };
-  const nd = (args) => { try { return { ok: true, out: String(runNode(root, args)).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || String(e.message) }; } };   // 인자 배열(셸 없음)
-  step('lint', nd(['.harness/scripts/lint.mjs']));
+  const nd = (args, opts = {}) => { try { return { ok: true, out: String(runNode(root, args, opts)).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || String(e.message) }; } };   // 인자 배열(셸 없음)
+  step('lint', nd(['.harness/scripts/lint.mjs'], lintOpts(head)));   // ⑭ — 브랜치 없는 체크아웃(PR)에서 자기 FDR이 들지 않은 겹침 쌍은 경고
   step('생성 인덱스 최신', nd(['.harness/scripts/build-index.mjs', '--check']));
   step('런타임 입구 최신', nd(['.harness/scripts/harness-build.mjs', '--check']));
   if (existsSync(join(root, 'init.mjs'))) {   // 템플릿 저장소 — 코어 전 self-test
@@ -457,6 +465,14 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     for (const s of ['가', '7', '-', '→', '\uFFFD']) if (!hasText(s)) fails.push(`보이는 한 글자를 빈 값으로 봄(U+${s.codePointAt(0).toString(16).toUpperCase()})`);
     if (!PR('FDR-260101-ok', ['src/a/.tmp-probe.mjs']).some((x) => /임시 파일/.test(x))) fails.push('임시 파일 미차단');
     if (!prProblems(t, { base: 'main', head: 'feature/x', changed: ['src/a.ts'] }).some((x) => /기록 ID 형식/.test(x))) fails.push('기록 아닌 브랜치 미차단');
+    // 병합 대상 — PR base ≠ 기록의 대상(base: · 없으면 work.base)이면 거부 · 같으면 통과 · fdr/* 위에 쌓은 PR은 견주지 않는다 · lint에는 머리 브랜치를 넘긴다
+    { const T = (base, yaml) => prProblems(t, { base, head: 'fdr/FDR-260101-ok', changed: ['src/a/x.ts', 'docs/features/FDR-260101-ok/fdr.md'], ...(yaml === undefined ? {} : { baseYaml: yaml }) }).filter((x) => /^병합 대상/.test(x));
+      const okP = join(t, 'docs/features/FDR-260101-ok/fdr.md'); const ok0 = readFileSync(okP, 'utf8'); const setB = (b) => w('docs/features/FDR-260101-ok/fdr.md', ok0.replace(/^---\r?\n/, (m) => `${m}base: ${b}\n`));
+      if (T('main').length || T('origin/main').length || !T('hold/x').length || T('fdr/FDR-260101-high').length || !T('main', 'work:\n  base: dev\n').length || T('dev', 'work:\n  base: dev\n').length) fails.push('병합 대상: base 칸 없는 기록(work.base) 판정');
+      setB('hold/x'); if (T('hold/x').length || T('origin/hold/x').length || !T('main').some((x) => x.includes('hold/x'))) fails.push('병합 대상: base: hold/x 기록 판정');
+      setB('fdr/FDR-260101-high'); if (T('main').length || !T('hold/x').length) fails.push('병합 대상: fdr/*를 적은 기록은 work.base로');
+      w('docs/features/FDR-260101-ok/fdr.md', ok0);
+      if (lintOpts('fdr/FDR-260101-ok').env?.HARNESS_CI_HEAD !== 'fdr/FDR-260101-ok' || lintOpts('').env) fails.push('lint에 PR 머리 브랜치를 넘기지 않음'); }
     if (prProblems(t, { base: 'main', head: 'rfc/RFC-260101-q', changed: ['src/any.ts'] }).some((x) => /리뷰/.test(x))) fails.push('rfc PR에 리뷰 요구');
     // plan/* — PLAN은 파일 한 장. 기록·문서만이면 판정을 요구하지 않고, 들어온 FDR은 그 기록의 판정을 본다
     const PLP = (changed, commits = null) => reviewProblems(t, { head: 'plan/PLAN-260101-p', changed, commits });
