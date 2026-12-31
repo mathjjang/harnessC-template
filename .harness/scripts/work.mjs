@@ -177,11 +177,12 @@ export function start(root, id, options = {}) {
   return openWorktree(root, id, config(root), options);
 }
 
-/** ff로 병합이 끝났는가 — 기록이 shipped이고 브랜치가 그 FDR의 대상 브랜치 안. 대상과 상태는 worktree(브랜치)의 기록이 앞선다: 격리 브랜치로 간 FDR은 본 트리(main)의 사본에 shipped도 base:도 없다(#74 리뷰 F9) */
-function ffMerged(root, id, c) {
+/** ff로 병합이 끝났는가 — 기록이 shipped이고 브랜치가 그 FDR의 대상 브랜치 안. worktree(브랜치)의 기록과 본 트리의 기록 가운데 하나라도 그러면 끝난 것:
+ *  격리 브랜치로 간 FDR은 본 트리(main)의 사본에 shipped도 base:도 없고(#74 리뷰 F9), 손으로 병합해 본 트리에서 shipped로 고친 FDR은 worktree 사본이 옛 상태다(#74 재리뷰 N2) */
+export function ffMerged(root, id, c) {
   const branch = branchOf(id); if (!branchExists(root, branch)) return false;
-  const wt = join(root, c.dir || '.worktrees', id); const rec = (existsSync(wt) && record(wt, id)) || record(root, id);
-  return rec?.status === 'shipped' && isAncestor(root, branch, targetRef(root, targetOf(rec, c), c));
+  const wt = join(root, c.dir || '.worktrees', id);
+  return [existsSync(wt) ? record(wt, id) : null, record(root, id)].some((rec) => rec?.status === 'shipped' && isAncestor(root, branch, targetRef(root, targetOf(rec, c), c)));
 }
 function outstandingWorktrees(root, base, merged, c = { base }) {
   const refs = git(root, ['worktree', 'list', '--porcelain', '-z'], { raw: true }).split('\0');
@@ -810,6 +811,14 @@ if (process.argv.includes('--self-test')) {
       g('switch -q hold/z'); let fh; try { fh = finish(tmp, h1.id, { gates: false, rescueLimit: 1024 }); } catch (e) { fails.push('finish(대상 hold/z) 거부: ' + e.message); }
       if (fh && (fh.merged !== 'ff' || !existsSync(join(tmp, 'src', 'hold.ts')) || g('rev-parse main') !== m0 || g(`branch --list "fdr/${h1.id}"`))) fails.push('finish(대상 hold/z): hold/z에 ff되지 않았거나 main이 움직임 ' + JSON.stringify(fh));
       g('switch -q main'); if (existsSync(join(tmp, 'src', 'hold.ts'))) fails.push('finish(대상 hold/z): main에 제품 코드가 닿음');
+      // ffMerged — 본 트리(main)에서: 격리 브랜치에 ff로 든 worktree(기록의 shipped · base:가 브랜치에만) · 손으로 main에 병합하고 본 트리에서 shipped로 고친 것(worktree 사본은 옛 상태) 둘 다 끝난 것
+      { const mk2 = (slug) => { const x = mk(tmp, 'fdr', slug, slug, { agent: 't', profile: 'lite' }); fill(x); g('add -A'); g(`commit -q -m ${slug}`); return x; };
+        const m1 = mk2('ffm-hold'); g('branch -q -f hold/z main'); const w1 = start(tmp, m1.id, { base: 'hold/z', claim: false });
+        const r1 = record(w1.path, m1.id); writeFileSync(r1.main, rd(r1.main).replace(/^status: .*$/m, 'status: shipped')); g('add -A', w1.path); g('commit -q -m shipped', w1.path); g(`branch -q -f hold/z "fdr/${m1.id}"`);
+        const m2 = mk2('ffm-hand'); const w2x = start(tmp, m2.id, { claim: false }); writeFileSync(join(w2x.path, 'src', 'hand.ts'), 'h'); g('add -A', w2x.path); g('commit -q -m hand', w2x.path);
+        const before = ffMerged(tmp, m2.id, c0); g(`merge -q --ff-only "fdr/${m2.id}"`); const r2 = record(tmp, m2.id); writeFileSync(r2.main, rd(r2.main).replace(/^status: .*$/m, 'status: shipped')); g('add -A'); g('commit -q -m hand-shipped');
+        if (!ffMerged(tmp, m1.id, c0) || before || !ffMerged(tmp, m2.id, c0)) fails.push('ffMerged: ' + JSON.stringify([ffMerged(tmp, m1.id, c0), before, ffMerged(tmp, m2.id, c0)]));
+        for (const [w, x] of [[w1, m1], [w2x, m2]]) { g(`worktree remove --force "${w.path}"`); g(`branch -D "fdr/${x.id}"`); } }
       // setRecordBase — 칸이 있으면 값만(주석 · CRLF 그대로), 없으면 scope: 아래, scope도 없으면 false
       { const sf = join(tmp, '.scratch', 'setbase'); mkdirSync(sf, { recursive: true }); const one = (name, body) => { const p = join(sf, name); writeFileSync(p, body); const r = setRecordBase(p, 'hold/z'); return [r, rd(p)]; };
         const [r1, t1] = one('manifest.yaml', 'id: x\r\nscope: []   # s\r\nbase: null                    # 대상\r\nstages:\r\n  - { base: no }\r\n'); const [r2, t2] = one('fdr.md', '---\nid: x\nscope: [a]\n---\nbase: body\n'); const [r3] = one('a/../none.md', '# 머리말 없음\n');

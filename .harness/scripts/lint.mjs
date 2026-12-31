@@ -492,7 +492,7 @@ export function lint(root) {
   const names = isGit ? branchNames(root) : null;
   for (const x of liveFdrs) {
     const raw = x.base; const t = targetName(raw);
-    if (raw && (!t || (names && !names.has(t)))) { (x.id === own ? problems : warnings).push(`병합 대상: ${x.id}의 base(${raw})는 ${t ? '이 저장소에 없는 브랜치다(로컬 · origin — 글자 그대로 견준다 · 원격에만 있으면 git fetch)' : '병합 대상이 될 수 없다(HEAD · 다른 기록의 브랜치 fdr/* · rfc/* · 이름 꼴 아님)'} — ${base}로 읽는다. 기록 머리의 base:를 고치거나 지운다`); x.base = base; }
+    if (raw && (!t || (t !== base && names && !names.has(t)))) { (x.id === own ? problems : warnings).push(`병합 대상: ${x.id}의 base(${raw})는 ${t ? '이 저장소에 없는 브랜치다(로컬 · origin — 글자 그대로 견준다 · 원격에만 있으면 git fetch)' : '병합 대상이 될 수 없다(HEAD · 다른 기록의 브랜치 fdr/* · rfc/* · 이름 꼴 아님)'} — ${base}로 읽는다. 기록 머리의 base:를 고치거나 지운다`); x.base = base; }
     else x.base = t || base;
   }
   //   격리 브랜치로 가는 FDR은 그 브랜치에서 닫힌다 — ID마다 work.base와 자기 대상 브랜치에서 본다

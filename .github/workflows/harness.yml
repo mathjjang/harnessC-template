@@ -4,6 +4,7 @@
 name: harness
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]   # edited — PR base를 바꾸면 다시 돈다(ci.mjs가 PR base와 기록의 병합 대상을 견준다)
   push:
     branches: [main]
 jobs:
