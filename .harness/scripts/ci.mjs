@@ -292,8 +292,8 @@ function gx(args, cwd = ROOT) { try { return { ok: true, out: runGit(cwd, args, 
 export function run(root = ROOT, { base = '', head = '' } = {}) {
   const results = [];
   const step = (name, r) => { results.push({ name, ...r }); console.log(`${r.ok ? '✔' : '✘'} ${name}${r.ok ? '' : '\n  ' + r.out.split('\n').slice(0, 12).join('\n  ')}`); };
-  const nd = (args) => { try { return { ok: true, out: String(runNode(root, args)).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || String(e.message) }; } };   // 인자 배열(셸 없음)
-  step('lint', nd(['.harness/scripts/lint.mjs']));
+  const nd = (args, opts = {}) => { try { return { ok: true, out: String(runNode(root, args, opts)).trim() }; } catch (e) { return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}`.trim() || String(e.message) }; } };   // 인자 배열(셸 없음)
+  step('lint', nd(['.harness/scripts/lint.mjs'], head ? { env: { HARNESS_CI_HEAD: head } } : {}));   // ⑭ — 브랜치 없는 체크아웃(PR)에서 자기 FDR이 들지 않은 겹침 쌍은 경고
   step('생성 인덱스 최신', nd(['.harness/scripts/build-index.mjs', '--check']));
   step('런타임 입구 최신', nd(['.harness/scripts/harness-build.mjs', '--check']));
   if (existsSync(join(root, 'init.mjs'))) {   // 템플릿 저장소 — 코어 전 self-test

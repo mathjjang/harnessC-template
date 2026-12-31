@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RECORD_PATH_RE, recordDir, recordRel } from './lib/records.mjs';
+import { recordBase } from './lib/refs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NON_PRODUCT_DIR = /^(docs|rules|mockups|\.harness|\.claude|\.agents|\.gemini|\.github|\.kilo|\.harnessc|\.scratch|\.worktrees|collab)\//;   // 문서·규칙·목업(embedded)·장치(런타임 입구 포함 · .kilo는 코어 입구가 아니어도 런타임 로컬 파일 자리 — ADR-261130-remove-kilo-entry · .harnessc는 익스텐션 장치 폴더 — 에이전트 정의 .harnessc/agents/)
@@ -145,6 +146,7 @@ export function judge({ branch, base = 'main', staged, scope = [], finishing = f
 }
 
 /** 스테이징된 경로 — 삭제·이동 전 경로까지(--no-renames: 이동은 삭제+추가). 제품 파일을 지우거나 docs/로 옮기는 것도 제품 변경이다(ci.mjs changedFiles와 같은 기준) */
+/** base는 이름 하나 또는 목록 — 격리 브랜치로 가는 FDR(기록 머리 base:)은 그 브랜치를 merge로 받는다 */
 export function stagedPaths(cwd, base = 'main') {
   const list = (extra = []) => gitPaths(cwd, ['diff', '--cached', '--name-only', '--no-renames', ...extra], { quiet: true });   // -z(O57 — " \ 줄바꿈 든 이름)   // 인자 배열(셸 없음)
   const all = list();
@@ -152,9 +154,15 @@ export function stagedPaths(cwd, base = 'main') {
   // 이 브랜치의 변경이 아니다 — 들어오는 판 대비로 달라진 것(이 브랜치 몫 · 충돌 해소 · 들어온 것을 되돌리거나 뺀 것)을 판정한다(실증 O27: 쌓은 브랜치가 main을 merge로 받는 길이 막혔다).
   // HEAD 대비와 교집합을 내면 「들어온 남의 기록을 되돌림 · 인덱스에서 뺌」이 HEAD와 같아져 빠졌다(리뷰 P2) — 들어온 판 대비 전부를 본다
   let mh = ''; try { mh = runGit(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { quiet: true }); } catch { return all; }
-  const fromBase = [base, `origin/${base}`].some((b) => { try { runGit(cwd, ['merge-base', '--is-ancestor', mh, b], { quiet: true }); return true; } catch { return false; } });
+  const fromBase = [base].flat().filter(Boolean).flatMap((b) => [b, `origin/${b}`]).some((b) => { try { runGit(cwd, ['merge-base', '--is-ancestor', mh, b], { quiet: true }); return true; } catch { return false; } });
   if (!fromBase) return all;   // 기준 브랜치가 아닌 것을 병합 — 들어오는 변경 전부가 이 브랜치 몫(지금처럼)
   return list([mh]);
+}
+
+/** FDR 기록 머리의 병합 대상(base:) — 없으면 ''. fdr.md는 머리말만 읽는다 */
+export function fdrBase(root, id) {
+  const dir = join(root, recordDir(id), id);
+  return recordBase(existsSync(join(dir, 'manifest.yaml')) ? rd(join(dir, 'manifest.yaml')) : (rd(join(dir, 'fdr.md')).match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1]);
 }
 
 /** pre-commit 판정 — 반환 [거부 사유]. root의 harness.yaml(work.base·work.root_files)과 FDR scope를 읽는다 */
@@ -311,15 +319,21 @@ if (process.argv.includes('--self-test')) {
       const ss = stagedPaths(t, 'main');
       if (!ss.includes('src/side/s.ts')) { fail++; console.error('FAIL O27 기준 아닌 브랜치 병합은 그 변경도 판정해야', ss); }
       G('merge --abort');
+      // 격리 브랜치로 가는 FDR(기록 머리 base:)은 그 브랜치를 merge로 받는다 — 대상 목록에 든 브랜치도 기준 브랜치(빈 이름은 버린다)
+      G('branch -q -f hold/x fdr/FDR-260101-side'); try { G('merge --no-ff --no-commit hold/x'); } catch { /* */ }
+      if (stagedPaths(t, ['main', 'hold/x']).includes('src/side/s.ts') || !stagedPaths(t, ['main', '']).includes('src/side/s.ts')) { fail++; console.error('FAIL 대상 브랜치(base:) merge로 받기', stagedPaths(t, ['main', 'hold/x']), stagedPaths(t, ['main', ''])); }
+      G('merge --abort');
+      put('docs/features/FDR-260101-mine/fdr.md', '---\nid: FDR-260101-mine\nscope: []\nbase: origin/hold/x   # 대상\n---\nbase: other\n'); put('docs/features/FDR-260101-std/manifest.yaml', 'id: FDR-260101-std\nbase: null   # 비면 work.base\n'); put('docs/features/FDR-260101-body/fdr.md', '---\nid: FDR-260101-body\n---\nbase: hold/x\n');
+      if (fdrBase(t, 'FDR-260101-mine') !== 'hold/x' || fdrBase(t, 'FDR-260101-std') !== '' || fdrBase(t, 'FDR-260101-body') !== '' || fdrBase(t, 'FDR-260101-none') !== '' || fdrBase(t, '') !== '') { fail++; console.error('FAIL fdrBase — 머리말의 base:만 · 없으면 빈 값'); }
     } catch (e) { fail++; console.error('FAIL O27 예외', e.message.split(String.fromCharCode(10))[0]); }
     rm(t, { recursive: true, force: true }); }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (브랜치·경로 ${cases.length}건 · glob · 삭제·이동 스테이징 2 · 병합 커밋(main 받기 · 다른 브랜치) 2 · pre-commit 루트 파일 확장 5(하위 경로 버림 2·CRLF 블록 목록 1) · work 절 해석 23(해석 실패 16) · 블록 스칼라 1 · values·lists 1 · work.base 1 · rep/ 면제 6)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (브랜치·경로 ${cases.length}건 · glob · 삭제·이동 스테이징 2 · 병합 커밋(main 받기 · 다른 브랜치) 2 · pre-commit 루트 파일 확장 5(하위 경로 버림 2·CRLF 블록 목록 1) · work 절 해석 23(해석 실패 16) · 블록 스칼라 1 · values·lists 1 · work.base 1 · rep/ 면제 6 · 병합 대상(base:) 2)`);
   process.exit(fail ? 1 : 0);
 }
 
 const g = (args) => runGit(ROOT, args, { quiet: true });
 let branch = ''; try { branch = g(['branch', '--show-current']); } catch { process.exit(0); }
 if (!branch) process.exit(0);   // detached — 병합·리베이스 중간 상태는 판정하지 않는다
-const problems = precommit(ROOT, { branch, staged: stagedPaths(ROOT, workOf(ROOT).base || 'main'), finishing: process.env.HARNESS_WORK_FINISH === '1' });
+const problems = precommit(ROOT, { branch, staged: stagedPaths(ROOT, [workOf(ROOT).base || 'main', fdrBase(ROOT, (branch.match(/^fdr\/([A-Z]+-\d{6}-[a-z0-9-]+)$/) || [])[1] || '')]), finishing: process.env.HARNESS_WORK_FINISH === '1' });
 if (problems.length) { console.log('[check-branch-record] ' + problems.join('\n[check-branch-record] ')); process.exit(1); }
 }
