@@ -24,7 +24,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseReferences, dirtyReadOnlyRefs, recordBase } from './lib/refs.mjs';
+import { parseReferences, dirtyReadOnlyRefs, recordBaseRaw, targetName, branchNames } from './lib/refs.mjs';
 import { hashCore } from './lib/core-files.mjs';
 import { localIndexProblems } from './lib/generated-index.mjs';
 import { DOCS_DIRS, listRecords, OWNER_FROM, OWNER_RE } from './lib/records.mjs';
@@ -211,22 +211,23 @@ export function fdrBranchScopes(root) {
     const local = ref.startsWith('refs/heads/'); if (out.has(id) && !local) continue;   // 로컬 브랜치가 원격보다 앞선다
     const head = branchHead(body[2 * k], body[2 * k + 1]);
     if (head == null) continue;
-    out.set(id, { id, scope: scopeOf(head), from: `브랜치 ${local ? '' : 'origin/'}fdr/${id}`, closed: CLOSED(head), base: recordBase(head) });
+    out.set(id, { id, scope: scopeOf(head), from: `브랜치 ${local ? '' : 'origin/'}fdr/${id}`, closed: CLOSED(head), base: recordBaseRaw(head) });
   }
   return [...out.values()];
 }
 /** ⑭ O63 — 남의 기록 상태는 base 쪽 것이 앞선다: 옛 main 위 브랜치에서는 이미 main에서 shipped가 된 FDR이 in-progress 사본으로 남아 그 브랜치 커밋을 「scope 겹침」으로 막았다.
  *  ids 중 base(work.base · 로컬과 origin/ 둘 다)에서 shipped · closed · abandoned인 것의 Set. 지금 체크아웃한 브랜치의 FDR은 묻지 않는다(자기 기록은 작업 트리 그대로).
- *  base는 이름 하나 또는 목록 — 격리 브랜치(기록 머리 base:)로 가는 FDR은 거기서 닫힌다: 그 브랜치에서 shipped면 옛 사본이 in-progress여도 뺀다. 이름 꼴이 아닌 것은 버린다 */
-export function baseClosedFdrs(root, ids, base = 'main') {
+ *  targets(id → 그 FDR의 병합 대상) — 격리 브랜치(기록 머리 base:)로 가는 FDR은 거기서 닫힌다: **자기 대상 브랜치**에서 shipped면 옛 사본이 in-progress여도 뺀다.
+ *  남의 대상 브랜치에 있는 닫힌 사본은 보지 않는다(무관한 FDR이 base:를 적었다고 main으로 가는 FDR이 겹침에서 빠지면 안 된다 — #74 리뷰 F2) */
+export function baseClosedFdrs(root, ids, base = 'main', targets = {}) {
   const gitRun = (...args) => { try { return runGit(root, args, { quiet: true, raw: true }); } catch { return null; } };
   const top = gitRun('rev-parse', '--show-toplevel'); if (!top || resolve(top.trim()).toLowerCase() !== resolve(root).toLowerCase()) return new Set();
-  const bases = [...new Set([base].flat())].filter((b) => SAFE_REF.test(b)); if (!bases.length) return new Set();
+  if (!SAFE_REF.test(base)) return new Set();
   const cur = (gitRun('branch', '--show-current') || '').trim(); const out = new Set();
-  const refs = bases.flatMap((b) => [`refs/heads/${b}`, `refs/remotes/origin/${b}`]).filter((r) => gitRun('rev-parse', '-q', '--verify', r));
-  const cand = ids.filter((id) => /^FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && `fdr/${id}` !== cur).flatMap((id) => refs.map((ref) => ({ id, ref })));
+  const seen = new Map(); const refsOf = (b) => { if (!seen.has(b)) seen.set(b, SAFE_REF.test(b) ? [`refs/heads/${b}`, `refs/remotes/origin/${b}`].filter((r) => gitRun('rev-parse', '-q', '--verify', r)) : []); return seen.get(b); };
+  const cand = ids.filter((id) => /^FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && `fdr/${id}` !== cur).flatMap((id) => [...new Set([base, targets[id] || base])].flatMap(refsOf).map((ref) => ({ id, ref })));
   const body = catBlobs(root, cand.flatMap(({ ref, id }) => [`${ref}:docs/features/${id}/manifest.yaml`, `${ref}:docs/features/${id}/fdr.md`]));
-  for (const [k, { id }] of cand.entries()) { const head = branchHead(body[2 * k], body[2 * k + 1]); if (head && CLOSED(head)) out.add(id); }   // base 가운데 하나에서라도 닫혔으면
+  for (const [k, { id }] of cand.entries()) { const head = branchHead(body[2 * k], body[2 * k + 1]); if (head && CLOSED(head)) out.add(id); }   // work.base · 자기 대상 가운데 하나에서라도 닫혔으면
   return out;
 }
 
@@ -475,23 +476,32 @@ export function lint(root) {
     const risk = yamlScalar(head, 'risk').replace(/^["']|["']$/g, '');   // ⑱ risk 값 — 오타·대문자는 high 검사(ci 사인오프·서브에이전트 거부)를 비켜 갈 수 있다. 비어 있으면 ci가 low로 읽는다(양식은 늘 low로 채운다)
     if (risk && !['low', 'medium', 'high'].includes(risk)) problems.push(`risk 값: ${n}의 risk(${risk})는 low|medium|high(소문자) 중 하나 — HARNESS §4`);
     if (CLOSED(head)) continue;   // shipped = 이미 main에 병합 — 동시 편집 위험이 없다. 겹침은 병합 전(draft·in-progress)끼리만
-    liveFdrs.push({ id: n, scope: scopeOf(head), from: '', base: recordBase(head) });
+    liveFdrs.push({ id: n, scope: scopeOf(head), from: '', base: recordBaseRaw(head) });
   }
   // O43 — 브랜치 쪽 scope도 본다: 진행 중 FDR의 scope는 그 브랜치(fdr/<ID>)의 기록에서 먼저 바뀐다. main만 보면 다른 PLAN · FDR이 같은 파일을 넣은 것을 놓친다.
   // 로컬 fdr/* 브랜치(없으면 origin/fdr/*)의 기록이 있으면 그 FDR의 scope로 쓴다(지금 체크아웃한 브랜치의 FDR은 작업 트리 그대로). 이 저장소가 git 최상위일 때만
   for (const b of fdrBranchScopes(root)) { const i = liveFdrs.findIndex((x) => x.id === b.id); if (b.closed) { if (i >= 0) liveFdrs.splice(i, 1); continue; } if (i >= 0) liveFdrs[i] = b; else liveFdrs.push(b); }
   // O63 — base(main · origin/main)에서 이미 shipped · closed인 FDR은 이 브랜치의 옛 사본이 in-progress여도 겹침에서 뺀다(개발자가 매번 main을 merge해야 풀리던 막힘)
-  //   격리 브랜치로 가는 FDR은 그 브랜치에서 닫힌다 — 활성 FDR이 가리키는 대상 브랜치도 같이 본다
-  for (const x of liveFdrs) x.base = x.base || base;
-  const done = baseClosedFdrs(root, liveFdrs.map((x) => x.id), [base, ...liveFdrs.map((x) => x.base)]);
-  for (let i = liveFdrs.length - 1; i >= 0; i--) if (done.has(liveFdrs[i].id)) liveFdrs.splice(i, 1);
   let branch = '';
   try { branch = runGit(root, ['branch', '--show-current'], { quiet: true }); } catch { /* Git 없는 검증에서는 기존 게이트 적용 */ }
+  // 자기 FDR · 지금 브랜치 — 브랜치 이름으로 안다. 브랜치가 없는 체크아웃(PR CI)은 HARNESS_CI_HEAD(ci.mjs가 넘긴다)
+  const here = branch || process.env.HARNESS_CI_HEAD || '';
+  const own = (here.match(/^fdr\/(FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*)$/) || [])[1] || '';
+  // 대상 칸의 값은 믿지 않는다(#74 리뷰 F1 · F3) — 대상이 될 수 없는 이름(HEAD · fdr/* · rfc/* · 이름 꼴 아님)과 이 저장소에 없는 브랜치(오타 · 대소문자)는 work.base로 읽고 알린다:
+  //   자기 FDR이면 막고(고칠 수 있는 쪽), 남의 FDR이면 경고. 틀린 값이 「대상이 다르다」로 읽혀 main으로 가는 겹침이 경고로 내려가지 않게
+  const names = isGit ? branchNames(root) : null;
+  for (const x of liveFdrs) {
+    const raw = x.base; const t = targetName(raw);
+    if (raw && (!t || (names && !names.has(t)))) { (x.id === own ? problems : warnings).push(`병합 대상: ${x.id}의 base(${raw})는 ${t ? '이 저장소에 없는 브랜치다(로컬 · origin — 글자 그대로 견준다 · 원격에만 있으면 git fetch)' : '병합 대상이 될 수 없다(HEAD · 다른 기록의 브랜치 fdr/* · rfc/* · 이름 꼴 아님)'} — ${base}로 읽는다. 기록 머리의 base:를 고치거나 지운다`); x.base = base; }
+    else x.base = t || base;
+  }
+  //   격리 브랜치로 가는 FDR은 그 브랜치에서 닫힌다 — ID마다 work.base와 자기 대상 브랜치에서 본다
+  const done = baseClosedFdrs(root, liveFdrs.map((x) => x.id), base, Object.fromEntries(liveFdrs.map((x) => [x.id, x.base])));
+  for (let i = liveFdrs.length - 1; i >= 0; i--) if (done.has(liveFdrs[i].id)) liveFdrs.splice(i, 1);
   // 막는 자리 — 대상이 같은 쌍을 그 쌍의 FDR 브랜치에서. 병합을 받는 브랜치(work.base · main · 활성 FDR의 대상)에서는 문서 커밋을 막지 않게 경고,
   //   이 브랜치의 FDR이 들지 않은 쌍도 경고(그 쌍은 두 FDR의 브랜치에서 각각 막힌다 — 무관한 FDR의 커밋 · 병합 전 검사까지 세우지 않는다).
-  //   자기 FDR은 브랜치 이름으로 안다. 브랜치가 없는 체크아웃(PR CI)은 HARNESS_CI_HEAD. 둘 다 아니면(plan/* 등) 모든 쌍을 막는다
-  const own = ((branch || process.env.HARNESS_CI_HEAD || '').match(/^fdr\/(FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*)$/) || [])[1] || '';
-  const onTarget = branch === base || branch === 'main' || liveFdrs.some((x) => x.base === branch);
+  //   자기 FDR을 모르면(plan/* 등 · 머리 이름 없는 분리 체크아웃) 모든 쌍을 막는다. 대상 브랜치를 옮기는 PR(머리가 hold/…)의 CI도 대상 브랜치 위로 본다
+  const onTarget = here === base || here === 'main' || liveFdrs.some((x) => x.base === here);
   for (let i = 0; i < liveFdrs.length; i++) for (let j = i + 1; j < liveFdrs.length; j++) for (const a of liveFdrs[i].scope) for (const b of liveFdrs[j].scope) {
     if (!scopeOverlap(a, b)) continue;
     const A = liveFdrs[i], B = liveFdrs[j]; const pair = `scope 겹침: ${A.id}(${a}${A.from ? ` · ${A.from}` : ''}) ↔ ${B.id}(${b}${B.from ? ` · ${B.from}` : ''})`;
@@ -760,6 +770,13 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
       const both = () => { const r = lint(t3); const f = (a) => a.filter((x) => x.startsWith('scope 겹침')); return { P: f(r), W: f(r.warnings) }; };
       const pairOf = (a, b) => (x) => x.includes(`FDR-000000-${a}(`) && x.includes(`FDR-000000-${b}(`);
       fdrB('FDR-000000-new', 'in-progress', 'src/x/n.ts', 'base: origin/hold/a   # 병합 대상'); G('add -A'); G('commit -q -m new-base');
+      // 대상 칸의 값은 믿지 않는다 — 없는 브랜치 · 대소문자만 다른 이름 · HEAD · fdr/*는 work.base로 읽고(겹침 그대로 막음) 자기 FDR이면 막는다
+      { const bad = []; const chk = (label) => { const r = lint(t3); if (!r.some(pairOf('main', 'new')) || !r.some((x) => x.startsWith('병합 대상: FDR-000000-new의 base('))) bad.push(label); };
+        chk('없는 브랜치'); G('branch -q hold/a main'); G('branch -q Hold/b main');
+        for (const v of ['hold/A', 'HEAD', 'fdr/FDR-000000-new', 'fdr/FDR-000000-main', 'a b']) { fdrB('FDR-000000-new', 'in-progress', 'src/x/n.ts', `base: ${v}`); chk(v); }
+        G('checkout -q -- docs'); G('switch -q main'); const onMain = lint(t3); G('branch -q -m hold/a hold/gone'); const mw = lint(t3); G('branch -q -m hold/gone hold/a'); G('switch -q fdr/FDR-000000-new');
+        if (onMain.some((x) => x.startsWith('병합 대상')) || mw.some((x) => x.startsWith('병합 대상')) || !mw.warnings.some((x) => x.startsWith('병합 대상: FDR-000000-new'))) bad.push('남의 FDR의 틀린 대상은 경고');
+        if (!bad.length) p.push('⑭ 대상 칸의 틀린 값은 work.base로 읽고 알림'); else console.error('⑭ 대상 값 검증', bad); }
       const d1 = both();
       if (!d1.P.some(pairOf('main', 'new')) && d1.W.some((x) => pairOf('main', 'new')(x) && /병합 대상이 다르다\((main ↔ hold\/a|hold\/a ↔ main)\)/.test(x))) p.push('⑭ 대상이 다른 겹침은 경고(칸 없는 기록은 work.base)');
       else console.error('⑭ 대상 다름', d1);
@@ -775,14 +792,20 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
         if (e0.P.some(pairOf('peer', 'peertwo')) && !e1.P.some(pairOf('peer', 'peertwo')) && e1.W.some(pairOf('peer', 'peertwo')) && e1.P.some(pairOf('new', 'peer'))) p.push('⑭ 브랜치 없는 체크아웃은 HARNESS_CI_HEAD로 자기 FDR');
         else console.error('⑭ CI 머리', { e0, e1 }); }
       // 격리 브랜치에서 shipped — 옛 사본(fdr/FDR-000000-peer)이 in-progress여도 뺀다. 대상 브랜치 위에서는 그 브랜치로 오는 쌍을 막지 않는다
-      G('switch -q main'); G('switch -q -c hold/a'); fdrB('FDR-000000-peer', 'shipped', 'src/x/**', 'base: hold/a'); G('add -A'); G('commit -q -m peer-shipped-on-hold');
+      // 남의 대상 브랜치에 있는 닫힌 사본은 보지 않는다 — hold/a에서 접은 FDR-000000-main(main으로 가는 · 진행 중)은 겹침에 남는다(#74 리뷰 F2)
+      G('switch -q hold/a'); fdr('FDR-000000-main', 'abandoned', 'src/x/**'); G('add -A'); G('commit -q -m main-abandoned-on-hold'); G('switch -q main'); G('switch -q -c fdr/FDR-000000-mainpeer'); fdr('FDR-000000-mainpeer', 'in-progress', 'src/x/m.ts'); G('add -A'); G('commit -q -m mainpeer');
+      { const r = lint(t3); if (r.some(pairOf('main', 'mainpeer'))) p.push('⑭ 닫힘은 자기 대상 브랜치에서만'); else console.error('⑭ 남의 대상 브랜치의 닫힌 사본', r.filter((x) => x.startsWith('scope 겹침')), r.warnings.filter((x) => x.startsWith('scope 겹침'))); }
+      G('switch -q main'); G('branch -q -D fdr/FDR-000000-mainpeer');
+      G('switch -q hold/a'); fdrB('FDR-000000-peer', 'shipped', 'src/x/**', 'base: hold/a'); G('add -A'); G('commit -q -m peer-shipped-on-hold');
       const d3h = both(); G('switch -q fdr/FDR-000000-new'); const d3 = both();
       if (![...d3.P, ...d3.W].some((x) => x.includes('FDR-000000-peer(')) && d3.P.some(pairOf('new', 'peertwo'))) p.push('⑭ 대상 브랜치에서 닫힌 FDR은 겹침에서 빠짐');
       else console.error('⑭ 대상 브랜치에서 닫힘', d3);
-      if (!d3h.P.length && d3h.W.some(pairOf('new', 'peertwo'))) p.push('⑭ 대상 브랜치 위에서는 경고'); else console.error('⑭ 대상 브랜치 위', d3h);
+      // 대상 브랜치를 옮기는 PR의 CI(분리 체크아웃 · 머리 hold/a)도 대상 브랜치 위로 본다
+      G('switch -q --detach hold/a'); const keepH = process.env.HARNESS_CI_HEAD; process.env.HARNESS_CI_HEAD = 'hold/a'; const d3c = both(); if (keepH === undefined) delete process.env.HARNESS_CI_HEAD; else process.env.HARNESS_CI_HEAD = keepH; G('switch -q fdr/FDR-000000-new');
+      if (!d3h.P.length && d3h.W.some(pairOf('new', 'peertwo')) && !d3c.P.length && d3c.W.some(pairOf('new', 'peertwo'))) p.push('⑭ 대상 브랜치 위에서는 경고'); else console.error('⑭ 대상 브랜치 위', d3h, d3c);
     } catch (e) { console.error('⑭ O43 예외', e.message.split('\n')[0]); }
     rmSync(t3, { recursive: true, force: true }); }
-  want.push('⑭ 브랜치 쪽 scope(O43) 정상', '⑭ 체크아웃 브랜치는 작업 트리', '⑭ 이상한 브랜치 이름 무시', '⑭ 로컬 우선 · 원격만이면 원격', '⑭ O63 남의 기록 상태는 base 쪽(main · origin/main)', '⑭ 대상이 다른 겹침은 경고(칸 없는 기록은 work.base)', '⑭ 대상이 같은 겹침은 자기 FDR이 든 쌍만 막음', '⑭ 브랜치 없는 체크아웃은 HARNESS_CI_HEAD로 자기 FDR', '⑭ 대상 브랜치에서 닫힌 FDR은 겹침에서 빠짐', '⑭ 대상 브랜치 위에서는 경고');
+  want.push('⑭ 브랜치 쪽 scope(O43) 정상', '⑭ 체크아웃 브랜치는 작업 트리', '⑭ 이상한 브랜치 이름 무시', '⑭ 로컬 우선 · 원격만이면 원격', '⑭ O63 남의 기록 상태는 base 쪽(main · origin/main)', '⑭ 대상이 다른 겹침은 경고(칸 없는 기록은 work.base)', '⑭ 대상이 같은 겹침은 자기 FDR이 든 쌍만 막음', '⑭ 브랜치 없는 체크아웃은 HARNESS_CI_HEAD로 자기 FDR', '⑭ 대상 브랜치에서 닫힌 FDR은 겹침에서 빠짐', '⑭ 대상 브랜치 위에서는 경고', '⑭ 대상 칸의 틀린 값은 work.base로 읽고 알림', '⑭ 닫힘은 자기 대상 브랜치에서만');
   // --json 계약(harnessc.lint/1): 첫 키 schema · ok · violations(글 출력과 같은 문장) · 종료 코드가 글 출력과 같다
   { const r0 = join(HERE, '..', '..'); const v = lint(r0); let j, code = 0;
     try { j = JSON.parse(execSync(`"${process.execPath}" "${fileURLToPath(import.meta.url)}" --root "${r0}" --json`, { encoding: 'utf8' }).trim()); } catch (e) { code = e.status; try { j = JSON.parse(String(e.stdout).trim()); } catch { j = null; } }   // shell-ok: self-test 임시 저장소 · 고정 값

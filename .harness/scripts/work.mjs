@@ -24,7 +24,7 @@ import { RECORD_DIRS, recordDir, recordRel, ownerOf, withOwner } from './lib/rec
 import { LOCAL_INDEXES, TRACKED_INDEXES } from './lib/generated-index.mjs';
 import { reviewProblems, commitHistory, highSignoffOfYaml, roundCapFromOfYaml } from './ci.mjs';   // ff 병합 전 리뷰 조건 — PR 모드의 CI와 같은 판정(⑦·⑧)
 import { parseWork, nonProductOfYaml } from './check-branch-record.mjs';
-import { recordBase } from './lib/refs.mjs';
+import { recordBase, targetName, branchNames } from './lib/refs.mjs';
 import { findMissing } from './check-session-log.mjs';   // finish의 session-log 보고 — Stop 훅과 같은 판정(훅 없는 런타임도 받는다)
 import { specMergeProblem, specMergeWarning, enforceFromOf, beforeEnforce } from './lib/spec-merge.mjs';   // O72 — shipped 전 스펙 병합(lint ⑩과 같은 판정)
 
@@ -61,12 +61,12 @@ const headOf = (rec) => (!rec?.main ? '' : /manifest\.yaml$/.test(rec.main) ? rd
 export const targetOf = (rec, c) => (rec?.type === 'FDR' && recordBase(headOf(rec))) || c.base;
 /** 대상 브랜치를 가리키는 ref — work.base는 예전처럼 이름 그대로, 그 밖은 로컬 브랜치가 있으면 그것, 없으면 origin/ */
 const targetRef = (root, t, c) => (t === c.base || branchExists(root, t) ? t : `origin/${t}`);
-/** 기록 머리에 base: <대상>을 적는다 — 칸이 있으면 값만(주석은 그대로), 없으면 scope: 줄 아래에. 적을 자리를 못 찾으면 false */
+/** 기록 머리에 base: <대상>을 적는다 — 칸이 있으면 값만(주석은 그대로), 없으면 scope: 줄 앞에(여러 줄 scope: [ … ] 안에 끼지 않게). 적을 자리를 못 찾으면 false */
 export function setRecordBase(main, tgt) {
   const t = rd(main); const m = /manifest\.yaml$/.test(main) ? [t] : t.match(/^---\r?\n[\s\S]*?\r?\n---/); if (!m) return false;
   let h = m[0];
   if (/^base:/m.test(h)) h = h.replace(/^base:[^#\r\n]*?([ \t]*#[^\r\n]*)?(\r?)$/m, (_, cm = '', cr = '') => `base: ${tgt}${cm}${cr}`);
-  else if (/^scope:/m.test(h)) h = h.replace(/^(scope:[^\r\n]*)(\r?\n)/m, (_, s, nl) => `${s}${nl}base: ${tgt}   # 병합 대상 브랜치 — 비면 harness.yaml work.base (work.mjs start --base)${nl}`);
+  else if (/^scope:/m.test(h)) h = h.replace(/^(scope:[^\r\n]*)(\r?\n)/m, (_, s, nl) => `base: ${tgt}   # 병합 대상 브랜치 — 비면 harness.yaml work.base (work.mjs start --base)${nl}${s}${nl}`);
   else return false;
   if (h === m[0]) return recordBase(h) === tgt;
   writeFileSync(main, t.replace(m[0], () => h)); return true;
@@ -177,12 +177,18 @@ export function start(root, id, options = {}) {
   return openWorktree(root, id, config(root), options);
 }
 
-function outstandingWorktrees(root, base, merged) {
+/** ff로 병합이 끝났는가 — 기록이 shipped이고 브랜치가 그 FDR의 대상 브랜치 안. 대상과 상태는 worktree(브랜치)의 기록이 앞선다: 격리 브랜치로 간 FDR은 본 트리(main)의 사본에 shipped도 base:도 없다(#74 리뷰 F9) */
+function ffMerged(root, id, c) {
+  const branch = branchOf(id); if (!branchExists(root, branch)) return false;
+  const wt = join(root, c.dir || '.worktrees', id); const rec = (existsSync(wt) && record(wt, id)) || record(root, id);
+  return rec?.status === 'shipped' && isAncestor(root, branch, targetRef(root, targetOf(rec, c), c));
+}
+function outstandingWorktrees(root, base, merged, c = { base }) {
   const refs = git(root, ['worktree', 'list', '--porcelain', '-z'], { raw: true }).split('\0');
   return refs.filter((line) => line.startsWith('branch refs/heads/fdr/')).map((line) => line.slice('branch refs/heads/'.length))
     .filter((branch) => {
       const state = record(root, branch.slice('fdr/'.length));
-      return !state?.closed && !merged.has(branch) && !(state?.status === 'shipped' && isAncestor(root, branch, targetRef(root, targetOf(state, { base }), { base })));
+      return !state?.closed && !merged.has(branch) && !ffMerged(root, branch.slice('fdr/'.length), c);
     });
 }
 
@@ -192,7 +198,7 @@ function openWorktree(root, id, c, { base, claim = true, takeover = false } = {}
   if (existsSync(wt)) throw new Error(`이미 열려 있다: ${relative(root, wt)}`);
   const merged = c.merge === 'pr' ? mergedPrBranches(root) : new Set();
   const checkCapacity = () => {
-    const open = outstandingWorktrees(root, c.base, merged);
+    const open = outstandingWorktrees(root, c.base, merged, c);
     if (open.length >= c.maxOpen) throw new Error(`미병합 FDR ${open.length}개 / 상한 ${c.maxOpen}개 — 먼저 finish하거나 보류한다: ${open.join(', ')}`);
   };
   if (id.startsWith('FDR-')) checkCapacity();
@@ -237,10 +243,14 @@ function openWorktree(root, id, c, { base, claim = true, takeover = false } = {}
   linkMaterials(root, wt, c.link);
   if (c.setup) runProjectSetup(root, wt);   // harness.yaml work.setup 원문을 그대로(lib/project-command.mjs — 명령을 인자로 받지 않는다 · ㉔ 예외 · 들이는 파일은 work.mjs 하나)
   // --base가 work.base 아닌 브랜치(격리 브랜치 · plan/* 통합 브랜치)면 그곳이 이 FDR의 병합 대상이다 — 기록 머리에 적어 lint ⑭ · finish · pre-commit이 같은 곳을 보게 한다.
-  //   다른 기록 브랜치(fdr/* · rfc/*) 위에 쌓는 것 · 태그 · 커밋은 대상이 아니다(대상은 그대로 work.base). 이미 있던 브랜치를 다시 여는 것은 건드리지 않는다
+  //   대상은 이 저장소에 실제로 있는 브랜치 이름이어야 한다(글자 그대로 — HEAD · 태그 · 커밋 · 대소문자만 다른 이름은 아니다). 다른 FDR 브랜치(fdr/*) 위에 쌓으면 그 FDR의 대상을 이어받는다(#74 리뷰 F4).
+  //   이미 있던 브랜치를 다시 여는 것은 기록을 건드리지 않고 지금 대상만 알린다
   let baseNote = '';
-  const tgt = id.startsWith('FDR-') && base && !had && !remote ? worktreeBase.replace(/^origin\//, '') : '';
-  if (tgt && tgt !== c.base && !/^(fdr|rfc)\//.test(tgt) && [`refs/heads/${tgt}`, `refs/remotes/origin/${tgt}`].some((r) => { try { git(root, ['rev-parse', '-q', '--verify', r], { quiet: true }); return true; } catch { return false; } })) {
+  const given = id.startsWith('FDR-') && base ? worktreeBase.replace(/^origin\//, '') : '';
+  const parent = (given.match(/^fdr\/(FDR-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*)$/) || [])[1];
+  const tgt = !given || !(branchNames(root) || new Set()).has(given) ? '' : parent ? targetOf(record(wt, parent), c) : targetName(given);
+  if (tgt && (had || remote)) { const now = targetOf(record(wt, id), c); if (now !== tgt) baseNote = `이미 있던 브랜치를 다시 열었다 — --base는 쓰이지 않았고 기록의 병합 대상은 ${now}다. ${tgt}로 보내려면 기록 머리에 「base: ${tgt}」를 적는다`; }
+  else if (tgt && tgt !== c.base) {
     const wr = record(wt, id);
     baseNote = wr && setRecordBase(wr.main, tgt) ? `병합 대상 ${tgt} — 기록 머리에 base: ${tgt}를 적었다(미커밋 · 첫 커밋에 넣는다). finish는 ${tgt} 위로 올리고 lint ⑭는 대상이 같은 FDR끼리만 막는다`
       : `병합 대상 ${tgt} — 이 worktree에 기록(${recordRel(id)})이 없거나 머리에 scope: 줄이 없어 적지 못했다. 기록 머리에 「base: ${tgt}」 한 줄을 적는다(없으면 ${c.base}로 읽는다)`;
@@ -268,12 +278,12 @@ export function openPr(root, id, { branch, base, gh = true, draft = false } = {}
   const wt = join(root, config(root).dir, id);
   const body = prBody(existsSync(wt) ? wt : root, id);   // 본문은 브랜치(worktree)의 기록에서 — main에는 아직 없는 시험·리뷰가 거기 있다
   const tmp = join(root, '.git', `PR_BODY_${id}.md`); writeFileSync(tmp, body);
-  if (!gh) return { note: `PR 본문 생성(${relative(root, tmp)}) — gh 없이 실행`, body };
+  if (!gh) return { note: `PR 본문 생성(${relative(root, tmp)}) — gh 없이 실행 · ${branch} → ${base}`, body, base };
   try { runGh(root, ['--version'], { quiet: true }); } catch { return { note: `gh가 없다 — GitHub에서 PR을 연다: ${branch} → ${base} (본문: .git/PR_BODY_${id}.md)`, body }; }
   const r = record(root, id); const title = `${id}${r ? ` · ${((rd(r.main).match(/^#\s+[^·\n]*·\s*(.+)$/m) || [])[1] || '').trim()}` : ''}`;
   try {
     const url = runGh(root, ['pr', 'view', branch, '--json', 'url,state', '-q', 'select(.state=="OPEN") | .url'], { quiet: true }).trim();
-    if (url) { runGh(root, ['pr', 'edit', branch, '--body-file', tmp], { quiet: true }); return { note: `PR 본문 갱신 ${url}`, body, url }; }
+    if (url) { runGh(root, ['pr', 'edit', branch, '--base', base, '--body-file', tmp], { quiet: true }); return { note: `PR 본문 갱신 ${url}`, body, url }; }   // base도 — 기록의 병합 대상이 바뀌었으면 열린 PR도 따라간다(#74 리뷰 F8)
   } catch { /* 없음 */ }
   try { const url = runGh(root, ['pr', 'create', ...(draft ? ['--draft'] : []), '--base', base, '--head', branch, '--title', title, '--body-file', tmp]).trim().split('\n').pop(); return { note: `PR 생성 ${url}`, body, url }; }
   catch (e) { return { note: `PR 생성 실패(${String(e.stderr || e.message).trim().split('\n').pop()}) — GitHub에서 연다: ${branch} → ${base}`, body }; }
@@ -405,6 +415,7 @@ export function finish(root, id, { gates = true, gh = true, draft = false, disca
   if (!clean(wt)) throw new Error(`worktree에 미커밋 변경이 있다 — 커밋하거나 버린 뒤 finish`);
   // 병합 대상 — FDR 기록 머리의 base:(없으면 work.base). 올릴 자리 · PR base · 리뷰 하한의 기준이 모두 이 브랜치다. ff로 병합할 때는 본 트리가 그 브랜치여야 한다(PR은 본 트리를 쓰지 않는다 — 예전처럼 work.base)
   const tgt = targetOf(sr, c); const onto = targetRef(root, tgt, c);
+  if (tgt !== c.base) { try { git(root, ['rev-parse', '-q', '--verify', `${onto}^{commit}`], { quiet: true }); } catch { throw new Error(`${id}의 병합 대상 ${tgt}가 이 저장소에 없다(로컬 · origin) — 기록 머리의 base:를 고치거나 git fetch 뒤 다시 finish(상태는 바꾸지 않았다)`); } }
   const rootNeed = !draft && r.type === 'FDR' && c.merge !== 'pr' ? tgt : c.base;
   if (git(root, ['branch', '--show-current']) !== rootNeed) throw new Error(`본 트리가 ${rootNeed}가 아니다: ${git(root, ['branch', '--show-current'])}`);
   // 본 트리 검사(O56) — 여러 세션이 한 본 트리를 같이 쓴다. 다른 세션이 new-doc으로 막 만든 미추적 기록 때문에 남의 finish가 막히지 않게,
@@ -545,8 +556,8 @@ export function gc(root, { apply = false, merged = mergedPrBranches(root), rescu
   const c = config(root);
   const out = [];
   // ff로 병합된 shipped(브랜치가 이미 base 안)도 끝난 것 — finish가 옮기지 못한 무시 파일 때문에 남긴 worktree(#44 리뷰 P2)를 gc가 다시 옮기고 지운다
-  const ffDone = (x) => x.status === 'shipped' && branchExists(root, branchOf(x.id)) && isAncestor(root, branchOf(x.id), targetRef(root, targetOf(record(root, x.id), c), c));
-  for (const w of list(root).map((x) => (merged.has(branchOf(x.id)) ? { ...x, closed: true, status: `${x.status} · PR 병합됨` } : ffDone(x) ? { ...x, closed: true, status: `${x.status} · ${c.base}에 병합됨` } : x))) if (!w.closed && w.unknown) out.push({ ...w, action: 'skip(기록 없음 — 손으로 확인)' }); else if (w.closed) { if (w.dirty) out.push({ ...w, action: 'skip(dirty)' }); else {
+  const ffDone = (x) => ffMerged(root, x.id, c);
+  for (const w of list(root).map((x) => (merged.has(branchOf(x.id)) ? { ...x, closed: true, status: `${x.status} · PR 병합됨` } : ffDone(x) ? { ...x, closed: true, status: `shipped · ${targetOf((existsSync(join(root, c.dir, x.id)) && record(join(root, c.dir, x.id), x.id)) || record(root, x.id), c)}에 병합됨` } : x))) if (!w.closed && w.unknown) out.push({ ...w, action: 'skip(기록 없음 — 손으로 확인)' }); else if (w.closed) { if (w.dirty) out.push({ ...w, action: 'skip(dirty)' }); else {
     if (!apply) { out.push({ ...w, action: 'would-remove' }); continue; }
     // 한 worktree의 옮기기 실패가 나머지를 막지 않는다 · 옮기지 못한 것이 있으면 그 worktree는 지우지 않는다(#44 리뷰 P2)
     const rs = rescueIgnored(root, join(root, c.dir, w.id), w.id, { link: c.link, ...(rescueLimit ? { limit: rescueLimit } : {}) });
@@ -782,9 +793,17 @@ if (process.argv.includes('--self-test')) {
       g('branch -q hold/z'); const c0 = config(tmp);
       const wh = start(tmp, h1.id, { base: 'origin/hold/z'.replace('origin/', ''), claim: false }); const hr = () => record(wh.path, h1.id);
       if (!(wh.notes || []).some((n) => /base: hold\/z를 적었다/.test(n)) || !/^base: hold\/z {2,}# /m.test(rd(hr().main)) || targetOf(hr(), c0) !== 'hold/z') fails.push('start --base: 기록 머리에 병합 대상을 적지 않음 ' + JSON.stringify(wh.notes));
+      // 대상이 아닌 --base(HEAD · 대소문자만 다른 이름 · 없는 이름)는 적지 않는다 · 다른 FDR 위에 쌓으면 그 FDR의 대상을 이어받는다 · 이미 있던 브랜치를 다시 열면 알리기만
+      for (const b of ['HEAD', 'main']) { const wx = start(tmp, h2.id, { base: b, claim: false }); if ((wx.notes || []).some((n) => /병합 대상/.test(n)) || targetOf(record(wx.path, h2.id), c0) !== 'main' || g('status --porcelain', wx.path)) fails.push(`start --base ${b}: 병합 대상을 적음`); g(`worktree remove --force "${wx.path}"`); g(`branch -D "fdr/${h2.id}"`); }
+      g('add -A', wh.path); g('commit -q -m base', wh.path);
       const ws = start(tmp, h2.id, { base: `fdr/${h1.id}`, claim: false });
-      if ((ws.notes || []).some((n) => /병합 대상/.test(n)) || targetOf(record(ws.path, h2.id), c0) !== 'main' || g('status --porcelain', ws.path)) fails.push('start --base fdr/*: 쌓은 브랜치를 병합 대상으로 적음');
-      g(`worktree remove --force "${ws.path}"`); g(`branch -D "fdr/${h2.id}"`);
+      if (!(ws.notes || []).some((n) => /base: hold\/z를 적었다/.test(n)) || targetOf(record(ws.path, h2.id), c0) !== 'hold/z') fails.push('start --base fdr/*: 쌓은 FDR이 부모의 병합 대상을 이어받지 않음 ' + JSON.stringify(ws.notes));
+      g(`worktree remove --force "${ws.path}"`); const wr2 = start(tmp, h2.id, { base: 'hold/z', claim: false });
+      if (!(wr2.notes || []).some((n) => /이미 있던 브랜치를 다시 열었다/.test(n)) || g('status --porcelain', wr2.path)) fails.push('start --base(이미 있던 브랜치): 알리지 않았거나 기록을 고침 ' + JSON.stringify(wr2.notes));
+      // 없는 대상 — finish가 shipped로 올리기 전에 멈춘다
+      setRecordBase(record(wr2.path, h2.id).main, 'hodl/z'); g('add -A', wr2.path); g('commit -q -m typo', wr2.path);
+      try { finish(tmp, h2.id, { gates: false }); fails.push('finish: 없는 병합 대상을 넘김'); } catch (e) { if (!/병합 대상 hodl\/z가 이 저장소에 없다/.test(e.message) || record(wr2.path, h2.id).status === 'shipped') fails.push('finish 없는 대상 거부: ' + e.message); }
+      g(`worktree remove --force "${wr2.path}"`); g(`branch -D "fdr/${h2.id}"`);
       writeFileSync(join(wh.path, 'src', 'hold.ts'), 'h'); g('add -A', wh.path); g('commit -q -m hold', wh.path);
       const m0 = g('rev-parse main');
       try { finish(tmp, h1.id, { gates: false, rescueLimit: 1024 }); fails.push('finish: 본 트리가 main인데 hold/z로 가는 FDR을 ff'); } catch (e) { if (!/본 트리가 hold\/z가 아니다/.test(e.message)) fails.push('finish 대상 브랜치 거부 사유: ' + e.message); }
@@ -794,7 +813,7 @@ if (process.argv.includes('--self-test')) {
       // setRecordBase — 칸이 있으면 값만(주석 · CRLF 그대로), 없으면 scope: 아래, scope도 없으면 false
       { const sf = join(tmp, '.scratch', 'setbase'); mkdirSync(sf, { recursive: true }); const one = (name, body) => { const p = join(sf, name); writeFileSync(p, body); const r = setRecordBase(p, 'hold/z'); return [r, rd(p)]; };
         const [r1, t1] = one('manifest.yaml', 'id: x\r\nscope: []   # s\r\nbase: null                    # 대상\r\nstages:\r\n  - { base: no }\r\n'); const [r2, t2] = one('fdr.md', '---\nid: x\nscope: [a]\n---\nbase: body\n'); const [r3] = one('a/../none.md', '# 머리말 없음\n');
-        if (!r1 || t1 !== 'id: x\r\nscope: []   # s\r\nbase: hold/z                    # 대상\r\nstages:\r\n  - { base: no }\r\n' || !r2 || !/^scope: \[a\]\nbase: hold\/z {3}# [^\n]*\n---\nbase: body\n$/m.test(t2) || r3) fails.push('setRecordBase: ' + JSON.stringify([r1, t1, r2, t2, r3])); } }
+        if (!r1 || t1 !== 'id: x\r\nscope: []   # s\r\nbase: hold/z                    # 대상\r\nstages:\r\n  - { base: no }\r\n' || !r2 || !/^---\nid: x\nbase: hold\/z {3}# [^\n]*\nscope: \[a\]\n---\nbase: body\n$/.test(t2) || r3) fails.push('setRecordBase: ' + JSON.stringify([r1, t1, r2, t2, r3])); } }
     // REP local-generated-index 전환기 — 인덱스를 추적하던 때 연 브랜치(인덱스만 고친 커밋 + 코드와 같이 고친 커밋)를, main이 추적 해제한 뒤 finish하면 스스로 풀고 ff
     { const { create: mk } = await import(pathToFileURL(join(tmp, '.harness', 'scripts', 'new-doc.mjs')).href);
       const t1 = mk(tmp, 'fdr', 'transition', '전환기', { agent: 't', profile: 'lite' });
@@ -876,6 +895,13 @@ if (process.argv.includes('--self-test')) {
     // 착수 = 원격 점유 (ADR-261119-start-remote-claim) — origin이 있으면 start가 브랜치를 올리고, 이미 있으면 멈춘다
     const onBare = (b) => execSync(`git --git-dir="${bare}" branch --list "${b}"`, { encoding: 'utf8' }).trim().length > 0;   // shell-ok: self-test 임시 저장소 · 고정 값
     if (w3.claimed !== 'pushed') fails.push(`claim: start가 origin에 올리지 않음 (${w3.claimed})`);
+    // PR 모드 — 격리 브랜치로 가는 FDR의 PR base는 그 브랜치다(초안 · 본 PR 둘 다 · 본 트리는 main 그대로)
+    { const fp = create(tmp, 'fdr', 'pr-hold', 'PR 격리', { agent: 't', profile: 'lite' });
+      writeFileSync(join(fp.path, 'fdr.md'), rd(join(fp.path, 'fdr.md')).replace(/^scope: \[\].*$/m, 'scope: [src/**]').replace(/^- AC-1 … \(출처 [^)]*\)$/m, '- AC-1 목록이 보인다 (출처 REQ-1)')); g('add -A'); g('commit -q -m fp'); g('branch -q hold/p'); g('push -q origin main hold/p');
+      const wp = start(tmp, fp.id, { base: 'origin/hold/p' }); writeFileSync(join(wp.path, 'src', 'p.ts'), 'p'); g('add -A', wp.path); g('commit -q -m p', wp.path);
+      let d1, d2; try { d1 = finish(tmp, fp.id, { gates: false, gh: false, draft: true }); d2 = finish(tmp, fp.id, { gates: false, gh: false }); } catch (e) { fails.push('finish(pr · 대상 hold/p) 거부: ' + String(e.stderr || e.message).split('\n')[0]); }
+      const to = `fdr/${fp.id} → hold/p`; if (d1 && d2 && (!String(d1.note).includes(to) || !String(d2.note).includes(to) || d2.merged !== 'pr')) fails.push('finish(pr): PR base가 기록의 병합 대상이 아님 ' + JSON.stringify([d1.note, d2.note]));
+      g(`worktree remove --force "${wp.path}"`); }
     const f5 = create(tmp, 'fdr', 'claim-two', '점유 둘', { agent: 't', profile: 'lite' }); g('add -A'); g('commit -q -m f5'); g('push -q origin main');
     const other = join(tmp, '..', '.work-selftest-other'); rmSync(other, { recursive: true, force: true });   // 다른 PC
     execSync(`git clone -q "${bare}" "${other}"`, { stdio: 'ignore' });   // shell-ok: self-test 임시 저장소 · 고정 값

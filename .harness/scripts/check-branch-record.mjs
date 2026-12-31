@@ -145,8 +145,8 @@ export function judge({ branch, base = 'main', staged, scope = [], finishing = f
   return problems;
 }
 
-/** 스테이징된 경로 — 삭제·이동 전 경로까지(--no-renames: 이동은 삭제+추가). 제품 파일을 지우거나 docs/로 옮기는 것도 제품 변경이다(ci.mjs changedFiles와 같은 기준) */
-/** base는 이름 하나 또는 목록 — 격리 브랜치로 가는 FDR(기록 머리 base:)은 그 브랜치를 merge로 받는다 */
+/** 스테이징된 경로 — 삭제·이동 전 경로까지(--no-renames: 이동은 삭제+추가). 제품 파일을 지우거나 docs/로 옮기는 것도 제품 변경이다(ci.mjs changedFiles와 같은 기준).
+ *  base는 이름 하나 또는 목록 — 격리 브랜치로 가는 FDR(기록 머리 base:)은 그 브랜치를 merge로 받는다 */
 export function stagedPaths(cwd, base = 'main') {
   const list = (extra = []) => gitPaths(cwd, ['diff', '--cached', '--name-only', '--no-renames', ...extra], { quiet: true });   // -z(O57 — " \ 줄바꿈 든 이름)   // 인자 배열(셸 없음)
   const all = list();
@@ -159,10 +159,14 @@ export function stagedPaths(cwd, base = 'main') {
   return list([mh]);
 }
 
-/** FDR 기록 머리의 병합 대상(base:) — 없으면 ''. fdr.md는 머리말만 읽는다 */
-export function fdrBase(root, id) {
-  const dir = join(root, recordDir(id), id);
-  return recordBase(existsSync(join(dir, 'manifest.yaml')) ? rd(join(dir, 'manifest.yaml')) : (rd(join(dir, 'fdr.md')).match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1]);
+/** FDR 기록 머리의 병합 대상(base:) — 없으면 ''. fdr.md는 머리말만 읽는다. HEAD · fdr/* · rfc/*는 대상이 아니다(lib/refs.mjs recordBase).
+ *  committed: true면 HEAD에 커밋된 기록에서 읽는다 — pre-commit이 쓴다: 작업 트리 · 스테이징에만 적은 base:로 그 브랜치 merge의 scope 판정을 비켜 가지 못하게(#74 리뷰 F6) */
+export function fdrBase(root, id, { committed = false } = {}) {
+  if (!id) return '';
+  const rel = `${recordDir(id)}/${id}`; const fm = (t) => (String(t).match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1];
+  if (committed) { const show = (f) => { try { return runGit(root, ['show', `HEAD:${rel}/${f}`], { raw: true, quiet: true }); } catch { return null; } }; const m = show('manifest.yaml'); return recordBase(m ?? fm(show('fdr.md') ?? '')); }
+  const dir = join(root, rel);
+  return recordBase(existsSync(join(dir, 'manifest.yaml')) ? rd(join(dir, 'manifest.yaml')) : fm(rd(join(dir, 'fdr.md'))));
 }
 
 /** pre-commit 판정 — 반환 [거부 사유]. root의 harness.yaml(work.base·work.root_files)과 FDR scope를 읽는다 */
@@ -325,15 +329,19 @@ if (process.argv.includes('--self-test')) {
       G('merge --abort');
       put('docs/features/FDR-260101-mine/fdr.md', '---\nid: FDR-260101-mine\nscope: []\nbase: origin/hold/x   # 대상\n---\nbase: other\n'); put('docs/features/FDR-260101-std/manifest.yaml', 'id: FDR-260101-std\nbase: null   # 비면 work.base\n'); put('docs/features/FDR-260101-body/fdr.md', '---\nid: FDR-260101-body\n---\nbase: hold/x\n');
       if (fdrBase(t, 'FDR-260101-mine') !== 'hold/x' || fdrBase(t, 'FDR-260101-std') !== '' || fdrBase(t, 'FDR-260101-body') !== '' || fdrBase(t, 'FDR-260101-none') !== '' || fdrBase(t, '') !== '') { fail++; console.error('FAIL fdrBase — 머리말의 base:만 · 없으면 빈 값'); }
+      // 커밋된 기록에서만(pre-commit) — 작업 트리 · 스테이징에만 있는 base:는 읽지 않는다 · fdr/*는 대상이 아니다
+      G('add -A'); if (fdrBase(t, 'FDR-260101-mine', { committed: true }) !== '') { fail++; console.error('FAIL fdrBase committed — 스테이징만 한 base:를 읽음'); }
+      G('commit -q -m base'); if (fdrBase(t, 'FDR-260101-mine', { committed: true }) !== 'hold/x') { fail++; console.error('FAIL fdrBase committed — 커밋된 base:를 읽지 못함'); }
+      put('docs/features/FDR-260101-mine/fdr.md', '---\nid: FDR-260101-mine\nbase: fdr/FDR-260101-side\n---\n'); if (fdrBase(t, 'FDR-260101-mine') !== '') { fail++; console.error('FAIL fdrBase — fdr/*를 대상으로 읽음'); }
     } catch (e) { fail++; console.error('FAIL O27 예외', e.message.split(String.fromCharCode(10))[0]); }
     rm(t, { recursive: true, force: true }); }
-  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (브랜치·경로 ${cases.length}건 · glob · 삭제·이동 스테이징 2 · 병합 커밋(main 받기 · 다른 브랜치) 2 · pre-commit 루트 파일 확장 5(하위 경로 버림 2·CRLF 블록 목록 1) · work 절 해석 23(해석 실패 16) · 블록 스칼라 1 · values·lists 1 · work.base 1 · rep/ 면제 6 · 병합 대상(base:) 2)`);
+  console.log(fail ? `self-test FAIL (${fail})` : `self-test OK (브랜치·경로 ${cases.length}건 · glob · 삭제·이동 스테이징 2 · 병합 커밋(main 받기 · 다른 브랜치) 2 · pre-commit 루트 파일 확장 5(하위 경로 버림 2·CRLF 블록 목록 1) · work 절 해석 23(해석 실패 16) · 블록 스칼라 1 · values·lists 1 · work.base 1 · rep/ 면제 6 · 병합 대상(base:) 5)`);
   process.exit(fail ? 1 : 0);
 }
 
 const g = (args) => runGit(ROOT, args, { quiet: true });
 let branch = ''; try { branch = g(['branch', '--show-current']); } catch { process.exit(0); }
 if (!branch) process.exit(0);   // detached — 병합·리베이스 중간 상태는 판정하지 않는다
-const problems = precommit(ROOT, { branch, staged: stagedPaths(ROOT, [workOf(ROOT).base || 'main', fdrBase(ROOT, (branch.match(/^fdr\/([A-Z]+-\d{6}-[a-z0-9-]+)$/) || [])[1] || '')]), finishing: process.env.HARNESS_WORK_FINISH === '1' });
+const problems = precommit(ROOT, { branch, staged: stagedPaths(ROOT, [workOf(ROOT).base || 'main', fdrBase(ROOT, (branch.match(/^fdr\/([A-Z]+-\d{6}-[a-z0-9-]+)$/) || [])[1] || '', { committed: true })]), finishing: process.env.HARNESS_WORK_FINISH === '1' });
 if (problems.length) { console.log('[check-branch-record] ' + problems.join('\n[check-branch-record] ')); process.exit(1); }
 }

@@ -6,8 +6,15 @@ import { dirname, resolve } from 'node:path';
 export const yamlScalar = (text, key) => ((text.match(new RegExp(`^\\s*${key}:\\s*([^#\\n]*?)\\s*(#.*)?$`, 'm')) || [])[1] || '').trim();
 
 /** 기록 머리(manifest.yaml 또는 fdr.md 머리말)의 `base:` — 그 FDR이 병합될 브랜치(work.mjs start --base가 적는다 · lint ⑭ · finish · pre-commit이 같이 읽는다).
- *  비었거나(null · ~ 포함) 브랜치 이름 꼴이 아니면 '' — 부르는 쪽이 harness.yaml work.base로 읽는다. 맨 앞 칸의 키만(들여 쓴 base:는 아니다) · origin/은 뗀다 */
-export const recordBase = (head) => { const v = ((String(head ?? '').match(/^base:[ \t]*([^#\r\n]*?)[ \t]*(#.*)?$/m) || [])[1] || '').replace(/^["']|["']$/g, '').replace(/^origin\//, ''); return v && v !== 'null' && v !== '~' && SAFE_REF.test(v) ? v : ''; };
+ *  비었거나(null · ~ 포함) 대상이 될 수 없으면 '' — 부르는 쪽이 harness.yaml work.base로 읽는다. 맨 앞 칸의 키만(들여 쓴 base:는 아니다) · origin/은 뗀다.
+ *  대상이 될 수 없는 값: 브랜치 이름 꼴이 아님 · HEAD · 다른 기록의 브랜치(fdr/* · rfc/* — 그 위에 쌓았을 뿐 병합 대상이 아니다). 그 브랜치가 실제로 있는지는 lint ⑭ · work.mjs가 본다 */
+export const recordBaseRaw = (head) => { const v = ((String(head ?? '').match(/^base:[ \t]*([^#\r\n]*?)[ \t]*(#.*)?$/m) || [])[1] || '').replace(/^["']|["']$/g, '').replace(/^origin\//, ''); return v === 'null' || v === '~' ? '' : v; };
+export const targetName = (v) => (v && SAFE_REF.test(v) && v !== 'HEAD' && !/^(fdr|rfc)\//.test(v) ? v : '');
+export const recordBase = (head) => targetName(recordBaseRaw(head));
+/** 이 저장소의 브랜치 이름(로컬 · origin) — 글자 그대로 비교한다(Windows의 ref 조회는 대소문자를 가리지 않는다). git을 못 부르면 null */
+export function branchNames(root) {
+  try { return new Set(String(runGit(root, ['for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/origin/'], { quiet: true })).split('\n').map((r) => r.trim().replace(/^refs\/(heads|remotes\/origin)\//, '')).filter((n) => n && n !== 'HEAD')); } catch { return null; }
+}
 
 export function parseReferences(hy) {
   const m = String(hy || '').match(/^references:[^\n]*\n((?:[ \t]+-[^\n]*\n?)*)/m);
@@ -67,8 +74,9 @@ if (process.argv[1] && /refs\.mjs$/.test(process.argv[1]) && process.argv.includ
   const r = parseReferences(sample);
   let ok = r.length === 2 && r[0].role === 'collab' && r[0].writable.length === 2 && r[0].ask_words[1] === '공수' && r[1].pin === 'abc' && parseReferences('references: []\n').length === 0;
   // recordBase — 기록 머리의 병합 대상: 맨 앞 칸 키만 · 따옴표 · 줄 끝 주석 · origin/ 떼기 · 빈 값 · null · 이름 꼴 아님은 ''(빈 값이 다음 줄을 읽지 않는다)
-  for (const [h, want] of [['id: x\nbase: hold/a\n', 'hold/a'], ['base: "origin/hold/a"   # 대상\r\nscope: []\r\n', 'hold/a'], ['base:\nscope: [src/**]\n', ''], ['base:   # 비면 work.base\ncreated: 2026-01-01\n', ''], ['base: null\n', ''], ['base: ~\n', ''], ['  base: dev\n', ''], ['base: --upload-pack=x\n', ''], ['base: a b\n', ''], ['scope: []\n', ''], [undefined, '']])
+  for (const [h, want] of [['id: x\nbase: hold/a\n', 'hold/a'], ['base: "origin/hold/a"   # 대상\r\nscope: []\r\n', 'hold/a'], ['base:\nscope: [src/**]\n', ''], ['base:   # 비면 work.base\ncreated: 2026-01-01\n', ''], ['base: null\n', ''], ['base: ~\n', ''], ['  base: dev\n', ''], ['base: --upload-pack=x\n', ''], ['base: a b\n', ''], ['scope: []\n', ''], [undefined, ''], ['base: HEAD\n', ''], ['base: origin/HEAD\n', ''], ['base: fdr/FDR-260101-x\n', ''], ['base: origin/rfc/RFC-260101-x\n', ''], ['base: plan/PLAN-260101-x\n', 'plan/PLAN-260101-x']])
     if (recordBase(h) !== want) { ok = false; console.error('FAIL recordBase', JSON.stringify(h), recordBase(h)); }
+  if (recordBaseRaw('base: fdr/FDR-260101-x   # c\n') !== 'fdr/FDR-260101-x' || recordBaseRaw('base: null\n') !== '') { ok = false; console.error('FAIL recordBaseRaw'); }
   // worktree 안에서 형제 참조는 주 트리 기준 · embedded는 현재 트리 기준
   const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
   const { runResult } = await import('./run.mjs');
